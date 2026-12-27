@@ -480,7 +480,7 @@ COVERED = {
         "The lead corrects `Task(...)`": None,
         # One line, two calls: the stop of the failed teammate, then its respawn.
         "**Replace a teammate spawned without the flag, once.**": "CA-56a",
-        "spawns one replacement with the same name and prompt": "CA-17/respawn",
+        "spawns one replacement: the call as corrected in C": "CA-17/respawn",
         "**Stop on messaging failure.**": None,
         "### Acceptance — two-call atomic pair": "CA-27",
         "### Rejection — two-call atomic pair": "CA-36",
@@ -526,7 +526,7 @@ COVERED = {
         "**Compare the call with the live Agent schema.**": None,
         # One line, two calls: the stop of the failed teammate, then its respawn.
         "**Replace a teammate spawned without the flag, once.**": "CA-56a",
-        "spawns one replacement with the same name and prompt": "CA-17/respawn",
+        "spawns one replacement: the call as corrected in C": "CA-17/respawn",
         "**Relay residual structured content.**": "CA-22",
         "**Stop on messaging failure.**": None,
         '`TaskStop("{teammate_name}")` is the termination primitive': "CA-56a",

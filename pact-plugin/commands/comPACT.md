@@ -430,7 +430,7 @@ See the [Concurrent Audit Protocol](../protocols/pact-audit.md) for full details
 
 **Valid skip reasons**: Single coder on familiar pattern, variety reassessed below 7, user requested skip.
 
-When dispatching an auditor, create its task with `metadata: {"completion_type": "signal"}` so the completion gate accepts `audit_summary` instead of standard HANDOFF.
+When dispatching an auditor, create its task with `metadata: {"completion_type": "signal"}` so the completion gate accepts `audit_summary` instead of standard HANDOFF. Wake it with `SendMessage` once you accept the first coder teachback, and again on every stage-ready, as **Dispatch auditor** in [orchestrate.md](orchestrate.md) describes.
 
 ---
 

@@ -7,7 +7,7 @@ is named, team-scoped and ToolSearch-enabled, and carries the spawn flag rule:
 otherwise left out. Sites are found by call shape in every tracked file an
 agent loads, so a new file with an unruled site fails; the counted baseline
 fails when the finder goes blind. The peer-review cold reviewer is the one
-exemption. Ordered A–H recovery guidance is pinned by branch-specific markers
+exempt call; the persona's elided template has a pin of its own. Ordered A–H recovery guidance is pinned by branch-specific markers
 inside stable structural regions, and no shipped text may steer the lead back
 to a spawn without the flag or tie the flag to an old runtime.
 Used by: the full-suite merge gate (`cd pact-plugin && python3 -m pytest -q`,
@@ -90,12 +90,21 @@ _AGENT_BACKGROUND_PARAMETER = re.compile(r"(?<![\w-])background\s*[:=]")
 _SPAWN_FLAG_HEADING = "### Spawn flag for specialist dispatches"
 
 _QUOTED = r'"(?:\\.|[^"\\])*"'
-_AGENT_OPEN = re.compile(r"(?<![\w.])Agent\(")
+_AGENT_OPEN = re.compile(r"(?<![\w.])Agent ?\(")
+# An Agent argument that has a value. A call with none is a mention.
+_AGENT_ARGUMENT = re.compile(
+    r"(?<![\w-])(?:name|team_name|subagent_type|description|prompt|run_in_background)"
+    r"\s*[=:]\s*(?!\.\.\.)\S")
 # One call: quoted strings are skipped whole, so a bracket in a prompt does not
 # end it; one level of unquoted brackets is allowed.
 _AGENT_CALL = re.compile(
     _AGENT_OPEN.pattern + rf'((?:[^()"]|{_QUOTED}|\([^()]*\))*)\)')
 _COLD_REVIEWER = ("commands/peer-review.md", 'description="Cold diff-only review"')
+# The persona's MANDATORY template: a shape with elided values, pinned whole.
+_PERSONA_TEMPLATE = (
+    "agents/pact-orchestrator.md",
+    f'name=..., team_name="{{team_name}}", subagent_type=..., description=..., {SPAWN_FLAG}, prompt=...',
+)
 
 # Measured per-file baseline of Agent dispatch sites (13 total).
 EXPECTED_AGENT_SITES = {
@@ -137,9 +146,10 @@ _RECOVERY_ROLE_CONTROLS = (
     ), ("the teammate must restart the session", "the teammate restarts the session")),
     ((
         "The lead compares its dispatch with the live schema",
-        "If the schema has `run_in_background` and the dispatch left out "
-        "`run_in_background: false`, go straight to F and skip D and E.",
+        "corrects every fault in it before any replacement.",
         "non-interactive `-p`",
+        "Then, if the schema has `run_in_background` and the dispatch left out "
+        "`run_in_background: false`, go straight to F and skip D and E.",
         "named, non-fork, non-isolation Agent call, from an interactive session "
         "or a cloud session.",
         "The lead corrects `Task(...)`",
@@ -157,12 +167,14 @@ _RECOVERY_ROLE_CONTROLS = (
         "then corrects launch configuration before replacement; the teammate does not change it.",
     ), ("the teammate changes launch configuration", "the teammate must change launch configuration")),
     ((
-        "Do this only when the live schema has `run_in_background` and the "
-        "failed spawn left out `run_in_background: false`.",
-        "The lead stops the failed teammate by name with `TaskStop`, "
-        "treats a not-found error as already stopped, leaves its tasks open under the same owner",
-        "spawns one replacement with the same name and prompt plus `run_in_background: false`.",
-        "The lead sends nothing to that name between the stop and the respawn.",
+        "Do this only when the live schema has `run_in_background`, the failed spawn left out "
+        "`run_in_background: false`, and every other fault that C names is corrected.",
+        "The lead stops the failed teammate with `TaskStop`, by name, or by the agent ID "
+        "its spawn returned when it had no name.",
+        "The lead treats a not-found error as already stopped, leaves its tasks open under the same owner",
+        "spawns one replacement: the call as corrected in C, with the tasks' owner as its name, "
+        "the same prompt, and `run_in_background: false`.",
+        "The lead sends nothing to the stopped teammate between the stop and the respawn.",
         "If the failed spawn already carried the flag, the schema lacks the parameter, "
         "or the replacement also lacks Task tools, do not respawn: go to G.",
         "The teammate never changes the dispatch.",
@@ -195,13 +207,16 @@ _STALE_SCHEMA_CLAIMS = (
 )
 
 # Wording that sent the lead back to a spawn without the flag, or tied the flag
-# to an old runtime. Each pattern has a removed phrase that it must still catch.
+# to an old runtime, matched within one paragraph. The two common phrases count
+# only in a paragraph about spawning. Each pattern has a removed phrase that it
+# must still catch.
+_ABOUT_SPAWNING = r"^(?=.*(?:spawn|dispatch|teammate|Task tools)).*"
 _STALE_STEERING = (
     (r"flagless", "follow the current named flagless contract"),
-    (r"older[ \w-]{0,12}(?:non-TTY|runtime|environment|harness)",
-     "For an older non-TTY runtime exhibiting the symptom"),
-    (r"legacy[- ](?:only|branch|note|dispatch|non-TTY)",
-     "the ordered legacy branch only when every guard matches"),
+    (_ABOUT_SPAWNING + r"older[ \w-]{0,12}(?:non-TTY|runtime|environment|harness)",
+     "For an older non-TTY runtime, the teammate never applies it"),
+    (_ABOUT_SPAWNING + r"legacy[- ](?:only|branch|note|dispatch|non-TTY)",
+     "For Agent Team dispatch, the ordered legacy branch only when every guard matches"),
     (r"spawn-mode cause", "rather than inferring a spawn-mode cause"),
     (r"schema presence alone", "schema presence alone selects neither"),
     (r"expressibility, not necessity", "Schema presence is expressibility, not necessity"),
@@ -282,12 +297,12 @@ def _current_recovery_regions() -> dict[str, str]:
     }
 
 
-def _recovery_branch_slices(region: str) -> dict[str, str]:
+def _recovery_branch_slices(name: str, region: str) -> dict[str, str]:
     positions = []
     for heading, _ in _RECOVERY_BRANCHES:
-        assert region.count(heading) == 1, f"recovery region lacks {heading}"
+        assert region.count(heading) == 1, f"{name} does not have one {heading}"
         positions.append(region.index(heading))
-    assert positions == sorted(positions), "recovery branches are out of order"
+    assert positions == sorted(positions), f"{name}: recovery branches are out of order"
     slices = {}
     for index, (heading, _) in enumerate(_RECOVERY_BRANCHES):
         start = positions[index] + len(heading)
@@ -315,23 +330,24 @@ def _root_first_spawn_summary(text: str) -> str:
 def _runbook_arms() -> dict[str, str]:
     text = _read(_RUNBOOK)
     return {
-        "ARM 1": _section(text, "## §1 ARM 1", "## §2 ARM 2"),
-        "ARM 2": _section(
-            text, "## §2 ARM 2", "## §3 Current Agent Team dispatch diagnostics"
+        "LOCAL RUN": _section(text, "## §1 LOCAL RUN", "## §2 CLOUD RUN"),
+        "CLOUD RUN": _section(
+            text, "## §2 CLOUD RUN", "## §3 Current Agent Team dispatch diagnostics"
         ),
     }
 
 
-def _agent_dispatch_sites(text: str) -> list[tuple[int, str, str]]:
-    """Every Agent(...) call that sets real argument values, as (1-based line,
-    arguments, rest of the call's last line). `Agent()`, `Agent(...)` and
-    shapes with elided `=...` values are mentions, not sites."""
+def _agent_dispatch_sites(text: str, where: str = "text") -> list[tuple[int, str, str]]:
+    """Every Agent(...) call that gives at least one argument a value, as
+    (1-based line, arguments, rest of the call's last line). `Agent()`,
+    `Agent(...)` and calls whose every value is `...` are mentions, not sites."""
     calls = list(_AGENT_CALL.finditer(text))
-    assert len(calls) == len(_AGENT_OPEN.findall(text)), "an Agent( call does not close"
+    assert len(calls) == len(_AGENT_OPEN.findall(text)), (
+        f"{where}: an Agent( call does not close; write a mention as Agent()")
     return [
         (text.count("\n", 0, call.start()) + 1, call[1], text[call.end():].split("\n", 1)[0])
         for call in calls
-        if "=" in _unquoted(call[1]) and "=..." not in _unquoted(call[1])
+        if _AGENT_ARGUMENT.search(_unquoted(call[1]))
     ]
 
 
@@ -341,19 +357,21 @@ def _unquoted(args: str) -> str:
 
 
 def _specialist_sites() -> list[tuple[str, int, str, str]]:
-    """(rel, line, arguments, rest) for each shipped site but the cold reviewer."""
+    """(rel, line, arguments, rest) for each shipped site but the cold reviewer
+    and the persona's elided template, which have pins of their own."""
     return [
         (rel, lineno, args, rest)
         for rel, lineno, args, rest in _all_sites()
-        if not _is_cold_reviewer(rel, args)
+        if not _is_cold_reviewer(rel, args) and (rel, args) != _PERSONA_TEMPLATE
     ]
 
 
 def _all_sites() -> list[tuple[str, int, str, str]]:
     return [
-        (path.relative_to(_REPO_ROOT).as_posix().removeprefix("pact-plugin/"), lineno, args, rest)
+        (rel, lineno, args, rest)
         for path in _SHIPPED_FILES
-        for lineno, args, rest in _agent_dispatch_sites(_read(path))
+        for rel in [path.relative_to(_REPO_ROOT).as_posix().removeprefix("pact-plugin/")]
+        for lineno, args, rest in _agent_dispatch_sites(_read(path), rel)
     ]
 
 
@@ -371,7 +389,7 @@ def _rule_fault(args: str, rest: str) -> str | None:
         line = next(line for line in code.split("\n") if "run_in_background" in line)
         ruled = line.partition("#")[2].strip() == _FENCED_RULE
     else:
-        ruled = _plain(rest).startswith(_INLINE_RULE)
+        ruled = _plain(rest).startswith(_INLINE_RULE) or rest.strip() == f"# {_FENCED_RULE}"
     return None if ruled else "the flag's condition is missing or reworded"
 
 
@@ -411,18 +429,31 @@ class TestCurrentAgentDispatchContract:
         'Agent(\n  run_in_background: false,  # never ' + _FENCED_RULE + '\n  prompt="y"\n)',
         '`Agent(subagent_type="x", run_in_background: false, prompt="a (b")` now.',
         '`Agent(subagent_type="x", run_in_background: false, prompt=<p>)` Do not p' + _INLINE_RULE[1:],
+        'Agent(\n  name="x",\n  prompt=...\n)',
+        'Agent(name: "x", prompt: "y")',
+        'Agent (name="x", prompt="y")',
     ], ids=["only-in-prompt", "true", "no-condition", "negated", "inline-no-condition",
-            "inline-negated"])
+            "inline-negated", "one-value-elided", "colons", "space-before-bracket"])
     def test_an_unruled_site_is_found_and_faulted(self, text):
         [(_, args, rest)] = _agent_dispatch_sites(text)
         assert _rule_fault(args, rest)
 
+    def test_a_one_line_call_may_carry_the_rule_as_a_comment(self):
+        [(_, args, rest)] = _agent_dispatch_sites(
+            f'Agent(name="x", {SPAWN_FLAG}, prompt="y")  # {_FENCED_RULE}')
+        assert _rule_fault(args, rest) is None
+
+    @pytest.mark.parametrize("text", [
+        "Agent()", "Agent(...)", "Agent(subagent_type=..., prompt=...)", "AI Agent (Model + Tools)"])
+    def test_a_mention_is_not_a_site(self, text):
+        assert _agent_dispatch_sites(text) == []
+
     def test_every_site_is_named_and_team_scoped(self):
         for rel, lineno, args, _ in _specialist_sites():
-            assert re.search(r"(?<![\w-])name=", _unquoted(args)), (
+            assert re.search(r"(?<![\w-])name\s*[=:]", _unquoted(args)), (
                 f"{rel}:{lineno} lacks an explicit name parameter"
             )
-            assert "team_name=" in args, f"{rel}:{lineno} lacks team_name"
+            assert re.search(r"team_name\s*[=:]", _unquoted(args)), f"{rel}:{lineno} lacks team_name"
             assert not _AGENT_BACKGROUND_PARAMETER.search(_unquoted(args)), (
                 f"{rel}:{lineno} passes a frontmatter key as an Agent argument"
             )
@@ -446,23 +477,17 @@ class TestCurrentAgentDispatchContract:
         region = _section(
             _read(_PERSONA), "## 11. Agent Teams Dispatch", "**Teachback-Gated Dispatch**"
         )
-        assert "Specialists are spawned as teammates via `Agent(" in region
-        for marker in (
-            "name=...",
-            'team_name="{team_name}"',
-            "subagent_type=...",
-            "description=...",
-            f"{SPAWN_FLAG}, prompt=...",
-        ):
-            assert marker in region, f"MANDATORY Agent template lacks {marker!r}"
+        assert f"Specialists are spawned as teammates via `Agent({_PERSONA_TEMPLATE[1]})`." in region
         assert not _AGENT_BACKGROUND_PARAMETER.search(region)
-        for marker in (
-            f"**Spawn flag**: {_INLINE_RULE} Read the schema in this session, "
-            "loading the tool first if it is deferred.",
-            "Put every spawn that is ready in one message",
-            "The schema check is the whole test: do not decide by harness, runtime version or memory.",
-        ):
-            assert marker in _plain(region), f"spawn flag paragraph lacks {marker!r}"
+        # Compared whole: a sentence added here could reverse the rule.
+        [paragraph] = [_plain(line) for line in region.split("\n") if "**Spawn flag**" in line]
+        assert paragraph == (
+            f"> **Spawn flag**: {_INLINE_RULE} Read the schema in this session, "
+            "loading the tool first if it is deferred. The schema check is the whole test: "
+            "do not decide by harness, runtime version or memory. Put every spawn that is "
+            "ready in one message, because an Agent call with the flag can hold you until "
+            "that teammate first ends its turn."
+        )
 
     def test_schema_disagreement_names_the_spawn_flag_as_the_settled_case(self):
         region = _section(
@@ -503,7 +528,7 @@ class TestCurrentRecoveryContract:
 
     def test_branch_markers_are_present_and_ordered(self):
         for name, region in _current_recovery_regions().items():
-            branches = _recovery_branch_slices(region)
+            branches = _recovery_branch_slices(name, region)
             for heading, control in _RECOVERY_BRANCHES:
                 assert control in _collapsed(branches[heading]), (
                     f"{name} {heading} lacks its own control {control!r}"
@@ -515,7 +540,7 @@ class TestCurrentRecoveryContract:
             f"{len(_RECOVERY_ROLE_CONTROLS)} control sets"
         )
         for name, region in _current_recovery_regions().items():
-            branches = _recovery_branch_slices(region)
+            branches = _recovery_branch_slices(name, region)
             for (heading, _), (required, forbidden) in zip(
                 _RECOVERY_BRANCHES, _RECOVERY_ROLE_CONTROLS
             ):
@@ -530,7 +555,7 @@ class TestCurrentRecoveryContract:
         persona_only = " instead of `Agent(...)` as the malformed spawn shape"
         for heading in (_RECOVERY_BRANCHES[2][0], _RECOVERY_BRANCHES[5][0]):
             copies = {
-                name: _collapsed(_recovery_branch_slices(region)[heading]).replace(persona_only, "")
+                name: _collapsed(_recovery_branch_slices(name, region)[heading]).replace(persona_only, "")
                 for name, region in _current_recovery_regions().items()
             }
             assert len(copies) == 7
@@ -591,10 +616,11 @@ class TestNoStaleSpawnSteering:
         texts = self._scanned()
         assert {_PERSONA, _SSOT, _AGENT_TEAMS_SKILL, _PLUGIN_README, _ROOT_README} <= set(texts)
         stale = [
-            f"{path.relative_to(_REPO_ROOT)}: {hit[0]!r}"
+            f"{path.relative_to(_REPO_ROOT)}: {hit[0][-80:]!r}"
             for path, text in texts.items()
+            for paragraph in re.split(r"\n\s*\n", text)
             for pattern, _ in _STALE_STEERING
-            for hit in re.finditer(pattern, _plain(text), re.IGNORECASE)
+            for hit in re.finditer(pattern, _plain(paragraph), re.IGNORECASE)
         ]
         assert not stale, "\n".join(stale)
 
@@ -602,9 +628,18 @@ class TestNoStaleSpawnSteering:
     def test_each_stale_pattern_catches_the_phrase_it_replaced(self, pattern, removed):
         assert re.search(pattern, removed, re.IGNORECASE)
 
+    @pytest.mark.parametrize("text", [
+        "Older n8n environments lack this node.", "Delete the legacy branch first."])
+    def test_wording_that_is_not_about_spawning_is_left_alone(self, text):
+        assert not [pattern for pattern, _ in _STALE_STEERING if re.search(pattern, text, re.IGNORECASE)]
+
     def test_plugin_readme_states_the_rule(self):
         section = _section(_read(_PLUGIN_README), _SPAWN_FLAG_HEADING, "## What You Get")
-        assert f"follows one rule: pass {SPAWN_FLAG} {_CONDITION}." in _plain(section)
+        assert _plain(section) == (
+            f"Every specialist dispatch follows one rule: pass {SPAWN_FLAG} {_CONDITION}. "
+            "In a cloud session, a specialist spawned without it can come up without its Task "
+            "tools. PACT's commands carry the rule, so you do not need to set anything."
+        )
 
     def test_runbook_history_is_dated_and_not_current_guidance(self):
         history = _section(
@@ -627,7 +662,7 @@ class TestCurrentProbeArms:
         intro = _plain(_read(_RUNBOOK).split("## §0", 1)[0])
         assert f"**The spawn flag rule:** pass {SPAWN_FLAG} {_CONDITION}." in intro
         assert "A later commit that touches the dispatch shape needs arm 0 again" in intro
-        assert "needs ARM 2 before merge, at the final commit that changes behavior." in intro
+        assert "needs the CLOUD RUN before merge, at the final commit that changes behavior." in intro
 
     def test_current_arms_follow_the_flag_rule_and_keep_controls(self):
         for name, arm in _runbook_arms().items():
@@ -647,23 +682,39 @@ class TestCurrentProbeArms:
                 assert marker in arm, f"{name} lacks control {marker!r}"
 
     def test_cloud_arm_keeps_the_full_ceremony(self):
-        arm = _runbook_arms()["ARM 2"]
+        arm = _runbook_arms()["CLOUD RUN"]
         for marker in ("full teachback", "`metadata.handoff`", "lead accepts and completes"):
-            assert marker in arm, f"ARM 2 lacks ceremony marker {marker!r}"
+            assert marker in arm, f"CLOUD RUN lacks ceremony marker {marker!r}"
 
     def test_cloud_arm_reads_a_missing_control_as_no_evidence(self):
-        arm = _plain(_runbook_arms()["ARM 2"])
+        arm = _plain(_runbook_arms()["CLOUD RUN"])
         for marker in (
             "If arm 1 also loads all five, the run does not show that the flag helped",
             "arms 0 to 3 are NOT-EXERCISED, not passed",
         ):
-            assert marker in arm, f"ARM 2 lacks reading {marker!r}"
+            assert marker in arm, f"CLOUD RUN lacks reading {marker!r}"
 
-    def test_the_first_cloud_paste_does_not_name_the_flag(self):
-        # Naming it would teach the lead the answer the as-shipped arm tests for.
-        paste = _section(_runbook_arms()["ARM 2"], "Paste 1:", "Paste 2:")
+    def test_the_first_cloud_paste_does_not_point_at_the_spawn_call(self):
+        # A mention would teach the lead the answer the as-shipped arm tests for.
+        paste = _section(_runbook_arms()["CLOUD RUN"], "Paste 1:", "Paste 2:")
         assert "/PACT:bootstrap" in paste
-        assert not re.search(r"run_in_background|\bflag\b|foreground", paste, re.IGNORECASE)
+        assert not re.search(
+            r"background|foreground|\bflag|schema|argument|parameter|propert", paste, re.IGNORECASE)
+
+
+@pytest.mark.parametrize("rel, clause", [
+    ("agents/pact-auditor.md",
+     "and end your first turn. Do not poll for coder output in this turn"),
+    ("protocols/pact-audit.md", "and end the first turn without polling"),
+    ("protocols/pact-protocols.md", "and end the first turn without polling"),
+    ("commands/orchestrate.md",
+     "Once you accept the first coder teachback, send it a wake-signal SendMessage"),
+    ("commands/comPACT.md",
+     "Wake it with SendMessage once you accept the first coder teachback"),
+])
+def test_the_auditor_ends_its_first_turn_and_the_lead_wakes_it(rel, clause):
+    # Its spawn can hold the lead, and only the lead can release the coders.
+    assert clause in _plain(_read(_PLUGIN_ROOT / rel))
 
 
 class TestDocPathSitesCiteTheRealignedName:
