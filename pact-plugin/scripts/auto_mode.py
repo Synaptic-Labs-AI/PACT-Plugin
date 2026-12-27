@@ -938,6 +938,11 @@ def validate_policy(doc) -> tuple[dict | None, str | None]:
         timeout_seconds = raw.get("timeout_seconds", 1800)
         if not _is_int(timeout_seconds) or timeout_seconds <= 0:
             return None, f"checks[{index}].timeout_seconds must be a positive integer"
+        if timeout_seconds > LEASE_TTL_SECONDS:
+            return None, (
+                f"checks[{index}].timeout_seconds must not exceed "
+                f"{LEASE_TTL_SECONDS} (the lease TTL)"
+            )
         checks.append(
             {
                 "name": name,
@@ -1179,6 +1184,8 @@ def _state_root_for(ctx: "Context") -> Path:
         host, owner, name = parsed
     _validate_slug_segments(owner, name)
     host = host.lower()
+    owner = owner.lower()
+    name = name.lower()
     if not HOST_RE.match(host):
         raise FactError("gh_unreadable", f"invalid repository host {host!r}")
     return get_auto_mode_dir() / host / owner / name
@@ -3574,6 +3581,10 @@ def _parse_manifest_line(line: str, kind: str, path: str | None = None):
     include_target = _parse_requirement_include_line(text)
     if include_target is not None:
         return [], False
+    if ";" in text:
+        text = text.split(";", 1)[0].strip()
+    if not text:
+        return [], True
     editable = _parse_editable_requirement(text)
     if editable is not None:
         return editable
@@ -3583,8 +3594,6 @@ def _parse_manifest_line(line: str, kind: str, path: str | None = None):
         if re.match(r"^-{1,2}[A-Za-z]", text):
             return [], True
         return [], False
-    if ";" in text:
-        text = text.split(";", 1)[0].strip()
     match = _REQ_URL_RE.match(text)
     if match:
         name = _python_dist_name(match.group(1))
@@ -3888,7 +3897,14 @@ def _compare_dependency_maps(old_pairs, new_pairs, *, strict_identity: bool = Fa
             continue
         old_versions = [value for value in old_raw if value is not None]
         new_versions = [value for value in new_raw if value is not None]
-        if _versions_have_major_increase(old_versions, new_versions):
+        old_has_none = any(value is None for value in old_raw)
+        new_has_none = any(value is None for value in new_raw)
+        if old_versions and old_has_none != new_has_none:
+            # A dependency switched between a versioned and a protocol
+            # source; a second entry aliasing the same target must not mask
+            # the switch.
+            major = True
+        elif _versions_have_major_increase(old_versions, new_versions):
             major = True
     old_versioned = {
         name for name, values in old_pairs.items() if any(v is not None for v in values)
@@ -4468,7 +4484,12 @@ def _parse_npm_lock_content(text: str, *, prior=None):
         }
         for name, values in dependencies_pairs.items():
             if name in packages_pairs:
-                if set(packages_pairs[name]) != set(values):
+                legacy_versions = [
+                    value for value in values if value is not None
+                ]
+                if legacy_versions and set(packages_pairs[name]) != set(
+                    legacy_versions
+                ):
                     bad = True
                 existing = merged.setdefault(name, [])
                 for version in values:
@@ -5727,6 +5748,15 @@ def _parse_toml_content(text: str):
                             continue
                         if key in _TOOL_DEP_KEYS:
                             if isinstance(value, dict):
+                                if path and path[0] == "poetry":
+                                    # Poetry's [tool.poetry.dependencies]
+                                    # python constraint is the interpreter
+                                    # range, not a package dependency.
+                                    value = {
+                                        dep: spec
+                                        for dep, spec in value.items()
+                                        if dep != "python"
+                                    }
                                 add_mapping(
                                     value,
                                     allow_group_lists=key
@@ -6484,14 +6514,23 @@ def _run_policy_check(cwd: Path, check: dict, env=None) -> dict:
 
 
 def _run_checks_in_fresh_worktree(
-    ctx: "Context", head_sha: str, checks, base_sha: str
+    ctx: "Context",
+    head_sha: str,
+    checks,
+    base_sha: str,
+    *,
+    lease_root: Path | None = None,
+    lease_token: str | None = None,
 ) -> list[dict]:
     """Run policy checks in a fresh detached worktree checked out at head_sha.
 
     The worktree holds only the committed tree at head_sha, so untracked or
     ignored files in the job worktree can never execute; the trusted main
     checkout's .venv is symlinked in when present. Cleanup runs in `finally`.
-    Each check receives the pinned base/head SHAs in its environment.
+    Each check receives the pinned base/head SHAs in its environment. When
+    lease_root and lease_token are given, the lease is refreshed after every
+    check, including the last, so checks cannot outrun the lease TTL and the
+    subsequent receipt recording sees a valid lease.
     """
     temp_root = None
     worktree_added = False
@@ -6520,7 +6559,12 @@ def _run_checks_in_fresh_worktree(
         check_env = os.environ.copy()
         check_env["PACT_AUTO_MODE_BASE_SHA"] = base_sha
         check_env["PACT_AUTO_MODE_HEAD_SHA"] = head_sha
-        return [_run_policy_check(worktree, check, env=check_env) for check in checks]
+        results = []
+        for check in checks:
+            results.append(_run_policy_check(worktree, check, env=check_env))
+            if lease_root is not None and lease_token is not None:
+                _record_rows_with_lease(lease_root, lease_token, [])
+        return results
     finally:
         if worktree_added and temp_root is not None:
             try:
@@ -7137,7 +7181,13 @@ def _cmd_check_main(ctx: Context, policy: dict, root: Path, token: str):
     tip = _gh_base_tip(ctx.repo, owner, name, branch, code="gh_unreadable")
     _ensure_commit_local(ctx.repo, tip, branch)
     checks = policy["effective"]["checks"]
-    results: list[dict] = _run_checks_in_fresh_worktree(ctx, tip, checks, tip) if checks else []
+    results: list[dict] = (
+        _run_checks_in_fresh_worktree(
+            ctx, tip, checks, tip, lease_root=root, lease_token=token
+        )
+        if checks
+        else []
+    )
     failed = any(result["result"] != "pass" for result in results)
     reasons = ["check_failed"] if failed else []
     at = iso_z(utcnow())
@@ -7243,7 +7293,14 @@ def cmd_check(ctx: Context, args):
     changed = diff_facts["paths"]
     applicable = apply_check_paths(policy["effective"]["checks"], changed)
     results = (
-        _run_checks_in_fresh_worktree(ctx, head_sha, applicable, base_sha)
+        _run_checks_in_fresh_worktree(
+            ctx,
+            head_sha,
+            applicable,
+            base_sha,
+            lease_root=root,
+            lease_token=args.token,
+        )
         if applicable
         else []
     )

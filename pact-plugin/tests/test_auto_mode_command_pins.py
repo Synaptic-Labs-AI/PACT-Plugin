@@ -2009,8 +2009,8 @@ class TestRound19CommandPins:
 
 
 ROUND20_PREREQ_LITERALS = (
-    "The repository must provide `.pact/auto-mode.toml` on its default branch: every subcommand reads that file there, and a missing or unreadable file exits 3 `policy_unreadable`. Its schema: required `schema_version` (must be `1`), `motions`, `open_pr_cap`, `trusted_authors`, `checks`, `judges`, `boundary_extra_paths` and `rules`; optional `security_source`, `security_label`, `motion_labels`, `climb_targets` and `main_red_local_checks`; an unknown key or invalid value exits 1 `policy_malformed`. The `.pact/auto-mode.toml` in the PACT-Plugin repository is the shipped example of the exact shapes.",
-    "When `policy_unreadable` reports a missing `.pact/auto-mode.toml`, tell the owner the repository must provide that file on its default branch (schema: required `schema_version`, `motions`, `open_pr_cap`, `trusted_authors`, `checks`, `judges`, `boundary_extra_paths`, `rules`; optional `security_source`, `security_label`, `motion_labels`, `climb_targets`, `main_red_local_checks`; the PACT-Plugin repository's `.pact/auto-mode.toml` is the example).",
+    "The repository must provide `.pact/auto-mode.toml` on its default branch: the subcommands that evaluate policy read it there, and for those subcommands a missing or unreadable file exits 3 `policy_unreadable`. Its schema: required `schema_version` (must be `1`), `motions`, `open_pr_cap`, `trusted_authors`, `checks`, `judges`, `boundary_extra_paths` and `rules`; optional `security_source`, `security_label`, `motion_labels`, `climb_targets` and `main_red_local_checks`; an unknown key or invalid value exits 1 `policy_malformed`. The `.pact/auto-mode.toml` in the PACT-Plugin repository is the shipped example of the exact shapes.",
+    "For `policy_unreadable`, tell the owner the repository must provide that file on its default branch (schema: required `schema_version`, `motions`, `open_pr_cap`, `trusted_authors`, `checks`, `judges`, `boundary_extra_paths`, `rules`; optional `security_source`, `security_label`, `motion_labels`, `climb_targets`, `main_red_local_checks`; the PACT-Plugin repository's `.pact/auto-mode.toml` is the example).",
 )
 ROUND20_NEW_PR_ANCESTRY_LITERALS = (
     "For a new-PR item, when no PR exists yet, push the job branch from the job worktree — for example `git push -u origin auto-mode/<motion>-<item-slug>` — and create the PR if peer-review has not (peer-review Step 2).",
@@ -2050,3 +2050,43 @@ class TestRound20CommandPins:
         mutated = text.replace(literal, "", 1)
         assert mutated != text
         assert literal in _round20_prose_violations(mutated)
+
+
+ROUND21_CHECK_MAIN_LITERALS = (
+    "`check --main` exit 1 whose `reasons` include `check_failed` means the local main checks ran and are red: record it and continue the run.",
+    "`check --main` exit 1 whose `reasons` include `lease_lost` or `policy_malformed` stops the run: report the detail and stop.",
+)
+ROUND21_POLICY_UNREADABLE_LITERAL = "The `policy_unreadable` detail is the raw `gh` error: `.pact/auto-mode.toml` may be absent from the default branch or the token may lack access."
+ROUND21_PROSE_LITERALS = (
+    *ROUND21_CHECK_MAIN_LITERALS,
+    ROUND21_POLICY_UNREADABLE_LITERAL,
+)
+
+
+def _round21_prose_violations(text: str) -> list[str]:
+    problems: list[str] = []
+    check_main_line = _line_containing(
+        text, "`check --main` exit 1 whose `reasons` include "
+    )
+    for literal in ROUND21_CHECK_MAIN_LITERALS:
+        if literal not in check_main_line:
+            problems.append(literal)
+    step1 = _numbered_step(text, 1)
+    if ROUND21_POLICY_UNREADABLE_LITERAL not in step1:
+        problems.append(ROUND21_POLICY_UNREADABLE_LITERAL)
+    return problems
+
+
+class TestRound21CommandPins:
+    def test_check_main_and_policy_unreadable_prose_is_pinned(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        for literal in ROUND21_PROSE_LITERALS:
+            assert text.count(literal) == 1, literal
+        assert _round21_prose_violations(text) == []
+
+    @pytest.mark.parametrize("literal", ROUND21_PROSE_LITERALS)
+    def test_deleting_round21_prose_literal_reds(self, literal):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace(literal, "", 1)
+        assert mutated != text
+        assert literal in _round21_prose_violations(mutated)

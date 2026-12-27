@@ -1872,6 +1872,183 @@ class TestLeaseAndPathsHelpers:
         applied = auto_mode.apply_check_paths(checks, ["src/app.py"])
         assert [c["name"] for c in applied] == ["always", "src"]
 
+    def test_round21_state_root_lowercases_owner_and_name(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.setattr(auto_mode, "get_auto_mode_dir", lambda: tmp_path)
+        monkeypatch.setattr(
+            auto_mode,
+            "_remote_url",
+            lambda repo: "git@github.com:Owner/Repo.git",
+        )
+
+        class GhCtx:
+            state_dir_override = None
+            repo = tmp_path
+
+            def repo_info(self):
+                return {
+                    "host": "github.com",
+                    "owner": "Owner",
+                    "repo": "Repo",
+                }
+
+        class FallbackCtx:
+            state_dir_override = None
+            repo = tmp_path
+
+            def repo_info(self):
+                raise auto_mode.FactError("gh_unreadable", "offline")
+
+        canonical = auto_mode._state_root_for(GhCtx())
+        fallback = auto_mode._state_root_for(FallbackCtx())
+        assert canonical == fallback
+        assert canonical.parts[-3:] == ("github.com", "owner", "repo")
+        monkeypatch.setattr(
+            auto_mode,
+            "_remote_url",
+            lambda repo: "https://github.com/owner/repo.git",
+        )
+        assert auto_mode._state_root_for(FallbackCtx()) == canonical
+
+    def test_round21_lease_refreshed_between_checks(
+        self, tmp_path, monkeypatch
+    ):
+        root = tmp_path / "state"
+        old_at = "2026-01-01T00:00:00Z"
+        with auto_mode._locked(root):
+            auto_mode._write_state_unlocked(
+                root,
+                {
+                    "schema_version": 1,
+                    "lease": {
+                        "token": "tok",
+                        "run_id": "r1",
+                        "holder": "h",
+                        "started_at": old_at,
+                        "updated_at": old_at,
+                        "expires_at": "2099-01-01T00:00:00Z",
+                    },
+                },
+            )
+        observed = []
+
+        def fake_run(cwd, check, env=None):
+            lease = auto_mode._read_state_readonly(root)["lease"]
+            observed.append(dict(lease))
+            return {
+                "name": check["name"],
+                "result": "pass",
+                "exit_code": 0,
+                "output_digest": "digest",
+            }
+
+        class Ok:
+            returncode = 0
+            stdout = b""
+            stderr = b""
+
+        monkeypatch.setattr(auto_mode, "_run_policy_check", fake_run)
+        monkeypatch.setattr(auto_mode, "_git", lambda *a, **k: Ok())
+        monkeypatch.setattr(
+            auto_mode, "_main_checkout_root", lambda repo: None
+        )
+
+        class Ctx:
+            repo = tmp_path
+
+        results = auto_mode._run_checks_in_fresh_worktree(
+            Ctx(),
+            "a" * 40,
+            [
+                {"name": "c1", "run": "true", "timeout_seconds": 10},
+                {"name": "c2", "run": "true", "timeout_seconds": 10},
+            ],
+            "b" * 40,
+            lease_root=root,
+            lease_token="tok",
+        )
+        assert [entry["name"] for entry in results] == ["c1", "c2"]
+        assert observed[0]["updated_at"] == old_at
+        assert observed[1]["updated_at"] != old_at
+        assert observed[1]["expires_at"] != "2099-01-01T00:00:00Z"
+        root_one = tmp_path / "state_one"
+        with auto_mode._locked(root_one):
+            auto_mode._write_state_unlocked(
+                root_one,
+                {
+                    "schema_version": 1,
+                    "lease": {
+                        "token": "tok",
+                        "run_id": "r1",
+                        "holder": "h",
+                        "started_at": old_at,
+                        "updated_at": old_at,
+                        "expires_at": "2099-01-01T00:00:00Z",
+                    },
+                },
+            )
+        one_observed = []
+
+        def fake_run_one(cwd, check, env=None):
+            one_observed.append(
+                dict(auto_mode._read_state_readonly(root_one)["lease"])
+            )
+            return {
+                "name": check["name"],
+                "result": "pass",
+                "exit_code": 0,
+                "output_digest": "digest",
+            }
+
+        monkeypatch.setattr(auto_mode, "_run_policy_check", fake_run_one)
+        auto_mode._run_checks_in_fresh_worktree(
+            Ctx(),
+            "a" * 40,
+            [{"name": "only", "run": "true", "timeout_seconds": 10}],
+            "b" * 40,
+            lease_root=root_one,
+            lease_token="tok",
+        )
+        assert one_observed[0]["updated_at"] == old_at
+        final_lease = auto_mode._read_state_readonly(root_one)["lease"]
+        assert final_lease["updated_at"] != old_at
+        assert final_lease["expires_at"] != "2099-01-01T00:00:00Z"
+
+    def test_round21_check_timeout_capped_at_lease_ttl(self):
+        doc = {
+            "schema_version": 1,
+            "motions": [
+                "main-red",
+                "bugs",
+                "security",
+                "backlog",
+                "stack",
+                "climb",
+                "create",
+            ],
+            "open_pr_cap": 10,
+            "trusted_authors": ["michael-wojcik"],
+            "judges": [".pact/auto-mode.toml"],
+            "boundary_extra_paths": [],
+            "rules": [],
+            "checks": [
+                {
+                    "name": "c",
+                    "run": "true",
+                    "timeout_seconds": auto_mode.LEASE_TTL_SECONDS + 1,
+                }
+            ],
+        }
+        effective, detail = auto_mode.validate_policy(doc)
+        assert effective is None
+        assert "timeout_seconds" in detail
+        doc["checks"][0]["timeout_seconds"] = auto_mode.LEASE_TTL_SECONDS
+        effective, detail = auto_mode.validate_policy(doc)
+        assert detail is None and effective is not None
+        doc["checks"][0]["timeout_seconds"] = 1800
+        assert auto_mode.validate_policy(doc)[1] is None
+
 
 class TestAutoModeDirResolver:
     def test_home_pinned_resolver(self):
@@ -9098,6 +9275,283 @@ snapshots:
             self._content_facts("package-lock.json", old_alias, new_alias)
         )
         assert "major_updates" in classes
+        assert "unclassified" not in classes
+
+    def test_round21_npm_lock_protocol_masking_not_clean(self):
+        old = '{"lockfileVersion":1,"dependencies":{"foo":{"version":"1.0.0"}}}'
+        for source in (
+            "file:../foo",
+            "git+https://evil.example/foo.git#abc",
+            "https://evil.example/foo.tgz",
+            "workspace:*",
+        ):
+            new = (
+                '{"lockfileVersion":1,"dependencies":{"foo":'
+                '{"version":"%s"},"baz":{"version":"npm:foo@1.0.0"}}}'
+                % source
+            )
+            pairs, bad = auto_mode._parse_npm_lock_content(new)
+            assert bad is False, source
+            assert "foo" in pairs and None in pairs["foo"], source
+            classes = self._classify(
+                self._content_facts("package-lock.json", old, new)
+            )
+            assert "major_updates" in classes, source
+            assert "unclassified" not in classes, source
+        reversed_order = (
+            '{"lockfileVersion":1,"dependencies":{'
+            '"baz":{"version":"npm:foo@1.0.0"},'
+            '"foo":{"version":"file:../foo"}}}'
+        )
+        classes = self._classify(
+            self._content_facts("package-lock.json", old, reversed_order)
+        )
+        assert "major_updates" in classes
+        alias_older = (
+            '{"lockfileVersion":1,"dependencies":{"foo":'
+            '{"version":"file:../foo"},"baz":{"version":"npm:foo@0.5.0"}}}'
+        )
+        classes = self._classify(
+            self._content_facts("package-lock.json", old, alias_older)
+        )
+        assert "major_updates" in classes
+        old_scoped = (
+            '{"lockfileVersion":1,"dependencies":{'
+            '"@scope/pkg":{"version":"1.0.0"}}}'
+        )
+        new_scoped = (
+            '{"lockfileVersion":1,"dependencies":{'
+            '"@scope/pkg":{"version":"file:../pkg"},'
+            '"baz":{"version":"npm:@scope/pkg@1.0.0"}}}'
+        )
+        classes = self._classify(
+            self._content_facts(
+                "package-lock.json", old_scoped, new_scoped
+            )
+        )
+        assert "major_updates" in classes
+        old_pkg = '{"dependencies":{"foo":"1.0.0"}}'
+        new_pkg = (
+            '{"dependencies":{"foo":"file:../foo",'
+            '"bar":"npm:foo@1.0.0"}}'
+        )
+        classes = self._classify(
+            self._content_facts("package.json", old_pkg, new_pkg)
+        )
+        assert "major_updates" in classes
+        both_protocol = (
+            '{"lockfileVersion":1,"dependencies":{'
+            '"foo":{"version":"file:../foo"}}}'
+        )
+        assert (
+            self._classify(
+                self._content_facts(
+                    "package-lock.json", both_protocol, both_protocol
+                )
+            )
+            == []
+        )
+
+    def test_round21_v2_lock_protocol_entries_do_not_conflict(self):
+        git_lock = json.dumps(
+            {
+                "lockfileVersion": 2,
+                "packages": {
+                    "node_modules/x": {
+                        "version": "1.4.0",
+                        "resolved": "git+https://example/x.git#abc",
+                    }
+                },
+                "dependencies": {
+                    "x": {"version": "git+https://example/x.git#abc"}
+                },
+            }
+        )
+        pairs, bad = auto_mode._parse_npm_lock_content(git_lock)
+        assert bad is False and pairs == {"x": ["1.4.0", None]}
+        assert (
+            self._classify(
+                self._content_facts("package-lock.json", git_lock, git_lock)
+            )
+            == []
+        )
+        tarball_lock = json.dumps(
+            {
+                "lockfileVersion": 2,
+                "packages": {"node_modules/x": {"version": "1.5.0"}},
+                "dependencies": {
+                    "x": {"version": "file:../x-1.5.0.tgz"}
+                },
+            }
+        )
+        pairs, bad = auto_mode._parse_npm_lock_content(tarball_lock)
+        assert bad is False and pairs == {"x": ["1.5.0", None]}
+        assert (
+            self._classify(
+                self._content_facts(
+                    "package-lock.json", tarball_lock, tarball_lock
+                )
+            )
+            == []
+        )
+        conflict_lock = json.dumps(
+            {
+                "lockfileVersion": 2,
+                "packages": {"node_modules/x": {"version": "1.0.0"}},
+                "dependencies": {"x": {"version": "2.0.0"}},
+            }
+        )
+        pairs, bad = auto_mode._parse_npm_lock_content(conflict_lock)
+        assert bad is True and pairs == {"x": ["1.0.0", "2.0.0"]}
+        assert "unclassified" in self._classify(
+            self._content_facts(
+                "package-lock.json", conflict_lock, conflict_lock
+            )
+        )
+        legacy_only = json.dumps(
+            {
+                "lockfileVersion": 2,
+                "packages": {},
+                "dependencies": {"x": {"version": "file:../x.tgz"}},
+            }
+        )
+        pairs, bad = auto_mode._parse_npm_lock_content(legacy_only)
+        assert bad is False and pairs == {"x": [None]}
+
+    def test_round21_v2_lock_source_switch_flagged(self):
+        registry_old = json.dumps(
+            {
+                "lockfileVersion": 2,
+                "packages": {"node_modules/foo": {"version": "1.4.0"}},
+                "dependencies": {"foo": {"version": "1.4.0"}},
+            }
+        )
+        for new_dep in (
+            "file:../foo-1.4.0.tgz",
+            "git+https://example/foo.git#abc",
+        ):
+            switched = json.dumps(
+                {
+                    "lockfileVersion": 2,
+                    "packages": {
+                        "node_modules/foo": {
+                            "version": "1.4.0",
+                            "resolved": new_dep,
+                        }
+                    },
+                    "dependencies": {"foo": {"version": new_dep}},
+                }
+            )
+            pairs, bad = auto_mode._parse_npm_lock_content(switched)
+            assert bad is False and pairs == {"foo": ["1.4.0", None]}
+            classes = self._classify(
+                self._content_facts(
+                    "package-lock.json", registry_old, switched
+                )
+            )
+            assert "major_updates" in classes, new_dep
+            assert "unclassified" not in classes, new_dep
+            reverse = self._classify(
+                self._content_facts(
+                    "package-lock.json", switched, registry_old
+                )
+            )
+            assert "major_updates" in reverse, new_dep
+            assert "unclassified" not in reverse, new_dep
+        both_protocol = json.dumps(
+            {
+                "lockfileVersion": 2,
+                "packages": {
+                    "node_modules/foo": {
+                        "version": "1.4.0",
+                        "resolved": "file:../foo-1.4.0.tgz",
+                    }
+                },
+                "dependencies": {
+                    "foo": {"version": "file:../foo-1.4.0.tgz"}
+                },
+            }
+        )
+        assert (
+            self._classify(
+                self._content_facts(
+                    "package-lock.json", both_protocol, both_protocol
+                )
+            )
+            == []
+        )
+
+    def test_round21_poetry_python_constraint_skipped(self):
+        old_py = (
+            "[tool.poetry.dependencies]\n"
+            'python = "^3.8"\n'
+            'requests = "^2.0"\n'
+        )
+        new_python = (
+            "[tool.poetry.dependencies]\n"
+            'python = ">=3.9"\n'
+            'requests = "^2.0"\n'
+        )
+        assert auto_mode._parse_toml_content(new_python) == (
+            {"requests": ["2.0"]},
+            False,
+        )
+        assert (
+            self._classify(
+                self._content_facts("app/pyproject.toml", old_py, new_python)
+            )
+            == []
+        )
+        new_dep = (
+            "[tool.poetry.dependencies]\n"
+            'python = "^3.8"\n'
+            'requests = "^3.0"\n'
+        )
+        classes = self._classify(
+            self._content_facts("app/pyproject.toml", old_py, new_dep)
+        )
+        assert "major_updates" in classes
+        assert "unclassified" not in classes
+        group_old = (
+            "[tool.poetry.group.dev.dependencies]\n"
+            'python = "^3.8"\n'
+            'pytest = "^7.0"\n'
+        )
+        group_new = (
+            "[tool.poetry.group.dev.dependencies]\n"
+            'python = ">=3.9"\n'
+            'pytest = "^7.0"\n'
+        )
+        assert (
+            self._classify(
+                self._content_facts(
+                    "app/pyproject.toml", group_old, group_new
+                )
+            )
+            == []
+        )
+        assert auto_mode._parse_toml_content(
+            '[tool.other.dependencies]\npython = "^3.8"\n'
+        ) == ({"python": ["3.8"]}, False)
+
+    def test_round21_editable_requirement_marker_parity(self):
+        for line in (
+            "-e ./pkg ; python_version<'3.8'",
+            "--editable ./pkg ; python_version<'3.8'",
+            "-e ./pkg;python_version<'3.8'",
+            "-e ./pkg",
+        ):
+            item = auto_mode._parse_requirement_item(line)
+            parsed_line = auto_mode._parse_manifest_line(
+                line, "requirements"
+            )
+            assert item == ([("pkg", None)], True), line
+            assert item == parsed_line, line
+        old_req = "django==4.2\n"
+        new_req = "django==4.2\n-e ./pkg ; python_version<'3.8'\n"
+        classes = self._classify(
+            self._content_facts("requirements.txt", old_req, new_req)
+        )
         assert "unclassified" not in classes
 
     def test_round19_requirement_include_item_parity(self):
