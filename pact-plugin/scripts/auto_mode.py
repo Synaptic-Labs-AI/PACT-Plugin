@@ -31,10 +31,10 @@ Exit codes:
   2  command-line misuse; JSON {"error": "usage", "detail": ...}
   3  unreadable/unwritable fact or state; JSON {"error": <code>, "detail": ...}
 
-Decision reasons (exit 1): moved_head, moved_base, non_default_base,
-boundary:<class>, check_failed, review_not_merge_ready, receipt_missing,
-policy_malformed, policy_changed, untrusted_author, motion_disabled,
-cap_reached, parked_skip, lease_held, lease_lost.
+Decision reasons (exit 1): moved_head, moved_base, missing_recorded_base,
+non_default_base, boundary:<class>, check_failed, review_not_merge_ready,
+receipt_missing, policy_malformed, policy_changed, untrusted_author,
+motion_disabled, cap_reached, parked_skip, lease_held, lease_lost.
 
 Select outcomes (exit 0): action none carries reason nothing_actionable,
 parked_skip, or cap_reached (parked_skip and cap_reached are also exit-1
@@ -114,6 +114,7 @@ BOUNDARY_CLASS_ORDER = (
 GATE_REASON_ORDER = (
     "moved_head",
     "moved_base",
+    "missing_recorded_base",
     "policy_changed",
     "untrusted_author",
     "receipt_missing",
@@ -380,19 +381,30 @@ _INLINE_DEP_KEYS = frozenset(
         "public",
         "artifact",
         "lib",
+        "extras",
+        "markers",
+        "python",
+        "platform",
+        "source",
+        "url",
+        "develop",
+        "subdirectory",
+        "allow-prereleases",
+        "allow_prereleases",
     }
 )
 _KEY_VALUE_RE = re.compile(
     r"""^["']?([A-Za-z0-9_.@/\-]+)["']?\s*([:=])\s*(.+?)\s*$"""
 )
 _REQ_SPEC_RE = re.compile(
-    r"""^["']?([A-Za-z0-9_.@/\-]+(?:\[[^\]\s]+\])?)\s*(?:(==|>=|<=|~=|!=|>|<)\s*(\S+?))?\s*["']?\s*,?\s*$"""
+    r"""^["']?([A-Za-z0-9_.@/\-]+)\s*(?:\[[^\]]+\])?\s*(.*?)\s*["']?\s*$"""
 )
+_REQ_OP_RE = re.compile(r"^(?:==|>=|<=|~=|!=|>|<)")
 _REQ_URL_RE = re.compile(r"""^["']?([A-Za-z0-9_.\-\[\]]+)\s+@\s+\S+""")
 _YARN_VERSION_RE = re.compile(r"""^version\s+["']?([^\s"']+)["']?\s*$""")
 _GO_REQUIRE_RE = re.compile(r"^(?:require|exclude)\s+(\S+)\s+(v\d\S*?)(?:\s+//.*)?$")
 _GO_BLOCK_OPEN_RE = re.compile(
-    r"^(require|replace|exclude|retract)\s*\(\s*(?://.*)?$"
+    r"^(require|replace|exclude|retract|godebug|tool)\s*\(\s*(?://.*)?$"
 )
 _GO_BLOCK_CLOSE_RE = re.compile(r"^\)\s*(?://.*)?$")
 _GO_RETRACT_VERSION_RE = re.compile(r"^v\d+(?:\.\d+)*(?:[-+][0-9A-Za-z.+-]+)?$")
@@ -1262,22 +1274,55 @@ def merge_ready_item_keys(ledger: list[dict]) -> set[str]:
     return set(merge_ready_prs_by_item(ledger))
 
 
-def _job_for_pr(ledger: list[dict], pr: int) -> dict | None:
-    open_matches = [job for job in open_jobs(ledger) if job.get("pr") == pr]
-    if open_matches:
-        return open_matches[-1]
-    matches = [job for job in latest_jobs(ledger).values() if job.get("pr") == pr]
-    return matches[-1] if matches else None
+def _valid_job_base(job: dict) -> str | None:
+    base = job.get("base_sha")
+    if isinstance(base, str):
+        text = base.strip().lower()
+        if _is_sha(text):
+            return text
+    return None
+
+
+def _resolve_pr_base(ledger: list[dict], pr: int):
+    """Resolve one PR's recorded base from each job's latest row.
+
+    Returns (base, reason):
+      (None, None)                    no job row exists for this PR
+      (base, None)                    one unambiguous valid 40-hex base; a
+                                      reviewed-stage job's valid base wins
+      (None, "missing_recorded_base") PR jobs exist but none has a valid base,
+                                      or valid bases disagree
+    """
+    jobs = [job for job in latest_jobs(ledger).values() if job.get("pr") == pr]
+    if not jobs:
+        return None, None
+    reviewed_bases = {
+        base
+        for job in jobs
+        if job.get("stage") == "reviewed"
+        for base in (_valid_job_base(job),)
+        if base is not None
+    }
+    if reviewed_bases:
+        if len(reviewed_bases) > 1:
+            return None, "missing_recorded_base"
+        return next(iter(reviewed_bases)), None
+    bases = {
+        base
+        for job in jobs
+        for base in (_valid_job_base(job),)
+        if base is not None
+    }
+    if len(bases) > 1:
+        return None, "missing_recorded_base"
+    if bases:
+        return next(iter(bases)), None
+    return None, "missing_recorded_base"
 
 
 def job_reviewed_base(ledger: list[dict], pr: int) -> str | None:
-    job = _job_for_pr(ledger, pr)
-    if job is None:
-        return None
-    base = job.get("base_sha")
-    if isinstance(base, str) and base.strip():
-        return base.strip().lower()
-    return None
+    base, _reason = _resolve_pr_base(ledger, pr)
+    return base
 
 
 def unfinished_jobs(ledger: list[dict]) -> list[dict]:
@@ -2905,6 +2950,28 @@ def _go_retract_entry_ok(text: str) -> bool:
     return all(_GO_RETRACT_VERSION_RE.match(entry) for entry in entries)
 
 
+def _strip_requirement_comment(text: str) -> str:
+    return re.sub(r"(?:^|\s)#.*$", "", text).strip()
+
+
+def _valid_requirement_spec(spec: str) -> bool:
+    if not _REQ_OP_RE.match(spec):
+        return False
+    clauses = [part.strip() for part in spec.split(",")]
+    if clauses and clauses[-1] == "":
+        clauses.pop()
+    if not clauses:
+        return False
+    for clause in clauses:
+        match = _REQ_OP_RE.match(clause)
+        if match is None:
+            return False
+        rest = clause[match.end() :].strip()
+        if not rest or any(char.isspace() for char in rest):
+            return False
+    return True
+
+
 def _parse_manifest_line(line: str, kind: str):
     """(pairs, ok) for one go.mod/go.sum/requirements line.
 
@@ -2932,9 +2999,9 @@ def _parse_manifest_line(line: str, kind: str):
                 return [(_go_module_identity(name), version.lstrip("vV"))], True
         return [], False
     if kind == "go_mod":
-        if re.match(r"^(?:module|go|toolchain)\s+\S+", stripped):
-            return [], True
         if _GO_BLOCK_OPEN_RE.match(stripped) or _GO_BLOCK_CLOSE_RE.match(stripped):
+            return [], True
+        if re.match(r"^(?:module|go|toolchain|godebug|tool)\s+\S+", stripped):
             return [], True
         if stripped.startswith("replace "):
             return _parse_go_replace_pairs(stripped[len("replace") :])
@@ -2964,6 +3031,9 @@ def _parse_manifest_line(line: str, kind: str):
             return [], True
         return [], False
     text = stripped.rstrip("\\").strip()
+    text = _strip_requirement_comment(text)
+    if not text:
+        return [], True
     if ";" in text:
         text = text.split(";", 1)[0].strip()
     match = _REQ_URL_RE.match(text)
@@ -2974,8 +3044,11 @@ def _parse_manifest_line(line: str, kind: str):
     match = _REQ_SPEC_RE.match(text)
     if match:
         name = match.group(1)
-        if match.group(2):
-            ok, version = _version_from_spec(match.group(2) + match.group(3))
+        spec = match.group(2).strip()
+        if spec:
+            if not _valid_requirement_spec(spec):
+                return [], False
+            ok, version = _version_from_spec(spec)
             if not ok:
                 return [], False
             return [(name.lower(), version)], True
@@ -3021,6 +3094,8 @@ def _manifest_pairs_for_lines(lines, kind: str):
                     if not _go_retract_entry_ok(stripped):
                         unparseable = True
                     continue
+                if go_block in ("godebug", "tool"):
+                    continue
             match = _GO_BLOCK_OPEN_RE.match(stripped)
             if match:
                 go_block = match.group(1)
@@ -3045,6 +3120,12 @@ _NPM_DEP_SECTIONS = (
 )
 _NPM_DEP_LIST_SECTIONS = ("bundledDependencies", "bundleDependencies")
 _CARGO_DEP_TABLES = ("dependencies", "dev-dependencies", "build-dependencies")
+_TOOL_DEP_KEYS = (
+    "dependencies",
+    "dev-dependencies",
+    "optional-dependencies",
+    "dependency-groups",
+)
 _PNPM_TOP_KEYS = frozenset(
     {
         "lockfileversion",
@@ -3061,6 +3142,43 @@ _PNPM_TOP_KEYS = frozenset(
         "patcheddependencies",
         "pnpmfilechecksum",
     }
+)
+_PNPM_IMPORTER_DEP_SECTIONS = (
+    "dependencies",
+    "devdependencies",
+    "optionaldependencies",
+)
+_PNPM_PACKAGE_FIELDS = frozenset(
+    {
+        "resolution",
+        "engines",
+        "specifier",
+        "dependencies",
+        "devdependencies",
+        "optionaldependencies",
+        "peerdependencies",
+        "dependenciesmeta",
+        "peerdependenciesmeta",
+        "os",
+        "cpu",
+        "libc",
+        "bundleddependencies",
+        "deprecated",
+        "dev",
+        "optional",
+        "hasbin",
+        "requiresbuild",
+        "patched",
+        "version",
+        "integrity",
+        "tarball",
+        "files",
+        "id",
+        "name",
+    }
+)
+_PNPM_BARE_NAME_RE = re.compile(
+    r"^(?:@[A-Za-z0-9._~+\-]+/)?[A-Za-z0-9][A-Za-z0-9._~+\-]*\Z"
 )
 
 
@@ -3171,6 +3289,9 @@ def _parse_requirement_item(item: str):
     text = item.strip()
     if not text:
         return [], True
+    text = _strip_requirement_comment(text)
+    if not text:
+        return [], True
     text = text.split(";", 1)[0].strip()
     if not text:
         return [], True
@@ -3181,8 +3302,11 @@ def _parse_requirement_item(item: str):
     if match is None:
         return [], False
     name = match.group(1).lower()
-    if match.group(2):
-        ok, version = _version_from_spec(match.group(2) + match.group(3))
+    spec = match.group(2).strip()
+    if spec:
+        if not _valid_requirement_spec(spec):
+            return [], False
+        ok, version = _version_from_spec(spec)
         if not ok:
             return [], False
         return [(name, version)], True
@@ -3560,7 +3684,9 @@ def _lock_header_name(selector: str) -> str | None:
 def _parse_yarn_content(text: str):
     pairs: dict[str, list[str | None]] = {}
     bad = False
-    state = {"name": None, "version": None, "saw_version": False}
+    state = {"name": None, "version": None, "saw_version": False, "indent": 0}
+    header_indent = None
+    metadata_indent = None
 
     def finish():
         nonlocal bad
@@ -3576,24 +3702,44 @@ def _parse_yarn_content(text: str):
     for raw_line in text.splitlines():
         if not raw_line.strip() or raw_line.lstrip().startswith("#"):
             continue
-        if not raw_line[0].isspace():
-            stripped = raw_line.strip()
-            if not stripped.endswith(":"):
-                bad = True
-                finish()
-                continue
+        indent = len(raw_line) - len(raw_line.lstrip(" \t"))
+        stripped = raw_line.strip()
+        if metadata_indent is not None and indent > metadata_indent:
+            continue
+        if metadata_indent is not None and indent <= metadata_indent:
+            metadata_indent = None
+        if stripped.endswith(":"):
             header = stripped[:-1].strip()
-            finish()
             if header == "__metadata" or header.startswith("__metadata"):
+                finish()
+                metadata_indent = indent
                 continue
+            is_nested = header in (
+                "dependencies",
+                "optionalDependencies",
+                "peerDependencies",
+                "dependenciesMeta",
+                "peerDependenciesMeta",
+            )
+            if is_nested or (
+                header_indent is not None and indent > header_indent
+            ):
+                continue
+            finish()
+            header_indent = indent
             name = _lock_header_name(header)
             if name is None:
                 bad = True
             state["name"] = name
+            state["version"] = None
+            state["saw_version"] = False
+            state["indent"] = indent
             continue
         if state["name"] is None:
+            bad = True
             continue
-        stripped = raw_line.strip()
+        if indent != state["indent"] + 2:
+            continue
         match = _YARN_VERSION_RE.match(stripped)
         if match is None:
             match = re.match(r"^version\s*:\s*(.+)$", stripped)
@@ -3612,47 +3758,96 @@ def _parse_yarn_content(text: str):
     return pairs, bad
 
 
+def _strip_pnpm_quotes(text: str) -> str:
+    value = text.strip()
+    if len(value) >= 2 and value[0] in ("'", '"') and value[-1] == value[0]:
+        value = value[1:-1].strip()
+    return value
+
+
+def _pnpm_strip_peer_suffix(version_text: str) -> str:
+    text = _strip_pnpm_quotes(version_text)
+    if "(" in text:
+        text = text.split("(", 1)[0].strip()
+    if "_" in text:
+        text = text.split("_", 1)[0].strip()
+    return text
+
+
+def _pnpm_bare_package_name(key: str) -> str | None:
+    text = _strip_pnpm_quotes(key)
+    if not text:
+        return None
+    lowered = text.lower()
+    if lowered in _PNPM_TOP_KEYS or lowered in _PNPM_PACKAGE_FIELDS:
+        return None
+    if _PNPM_BARE_NAME_RE.match(text) is None:
+        return None
+    return lowered
+
+
 def _pnpm_package_header(key: str):
-    text = key.strip()
-    if len(text) >= 2 and text[0] in ("'", '"') and text[-1] == text[0]:
-        text = text[1:-1].strip()
-    text = text.lstrip("/")
+    raw = _strip_pnpm_quotes(key)
+    if raw.startswith("//"):
+        return None, None, True, True
+    text = raw[1:] if raw.startswith("/") else raw
     if not text:
         return None, None, False, False
-    has_at = "@" in text[1:]
+    has_at = False
     slash_shape = False
-    if has_at:
-        if text.startswith("@"):
-            index = text.find("@", 1)
-        else:
-            index = text.find("@")
-        if index <= 0:
+    if text.startswith("@"):
+        first_slash = text.find("/")
+        if first_slash <= 1:
             return None, None, False, False
-        name = text[:index]
-        version_text = text[index + 1 :]
-    elif "/" in text:
-        slash_shape = True
-        parts = text.split("/")
-        if len(parts) >= 3 and parts[0].startswith("@"):
-            name = "/".join(parts[:2])
-            version_text = "/".join(parts[2:])
-        elif len(parts) >= 2:
-            name = parts[0]
-            version_text = "/".join(parts[1:])
-        else:
+        scope = text[:first_slash]
+        rest = text[first_slash + 1 :]
+        if not rest or rest.startswith("/") or rest.startswith("@"):
             return None, None, False, False
+        candidates = [pos for pos in (rest.find("/"), rest.find("@")) if pos != -1]
+        if not candidates:
+            return None, None, False, False
+        sep_index = min(candidates)
+        name = scope + "/" + rest[:sep_index]
+        sep = rest[sep_index]
+        version_text = rest[sep_index + 1 :]
+        if sep == "/":
+            slash_shape = True
+            if "/" in version_text:
+                candidate = name.strip().lower()
+                if not candidate or any(ch.isspace() for ch in candidate):
+                    candidate = None
+                return candidate, None, True, True
+        else:
+            has_at = True
     else:
-        return None, None, False, False
-    if "(" in version_text:
-        version_text = version_text.split("(", 1)[0].strip()
+        slash_at = text.find("/")
+        at_index = text.find("@")
+        if slash_at != -1 and (at_index == -1 or slash_at < at_index):
+            slash_shape = True
+            parts = text.split("/")
+            if len(parts) != 2:
+                candidate = parts[0].strip().lower()
+                if not candidate or any(ch.isspace() for ch in candidate):
+                    candidate = None
+                return candidate, None, True, True
+            name, version_text = parts
+        elif at_index != -1:
+            has_at = True
+            name = text[:at_index]
+            version_text = text[at_index + 1 :]
+        else:
+            return None, None, False, False
     name = name.strip().lower()
     if not name or any(char.isspace() for char in name):
+        if has_at or slash_shape:
+            return None, None, True, True
         return None, None, False, False
+    version_text = _pnpm_strip_peer_suffix(version_text)
+    if not version_text:
+        return name, None, True, True
     ok, version = _version_from_spec(version_text)
     if not ok:
-        if has_at or slash_shape:
-            return name, None, True, True
-        return None, None, False, False
+        return name, None, True, True
     return name, version, True, False
 
 
@@ -3660,13 +3855,18 @@ def _parse_pnpm_content(text: str):
     pairs: dict[str, list[str | None]] = {}
     bad = False
     saw_structure = False
+    section = None
     current = None
     package_indent = None
+    importer_indent = None
+    deps_section_indent = None
+    dep_entry_indent = None
+    current_dep = None
 
-    def finish():
+    def finish_package():
         nonlocal current, bad
         if current is not None:
-            name, version, _ = current
+            name, version, _indent = current
             if name is not None:
                 if version is None:
                     bad = True
@@ -3674,64 +3874,174 @@ def _parse_pnpm_content(text: str):
                     pairs.setdefault(name, []).append(version)
         current = None
 
+    def finish_dep():
+        nonlocal current_dep, bad
+        if current_dep is not None:
+            _name, _indent, saw_version = current_dep
+            if not saw_version:
+                bad = True
+        current_dep = None
+
     for raw_line in text.splitlines():
         stripped = raw_line.strip()
         if not stripped or stripped.startswith("#"):
             continue
         indent = len(raw_line) - len(raw_line.lstrip(" \t"))
         is_top = indent == 0
-        if stripped.endswith(":"):
-            key = stripped[:-1].strip()
-            key_norm = key.strip("\"'").lower()
-            if is_top and key_norm in _PNPM_TOP_KEYS:
-                finish()
-                saw_structure = True
-                package_indent = None
+        if is_top:
+            finish_package()
+            finish_dep()
+            package_indent = None
+            importer_indent = None
+            deps_section_indent = None
+            dep_entry_indent = None
+            if stripped.endswith(":"):
+                key = _strip_pnpm_quotes(stripped[:-1])
+                key_norm = key.lower()
+                if key_norm in _PNPM_TOP_KEYS:
+                    saw_structure = True
+                    section = key_norm
+                    continue
+                name, version, is_header, malformed = _pnpm_package_header(key)
+                if is_header:
+                    package_indent = 0
+                    current = [name, version, 0]
+                    if malformed:
+                        bad = True
+                    saw_structure = True
+                    continue
+                bare = _pnpm_bare_package_name(key)
+                if bare is not None:
+                    package_indent = 0
+                    current = [bare, None, 0]
+                    saw_structure = True
+                    continue
                 continue
-            name, version, is_header, malformed = _pnpm_package_header(key)
-            if is_header:
+            match = _KEY_VALUE_RE.match(stripped)
+            if match:
+                key = match.group(1).lower()
+                if key in _PNPM_TOP_KEYS:
+                    saw_structure = True
+                    section = None
+                continue
+            bad = True
+            continue
+
+        if section == "importers":
+            if stripped.endswith(":"):
+                key = _strip_pnpm_quotes(stripped[:-1])
+                if importer_indent is None or indent <= importer_indent:
+                    finish_dep()
+                    importer_indent = indent
+                    deps_section_indent = None
+                    dep_entry_indent = None
+                    continue
+                if current_dep is not None and indent > current_dep[1]:
+                    continue
+                key_lower = key.lower()
+                if key_lower in _PNPM_IMPORTER_DEP_SECTIONS and (
+                    deps_section_indent is None or indent <= deps_section_indent
+                ):
+                    finish_dep()
+                    deps_section_indent = indent
+                    dep_entry_indent = None
+                    continue
+                if deps_section_indent is not None and indent <= deps_section_indent:
+                    finish_dep()
+                    deps_section_indent = None
+                    dep_entry_indent = None
+                    continue
+                if deps_section_indent is not None and indent > deps_section_indent:
+                    if current_dep is not None:
+                        finish_dep()
+                    if dep_entry_indent is None:
+                        dep_entry_indent = indent
+                    if not key or any(ch.isspace() for ch in key):
+                        bad = True
+                        current_dep = None
+                    else:
+                        current_dep = [key.lower(), indent, False]
+                    continue
+                continue
+            match = _KEY_VALUE_RE.match(stripped)
+            if not match:
+                continue
+            key = match.group(1).strip().lower()
+            value = match.group(3).strip()
+            if current_dep is not None and indent > current_dep[1]:
+                if key == "version":
+                    if current_dep[2]:
+                        bad = True
+                    clean_value = _pnpm_strip_peer_suffix(value)
+                    ok, version = _version_from_spec(clean_value)
+                    if not ok:
+                        bad = True
+                    else:
+                        pairs.setdefault(current_dep[0], []).append(version)
+                        current_dep[2] = True
+                continue
+            if deps_section_indent is not None and indent > deps_section_indent:
+                if current_dep is not None:
+                    finish_dep()
+                if dep_entry_indent is None:
+                    dep_entry_indent = indent
+                clean_value = _pnpm_strip_peer_suffix(value)
+                ok, version = _version_from_spec(clean_value)
+                if not ok:
+                    bad = True
+                else:
+                    pairs.setdefault(key, []).append(version)
+                continue
+            continue
+
+        if section in ("packages", "snapshots") or section is None:
+            if stripped.endswith(":"):
+                key = _strip_pnpm_quotes(stripped[:-1])
                 if package_indent is not None and indent > package_indent:
                     continue
-                finish()
+                name, version, is_header, malformed = _pnpm_package_header(key)
+                if not is_header:
+                    bare = _pnpm_bare_package_name(key)
+                    if bare is None:
+                        finish_package()
+                        package_indent = indent
+                        bad = True
+                        continue
+                    name = bare
+                    version = None
+                    malformed = False
+                finish_package()
                 package_indent = indent
                 current = [name, version, indent]
                 if malformed:
                     bad = True
                 saw_structure = True
                 continue
-            if is_top:
-                finish()
-                package_indent = None
-            continue
-        match = _KEY_VALUE_RE.match(stripped)
-        if match:
-            key = match.group(1).lower()
-            value = match.group(3).strip()
-            if key == "version":
-                if current is not None:
-                    header_indent = current[2]
-                    if indent == header_indent + 2:
-                        ok, version = _version_from_spec(value)
-                        if not ok or version is None:
+            match = _KEY_VALUE_RE.match(stripped)
+            if match:
+                key = match.group(1).lower()
+                value = match.group(3).strip()
+                if key == "version":
+                    if current is not None:
+                        header_indent = current[2]
+                        if indent == header_indent + 2:
+                            clean_value = _pnpm_strip_peer_suffix(value)
+                            ok, version = _version_from_spec(clean_value)
+                            if not ok or version is None:
+                                bad = True
+                            elif current[1] is None:
+                                current[1] = version
+                            elif current[1] != version:
+                                bad = True
+                        else:
                             bad = True
-                        elif current[1] is None:
-                            current[1] = version
-                        elif current[1] != version:
-                            bad = True
-                    else:
-                        bad = True
-                elif not raw_line[0].isspace():
-                    bad = True
+                    continue
                 continue
-            if is_top:
-                finish()
-                package_indent = None
-                if key in _PNPM_TOP_KEYS:
-                    saw_structure = True
             continue
-        if is_top:
-            bad = True
-    finish()
+        continue
+
+    finish_package()
+    finish_dep()
     if not saw_structure and not pairs:
         bad = True
     return pairs, bad
@@ -3798,16 +4108,19 @@ def _parse_toml_content(text: str):
             else:
                 bad = True
 
-    def add_mapping(table):
+    def add_mapping(table, allow_group_lists=False):
         nonlocal bad
         if not isinstance(table, dict):
             bad = True
             return
         for name, value in table.items():
             if isinstance(value, list):
-                add_list(value)
-            else:
-                add_spec(name, value)
+                if allow_group_lists:
+                    add_list(value)
+                else:
+                    bad = True
+                continue
+            add_spec(name, value)
 
     def add_pep_section(section):
         nonlocal bad
@@ -3853,33 +4166,39 @@ def _parse_toml_content(text: str):
         else:
             poetry = tool.get("poetry")
             if isinstance(poetry, dict):
-                for section_name in ("dependencies", "dev-dependencies"):
-                    if section_name in poetry:
-                        add_mapping(poetry.get(section_name))
                 groups = poetry.get("group")
-                if isinstance(groups, dict):
-                    for group in groups.values():
-                        if isinstance(group, dict) and "dependencies" in group:
-                            add_mapping(group.get("dependencies"))
-                        elif not isinstance(group, dict):
-                            bad = True
-            for tool_name, tool_cfg in tool.items():
-                if tool_name == "poetry" or not isinstance(tool_cfg, dict):
-                    continue
-                for section_name in (
-                    "dependencies",
-                    "dev-dependencies",
-                    "optional-dependencies",
-                    "dependency-groups",
+                if isinstance(groups, dict) and any(
+                    not isinstance(group, dict) for group in groups.values()
                 ):
-                    if section_name in tool_cfg:
-                        value = tool_cfg.get(section_name)
+                    bad = True
+
+            def walk_tool(node):
+                nonlocal bad
+                if isinstance(node, dict):
+                    for key, value in node.items():
+                        if key in _TOOL_DEP_KEYS:
+                            if isinstance(value, dict):
+                                add_mapping(
+                                    value,
+                                    allow_group_lists=(key == "dependency-groups"),
+                                )
+                            elif isinstance(value, list):
+                                add_list(value)
+                            else:
+                                bad = True
+                            continue
                         if isinstance(value, dict):
-                            add_mapping(value)
+                            walk_tool(value)
                         elif isinstance(value, list):
-                            add_list(value)
-                        else:
-                            bad = True
+                            for item in value:
+                                if isinstance(item, dict):
+                                    walk_tool(item)
+                elif isinstance(node, list):
+                    for item in node:
+                        if isinstance(item, dict):
+                            walk_tool(item)
+
+            walk_tool(tool)
     for section_name in ("dependencies", "dev-dependencies", "optional-dependencies"):
         if section_name in doc:
             value = doc.get(section_name)
@@ -4152,7 +4471,9 @@ def gate_decision(
     trusted = {author.lower() for author in policy["trusted_authors"]}
     if not author_login or author_login.lower() not in trusted:
         reasons.add("untrusted_author")
-    recorded_base = job_reviewed_base(ledger, pr)
+    recorded_base, base_reason = _resolve_pr_base(ledger, pr)
+    if base_reason is not None:
+        reasons.add(base_reason)
     if recorded_base is not None and recorded_base != base_sha:
         reasons.add("moved_base")
 
@@ -4163,9 +4484,7 @@ def gate_decision(
             continue
         if receipt.get("head_sha") != head_sha:
             reasons.add("moved_head")
-        if receipt.get("base_sha") != base_sha or (
-            recorded_base is not None and receipt.get("base_sha") != recorded_base
-        ):
+        if receipt.get("base_sha") != base_sha:
             reasons.add("moved_base")
         if receipt.get("policy_sha") != policy_sha:
             reasons.add("policy_changed")
@@ -4178,9 +4497,7 @@ def gate_decision(
     else:
         if review.get("head_sha") != head_sha:
             reasons.add("moved_head")
-        if review.get("base_sha") != base_sha or (
-            recorded_base is not None and review.get("base_sha") != recorded_base
-        ):
+        if review.get("base_sha") != base_sha:
             reasons.add("moved_base")
         if review.get("policy_sha") != policy_sha:
             reasons.add("policy_changed")
@@ -4819,6 +5136,16 @@ def cmd_select(ctx: Context, args):
 def cmd_job(ctx: Context, args):
     if args.pr is not None:
         _require_positive_pr(args.pr)
+    provided_base = None
+    if args.base is not None:
+        candidate = args.base.strip() if isinstance(args.base, str) else ""
+        if not candidate or not _is_sha(candidate):
+            raise UsageError("--base must be a full 40-hex commit SHA")
+        provided_base = candidate.lower()
+    if args.stage == "reviewed" and provided_base is None:
+        raise UsageError(
+            "--stage reviewed requires --base with a full 40-hex commit SHA"
+        )
     policy = ctx.policy()
     root = ctx.state_root()
     now = utcnow()
@@ -4847,7 +5174,7 @@ def cmd_job(ctx: Context, args):
                 "plan_path": args.plan_path,
                 "pr": args.pr,
                 "head_sha": args.head,
-                "base_sha": args.base,
+                "base_sha": provided_base,
                 "review_doc": args.review_doc,
             }
         else:
@@ -4889,7 +5216,7 @@ def cmd_job(ctx: Context, args):
             if args.head is not None:
                 record["head_sha"] = args.head
             if args.base is not None:
-                record["base_sha"] = args.base
+                record["base_sha"] = provided_base
             if args.review_doc is not None:
                 record["review_doc"] = args.review_doc
         if record["motion"] not in policy["effective"]["motions"]:
@@ -5060,7 +5387,17 @@ def cmd_check(ctx: Context, args):
         base_sha = _gh_base_tip(
             ctx.repo, info["owner"], info["repo"], base_ref, code="gh_unreadable"
         )
-        recorded_base = job_reviewed_base(read_ledger(root), args.pr)
+        recorded_base, base_reason = _resolve_pr_base(read_ledger(root), args.pr)
+        if base_reason is not None:
+            raise DenyError(
+                [base_reason],
+                {
+                    "detail": (
+                        f"PR {args.pr} has job rows but no unambiguous valid "
+                        "40-hex recorded base"
+                    )
+                },
+            )
         if recorded_base is not None and recorded_base != base_sha:
             raise DenyError(
                 ["moved_base"],
@@ -5165,7 +5502,7 @@ def cmd_review(ctx: Context, args):
     base_sha = _gh_base_tip(
         ctx.repo, info["owner"], info["repo"], base_ref, code="gh_unreadable"
     )
-    recorded_base = job_reviewed_base(read_ledger(root), args.pr)
+    recorded_base, base_reason = _resolve_pr_base(read_ledger(root), args.pr)
     reasons = []
     if reviewed_head != head_sha:
         reasons.append("moved_head")
@@ -5173,6 +5510,8 @@ def cmd_review(ctx: Context, args):
         recorded_base is not None and reviewed_base != recorded_base
     ):
         reasons.append("moved_base")
+    if base_reason is not None:
+        reasons.append(base_reason)
     if reasons:
         raise DenyError(
             reasons,

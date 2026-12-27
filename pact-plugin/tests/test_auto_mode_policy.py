@@ -262,6 +262,9 @@ class TestShippedPolicy:
             "pact-plugin/commands/**",
             "pact-plugin/protocols/**",
             "pact-plugin/agents/**",
+            "pact-plugin/reference/**",
+            "pact-plugin/templates/**",
+            "pact-plugin/bin/**",
         ]
         assert effective["rules"] == [
             "Every PR is reviewed with /PACT:peer-review until merge-ready.",
@@ -300,6 +303,9 @@ class TestShippedPolicy:
             "pact-plugin/commands/prune-memory.md",
             "pact-plugin/commands/telegram-setup.md",
             "pact-plugin/commands/imPACT.md",
+            "pact-plugin/reference/unattended-runs.md",
+            "pact-plugin/templates/environment-model.md",
+            "pact-plugin/bin/pact",
         ):
             classes = auto_mode.classify_boundary(_path_facts(path), effective)
             assert "judges" in classes, (path, classes)

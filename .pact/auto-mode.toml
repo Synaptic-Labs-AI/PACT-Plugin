@@ -1,5 +1,5 @@
 # PACT-native auto-mode policy for PACT-Plugin.
-# Read by scripts/auto_mode.py only from the default-branch tip, never the worktree copy.
+# Read by pact-plugin/scripts/auto_mode.py only from the default-branch tip, never the worktree copy.
 
 schema_version = 1
 motions = ["main-red", "bugs", "security", "backlog", "stack", "climb", "create"]
@@ -16,6 +16,9 @@ judges = [
   "pact-plugin/commands/**",
   "pact-plugin/protocols/**",
   "pact-plugin/agents/**",
+  "pact-plugin/reference/**",
+  "pact-plugin/templates/**",
+  "pact-plugin/bin/**",
 ]
 boundary_extra_paths = ["docs/**", "bench/**"]
 rules = [

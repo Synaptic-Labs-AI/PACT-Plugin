@@ -2266,19 +2266,135 @@ class TestGateDecision:
         ]
         assert self._decide(ledger)["decision"] == "allow"
 
-    def test_receipt_base_must_match_recorded_job_base(self):
+    def test_receipt_base_must_match_live_base_with_recorded_job_base(self):
+        # gate_decision's receipt-vs-recorded clause was redundant: a recorded
+        # base different from live already adds moved_base, and when they match
+        # receipt-vs-recorded is the same test as receipt-vs-live.
         check_mismatch = self._passing_ledger()
         check_mismatch[0]["base_sha"] = "c" * 40
         check_mismatch.append(
             _job(job_id="j1", item_key="issue:1", pr=7, base_sha="b" * 40)
         )
-        assert "moved_base" in self._decide(check_mismatch)["reasons"]
+        assert self._decide(check_mismatch)["reasons"] == ["moved_base"]
         review_mismatch = self._passing_ledger()
         review_mismatch[1]["base_sha"] = "c" * 40
         review_mismatch.append(
             _job(job_id="j1", item_key="issue:1", pr=7, base_sha="b" * 40)
         )
-        assert "moved_base" in self._decide(review_mismatch)["reasons"]
+        assert self._decide(review_mismatch)["reasons"] == ["moved_base"]
+
+    def test_pr_jobs_without_valid_base_deny_missing_recorded_base(self):
+        for bad_job in (
+            _job(job_id="j1", item_key="issue:1", pr=7, stage="planned"),
+            _job(
+                job_id="j1",
+                item_key="issue:1",
+                pr=7,
+                stage="planned",
+                base_sha="not-a-sha",
+            ),
+            _job(job_id="j1", item_key="issue:1", pr=7, stage="reviewed", base_sha=""),
+        ):
+            ledger = self._passing_ledger() + [bad_job]
+            result = self._decide(ledger)
+            assert result["decision"] == "deny"
+            assert result["reasons"] == ["missing_recorded_base"]
+
+    def test_reviewed_base_wins_over_other_jobs_and_unbased_later_job(self):
+        for other_base in (None, "c" * 40):
+            ledger = self._passing_ledger() + [
+                _job(
+                    job_id="j1",
+                    item_key="issue:1",
+                    pr=7,
+                    stage="reviewed",
+                    base_sha="b" * 40,
+                ),
+                _job(
+                    job_id="j2",
+                    item_key="issue:2",
+                    pr=7,
+                    stage="planned",
+                    base_sha=other_base,
+                ),
+            ]
+            assert self._decide(ledger)["reasons"] == []
+
+    def test_conflicting_pr_job_bases_deny_missing_recorded_base(self):
+        for first, second in (
+            (
+                _job(
+                    job_id="j1",
+                    item_key="issue:1",
+                    pr=7,
+                    stage="planned",
+                    base_sha="b" * 40,
+                ),
+                _job(
+                    job_id="j2",
+                    item_key="issue:2",
+                    pr=7,
+                    stage="planned",
+                    base_sha="c" * 40,
+                ),
+            ),
+            (
+                _job(
+                    job_id="j1",
+                    item_key="issue:1",
+                    pr=7,
+                    stage="reviewed",
+                    base_sha="b" * 40,
+                ),
+                _job(
+                    job_id="j2",
+                    item_key="issue:2",
+                    pr=7,
+                    stage="reviewed",
+                    base_sha="c" * 40,
+                ),
+            ),
+        ):
+            ledger = self._passing_ledger() + [first, second]
+            result = self._decide(ledger)
+            assert result["decision"] == "deny"
+            assert result["reasons"] == ["missing_recorded_base"]
+
+    def test_pr_base_uses_latest_job_row_not_historical_snapshots(self):
+        ledger = self._passing_ledger() + [
+            _job(
+                job_id="j1",
+                item_key="issue:1",
+                pr=7,
+                stage="planned",
+                base_sha="c" * 40,
+            ),
+            _job(
+                job_id="j1",
+                item_key="issue:1",
+                pr=7,
+                stage="reviewed",
+                base_sha="b" * 40,
+            ),
+        ]
+        assert self._decide(ledger)["reasons"] == []
+        stale = self._passing_ledger() + [
+            _job(
+                job_id="j1",
+                item_key="issue:1",
+                pr=7,
+                stage="reviewed",
+                base_sha="b" * 40,
+            ),
+            _job(
+                job_id="j1",
+                item_key="issue:1",
+                pr=7,
+                stage="planned",
+                base_sha=None,
+            ),
+        ]
+        assert self._decide(stale)["reasons"] == ["missing_recorded_base"]
 
     def test_moved_both_and_policy_changed(self):
         ledger = self._passing_ledger()
@@ -4310,6 +4426,289 @@ class TestStructuralManifestAnalysis:
         assert bad is True
         assert pairs == {"bar": ["1.0.0"]}
         classes = self._classify(self._content_facts("pnpm-lock.yaml", old, new))
+        assert "unclassified" in classes
+
+    def test_pnpm_v5_peer_suffix_keys_parse_base_name_and_version(self):
+        cases = (
+            ("/foo/1.2.3_peer@2.0.0", "/foo/2.0.0_peer@2.0.0"),
+            ("/foo@1.2.3_peer@2.0.0", "/foo@2.0.0_peer@2.0.0"),
+            ("foo@1.2.3(peer@2.0.0)", "foo@2.0.0(peer@2.0.0)"),
+        )
+        for old_key, new_key in cases:
+            old = (
+                "lockfileVersion: 5.4\npackages:\n"
+                f"  {old_key}:\n    resolution: {{integrity: old}}\n"
+                "  /other/1.0.0:\n    resolution: {integrity: other}\n"
+            )
+            new = (
+                "lockfileVersion: 5.4\npackages:\n"
+                f"  {new_key}:\n    resolution: {{integrity: new}}\n"
+                "  /other/1.0.0:\n    resolution: {integrity: other}\n"
+            )
+            pairs, bad = auto_mode._parse_pnpm_content(new)
+            assert bad is False, new_key
+            assert pairs == {"foo": ["2.0.0"], "other": ["1.0.0"]}, new_key
+            classes = self._classify(
+                self._content_facts("pnpm-lock.yaml", old, new)
+            )
+            assert "major_updates" in classes, new_key
+            assert "unclassified" not in classes, new_key
+
+    def test_pnpm_bare_package_header_with_indented_version_parses(self):
+        old = (
+            "lockfileVersion: '6.0'\npackages:\n"
+            "  foo:\n    version: 1.2.3\n"
+            "  other:\n    version: 1.0.0\n"
+        )
+        new = (
+            "lockfileVersion: '6.0'\npackages:\n"
+            "  foo:\n    version: 2.0.0\n"
+            "  other:\n    version: 1.0.0\n"
+        )
+        pairs, bad = auto_mode._parse_pnpm_content(new)
+        assert bad is False
+        assert pairs == {"foo": ["2.0.0"], "other": ["1.0.0"]}
+        classes = self._classify(self._content_facts("pnpm-lock.yaml", old, new))
+        assert "major_updates" in classes
+        assert "unclassified" not in classes
+        missing_version = (
+            "lockfileVersion: '6.0'\npackages:\n"
+            "  foo:\n    resolution: {integrity: x}\n"
+        )
+        _, bad = auto_mode._parse_pnpm_content(missing_version)
+        assert bad is True
+
+    def test_indented_yarn_headers_parse_and_flag_bump_or_unclassified(self):
+        old = (
+            "  foo@^1.0.0:\n    version \"1.2.3\"\n"
+            "  other@^1.0.0:\n    version \"1.0.0\"\n"
+        )
+        new = (
+            "  foo@^2.0.0:\n    version \"2.0.0\"\n"
+            "  other@^1.0.0:\n    version \"1.0.0\"\n"
+        )
+        classes = self._classify(self._content_facts("yarn.lock", old, new))
+        assert "major_updates" in classes
+        assert "unclassified" not in classes
+        malformed = "  foo@^2.0.0:\n"
+        classes = self._classify(self._content_facts("yarn.lock", old, malformed))
+        assert "unclassified" in classes
+        assert classes != []
+
+    def test_pnpm_importers_scoped_deps_workspace_keys_and_major_bump(self):
+        base = (
+            "lockfileVersion: '9.0'\n"
+            "importers:\n"
+            "  .:\n"
+            "    dependencies:\n"
+            "      '@babel/core':\n"
+            "        specifier: ^7.22.0\n"
+            "        version: 7.22.0\n"
+            "      lodash:\n"
+            "        specifier: ^4.17.21\n"
+            "        version: 4.17.21\n"
+            "      local-pkg:\n"
+            "        specifier: link:../local\n"
+            "        version: link:../local\n"
+            "  packages/web:\n"
+            "    dependencies:\n"
+            "      '@babel/core':\n"
+            "        specifier: ^7.22.0\n"
+            "        version: 7.22.0\n"
+            "packages:\n"
+            "  '@babel/core@7.22.0':\n"
+            "    resolution: {integrity: sha512-abc}\n"
+            "  lodash@4.17.21:\n"
+            "    resolution: {integrity: sha512-def}\n"
+        )
+        pairs, bad = auto_mode._parse_pnpm_content(base)
+        assert bad is False
+        assert "@babel" not in pairs
+        assert "@babel/core" in pairs and "lodash" in pairs
+        assert pairs["local-pkg"] == [None]
+        classes = self._classify(
+            self._content_facts("pnpm-lock.yaml", base, base)
+        )
+        assert classes == []
+        bump = base.replace("7.22.0", "8.0.0")
+        classes = self._classify(
+            self._content_facts("pnpm-lock.yaml", base, bump)
+        )
+        assert "major_updates" in classes
+        assert "unclassified" not in classes
+        importer_bump = base.replace(
+            "        version: 7.22.0\n", "        version: 8.0.0\n", 1
+        )
+        classes = self._classify(
+            self._content_facts("pnpm-lock.yaml", base, importer_bump)
+        )
+        assert "major_updates" in classes
+        assert "unclassified" not in classes
+
+    def test_pnpm_strict_slash_form_validation(self):
+        for key in ("/foo/abc/1.0.0", "/foo/1.0.0/extra", "/foo bar/1.0.0"):
+            lock = (
+                "lockfileVersion: '6.0'\npackages:\n"
+                f"  {key}:\n    resolution: {{integrity: x}}\n"
+                "  /other/1.0.0:\n    version: 1.0.0\n"
+            )
+            pairs, bad = auto_mode._parse_pnpm_content(lock)
+            assert bad is True, key
+            assert "foo" not in pairs, key
+            classes = self._classify(
+                self._content_facts("pnpm-lock.yaml", lock, lock)
+            )
+            assert "unclassified" in classes, key
+            assert auto_mode._pnpm_package_header(key)[3] is True, key
+        assert auto_mode._pnpm_package_header("/foo/1.2.3") == (
+            "foo",
+            "1.2.3",
+            True,
+            False,
+        )
+        assert auto_mode._pnpm_package_header("/@scope/name/1.2.3") == (
+            "@scope/name",
+            "1.2.3",
+            True,
+            False,
+        )
+        assert auto_mode._pnpm_package_header("name@1.2.3") == (
+            "name",
+            "1.2.3",
+            True,
+            False,
+        )
+        assert auto_mode._pnpm_package_header("@scope/name@1.2.3") == (
+            "@scope/name",
+            "1.2.3",
+            True,
+            False,
+        )
+
+    def test_legal_pep508_requirements_syntax(self):
+        path = "pact-plugin/telegram/requirements.txt"
+        cases = (
+            ("requests>=2.31, <3", "requests>=2.31, <4", True),
+            ("requests>=2.31, <3", "requests>=2.31, <3", False),
+            ("requests [security]>=2.31", "requests [security]>=3.0", True),
+            ("requests==2.31.0  # pinned", "requests==3.0.0  # pinned", True),
+            ("requests==2.31.0  # pinned", "requests==2.31.1  # pinned", False),
+        )
+        for old_line, new_line, expect_major in cases:
+            facts = _facts(
+                files=[_file(path)],
+                paths=[path],
+                numstat={path: {"added": 1, "deleted": 1, "binary": False}},
+                added_lines={path: [new_line]},
+                deleted_lines={path: [old_line]},
+            )
+            classes = self._classify(facts)
+            assert ("major_updates" in classes) == expect_major, (
+                old_line,
+                new_line,
+            )
+            assert "unclassified" not in classes, (old_line, new_line)
+        pairs, ok = auto_mode._parse_manifest_line(
+            "requests>=2.31, <3", "requirements"
+        )
+        assert ok is True and [name for name, _ in pairs] == ["requests"]
+        pairs, ok = auto_mode._parse_manifest_line(
+            "requests [security]>=2.31", "requirements"
+        )
+        assert ok is True and [name for name, _ in pairs] == ["requests"]
+        pairs, ok = auto_mode._parse_manifest_line(
+            "requests==2.31.0  # pinned", "requirements"
+        )
+        assert ok is True and pairs == [("requests", "2.31.0")]
+        for old_item, new_item in (
+            ("requests>=2.31, <3", "requests>=2.31, <4"),
+            ("requests [security]>=2.31", "requests [security]>=3.0"),
+        ):
+            old_doc = f'[project]\ndependencies = ["{old_item}"]\n'
+            new_doc = f'[project]\ndependencies = ["{new_item}"]\n'
+            classes = self._classify(
+                self._content_facts("pyproject.toml", old_doc, new_doc)
+            )
+            assert "major_updates" in classes, (old_item, new_item)
+            assert "unclassified" not in classes, (old_item, new_item)
+
+    def test_poetry_inline_legal_fields_and_unknown_rejection(self):
+        old = (
+            "[tool.poetry.dependencies]\n"
+            'foo = { version = "^1", extras = ["x"], '
+            'markers = "python_version >= \'3.8\'", python = "^3.8", '
+            "allow-prereleases = true }\n"
+        )
+        new = old.replace('version = "^1"', 'version = "^2"')
+        classes = self._classify(
+            self._content_facts("pyproject.toml", old, new)
+        )
+        assert "major_updates" in classes
+        assert "unclassified" not in classes
+        unknown = (
+            "[tool.poetry.dependencies]\n"
+            'foo = { version = "^2", extras = ["x"], bogus = "y" }\n'
+        )
+        classes = self._classify(
+            self._content_facts("pyproject.toml", old, unknown)
+        )
+        assert "unclassified" in classes
+
+    def test_go_mod_godebug_and_tool_directives_do_not_fail(self):
+        old = (
+            "module example.com/m\n\ngo 1.24\n\n"
+            "godebug default=go1.21\n\n"
+            "tool example.com/tool\n\n"
+            "tool (\n\texample.com/othertool\n)\n\n"
+            "require (\n\texample.com/a v1.5.0\n)\n"
+        )
+        new = old.replace("example.com/a v1.5.0", "example.com/a v2.0.0")
+        classes = self._classify(self._content_facts("go.mod", old, new))
+        assert "major_updates" in classes
+        assert "unclassified" not in classes
+        same = self._classify(self._content_facts("go.mod", old, old))
+        assert "major_updates" not in same
+        assert "unclassified" not in same
+
+    def test_recursive_tool_dependency_tables_and_dynamic_fail_closed(self):
+        hatch_old = (
+            '[tool.hatch.envs.default]\ndependencies = ["foo>=1.0"]\n'
+        )
+        hatch_new = (
+            '[tool.hatch.envs.default]\ndependencies = ["foo>=2.0"]\n'
+        )
+        classes = self._classify(
+            self._content_facts("pyproject.toml", hatch_old, hatch_new)
+        )
+        assert "major_updates" in classes
+        assert "unclassified" not in classes
+        group_old = '[tool.poetry.group.dev.dependencies]\nbar = "^1.0"\n'
+        group_new = '[tool.poetry.group.dev.dependencies]\nbar = "^2.0"\n'
+        classes = self._classify(
+            self._content_facts("pyproject.toml", group_old, group_new)
+        )
+        assert "major_updates" in classes
+        assert "unclassified" not in classes
+        dep_groups_old = (
+            '[tool.foo]\ndependency-groups = {dev = ["bar>=1"]}\n'
+        )
+        dep_groups_new = (
+            '[tool.foo]\ndependency-groups = {dev = ["bar>=2"]}\n'
+        )
+        classes = self._classify(
+            self._content_facts("pyproject.toml", dep_groups_old, dep_groups_new)
+        )
+        assert "major_updates" in classes
+        assert "unclassified" not in classes
+        dynamic = (
+            "[tool.setuptools.dynamic]\n"
+            'dependencies = {file = ["requirements.txt"]}\n'
+        )
+        pairs, bad = auto_mode._parse_toml_content(dynamic)
+        assert bad is True and pairs == {}
+        classes = self._classify(
+            self._content_facts("pyproject.toml", dynamic, dynamic)
+        )
         assert "unclassified" in classes
 
     def test_multiset_comparison_ignores_unchanged_versions(self):

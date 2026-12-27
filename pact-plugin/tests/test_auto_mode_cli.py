@@ -875,6 +875,7 @@ class TestSelectionFlows:
         proc, created = h.run(
             "job", "--token", token, "--item", "pr:12", "--motion", "backlog",
             "--title", "PR 12", "--pr", 12, "--stage", "implemented",
+            "--base", base_sha,
         )
         assert proc.returncode == 0, (proc.stdout, proc.stderr)
         job_id = created["job_id"]
@@ -1676,6 +1677,180 @@ class TestCheckReviewGate:
         assert proc.returncode == 1
         assert payload["reasons"] == ["check_failed"]
         assert payload["checks"][0]["exit_code"] == 7
+
+
+class TestReviewedBaseEnforcementTightening:
+    def test_job_reviewed_requires_valid_base_argument(self, tmp_path):
+        repo, base_sha, head_sha = _feat_repo(tmp_path)
+        h = Harness(tmp_path, repo, _pr_state(base_sha, head_sha))
+        token, _ = _begin(h)
+        review_doc = tmp_path / "review.md"
+        review_doc.write_text("Reviewed.\n", encoding="utf-8")
+        base_args = [
+            "job", "--token", token, "--item", "issue:1", "--motion", "bugs",
+            "--title", "T", "--opens-pr", "--pr", 12, "--stage", "reviewed",
+            "--head", head_sha, "--review-doc", str(review_doc),
+        ]
+        for extra in ((), ("--base", ""), ("--base", "not-a-sha")):
+            proc, payload = h.run(*base_args, *extra)
+            assert proc.returncode == 2, (extra, proc.stdout, proc.stderr)
+            assert payload["error"] == "usage"
+        assert not any(
+            row.get("event") == "job" and row.get("item_key") == "issue:1"
+            for row in h.ledger_rows()
+        )
+        proc, created = h.run(
+            "job", "--token", token, "--item", "issue:1", "--motion", "bugs",
+            "--title", "T", "--opens-pr", "--stage", "planned",
+            "--base", base_sha,
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        proc, payload = h.run(
+            "job", "--token", token, "--item", "issue:1", "--stage", "reviewed",
+            "--pr", 12, "--head", head_sha,
+            "--review-doc", str(review_doc),
+        )
+        assert proc.returncode == 2, (proc.stdout, proc.stderr)
+        assert payload["error"] == "usage"
+        proc, updated = h.run(
+            "job", "--token", token, "--item", "issue:1", "--stage", "reviewed",
+            "--pr", 12, "--head", head_sha, "--base", base_sha,
+            "--review-doc", str(review_doc),
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert updated["stage"] == "reviewed"
+
+    def test_blank_base_cannot_clear_recorded_base(self, tmp_path):
+        repo, base_sha, head_sha = _feat_repo(tmp_path)
+        h = Harness(tmp_path, repo, _pr_state(base_sha, head_sha))
+        token, _ = _begin(h)
+        review_doc = tmp_path / "review.md"
+        review_doc.write_text("Reviewed.\n", encoding="utf-8")
+        proc, created = h.run(
+            "job", "--token", token, "--item", "issue:1", "--motion", "bugs",
+            "--title", "T", "--opens-pr", "--pr", 12, "--stage", "reviewed",
+            "--head", head_sha, "--base", base_sha,
+            "--review-doc", str(review_doc),
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        for bad in ("", "not-a-sha"):
+            proc, payload = h.run(
+                "job", "--token", token, "--item", "issue:1", "--base", bad
+            )
+            assert proc.returncode == 2, (bad, proc.stdout, proc.stderr)
+            assert payload["error"] == "usage"
+        latest = [
+            row for row in h.ledger_rows()
+            if row.get("event") == "job"
+            and row.get("job_id") == created["job_id"]
+        ][-1]
+        assert latest["base_sha"] == base_sha
+        _git(repo, "checkout", "main")
+        _write(repo, "docs/base-advance.txt", "advance\n")
+        new_base = _commit(repo, "advance main")
+        _git(repo, "checkout", "feat")
+        h.set_state(_pr_state(new_base, head_sha))
+        proc, payload = h.run("check", "--token", token, "--pr", 12)
+        assert proc.returncode == 1, (proc.stdout, proc.stderr)
+        assert payload["reasons"] == ["moved_base"]
+
+    def test_pr_job_without_valid_base_denies_check_review_gate(self, tmp_path):
+        repo, base_sha, head_sha = _feat_repo(tmp_path)
+        h = Harness(tmp_path, repo, _pr_state(base_sha, head_sha))
+        token, _ = _begin(h)
+        review_doc = tmp_path / "review.md"
+        review_doc.write_text("Reviewed.\n", encoding="utf-8")
+        proc, created = h.run(
+            "job", "--token", token, "--item", "pr:12", "--motion", "stack",
+            "--title", "PR 12", "--pr", 12, "--stage", "implemented",
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        proc, payload = h.run("check", "--token", token, "--pr", 12)
+        assert proc.returncode == 1, (proc.stdout, proc.stderr)
+        assert payload["reasons"] == ["missing_recorded_base"]
+        proc, payload = h.run(
+            "review", "--token", token, "--pr", 12, "--head", head_sha,
+            "--base", base_sha, "--verdict", "merge-ready",
+            "--review-doc", str(review_doc),
+        )
+        assert proc.returncode == 1, (proc.stdout, proc.stderr)
+        assert payload["reasons"] == ["missing_recorded_base"]
+        proc, payload = h.run("gate", "--token", token, "--pr", 12)
+        assert proc.returncode == 1, (proc.stdout, proc.stderr)
+        assert "missing_recorded_base" in payload["reasons"]
+
+    def test_unbased_later_planned_job_does_not_shadow_reviewed_base(
+        self, tmp_path
+    ):
+        repo, base_sha, head_sha = _feat_repo(tmp_path)
+        h = Harness(tmp_path, repo, _pr_state(base_sha, head_sha))
+        token, _ = _begin(h)
+        review_doc = tmp_path / "review.md"
+        review_doc.write_text("Reviewed.\n", encoding="utf-8")
+        proc, created = h.run(
+            "job", "--token", token, "--item", "issue:1", "--motion", "bugs",
+            "--title", "T", "--opens-pr", "--pr", 12, "--stage", "reviewed",
+            "--head", head_sha, "--base", base_sha,
+            "--review-doc", str(review_doc),
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        proc, later = h.run(
+            "job", "--token", token, "--item", "issue:2", "--motion", "bugs",
+            "--title", "T2", "--pr", 12, "--stage", "planned",
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        proc, payload = h.run("check", "--token", token, "--pr", 12)
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        _git(repo, "checkout", "main")
+        _write(repo, "docs/base-advance.txt", "advance\n")
+        new_base = _commit(repo, "advance main")
+        _git(repo, "checkout", "feat")
+        h.set_state(_pr_state(new_base, head_sha))
+        proc, payload = h.run("check", "--token", token, "--pr", 12)
+        assert proc.returncode == 1, (proc.stdout, proc.stderr)
+        assert payload["reasons"] == ["moved_base"]
+
+    def test_conflicting_planned_bases_deny_missing_recorded_base(
+        self, tmp_path
+    ):
+        repo, base_sha, head_sha = _feat_repo(tmp_path)
+        h = Harness(tmp_path, repo, _pr_state(base_sha, head_sha))
+        token, _ = _begin(h)
+        proc, _ = h.run(
+            "job", "--token", token, "--item", "issue:1", "--motion", "bugs",
+            "--title", "T1", "--pr", 12, "--stage", "planned",
+            "--base", base_sha,
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        proc, _ = h.run(
+            "job", "--token", token, "--item", "issue:2", "--motion", "bugs",
+            "--title", "T2", "--pr", 12, "--stage", "planned",
+            "--base", "d" * 40,
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        proc, payload = h.run("check", "--token", token, "--pr", 12)
+        assert proc.returncode == 1, (proc.stdout, proc.stderr)
+        assert payload["reasons"] == ["missing_recorded_base"]
+
+    def test_conflicting_reviewed_bases_deny_missing_recorded_base(
+        self, tmp_path
+    ):
+        repo, base_sha, head_sha = _feat_repo(tmp_path)
+        h = Harness(tmp_path, repo, _pr_state(base_sha, head_sha))
+        token, _ = _begin(h)
+        review_doc = tmp_path / "review.md"
+        review_doc.write_text("Reviewed.\n", encoding="utf-8")
+        for item, base in (("issue:1", base_sha), ("issue:2", "e" * 40)):
+            proc, _ = h.run(
+                "job", "--token", token, "--item", item, "--motion", "bugs",
+                "--title", "T", "--pr", 12, "--stage", "reviewed",
+                "--head", head_sha, "--base", base,
+                "--review-doc", str(review_doc),
+            )
+            assert proc.returncode == 0, (item, proc.stdout, proc.stderr)
+        proc, payload = h.run("check", "--token", token, "--pr", 12)
+        assert proc.returncode == 1, (proc.stdout, proc.stderr)
+        assert payload["reasons"] == ["missing_recorded_base"]
 
 
 # ---------------------------------------------------------------------------
