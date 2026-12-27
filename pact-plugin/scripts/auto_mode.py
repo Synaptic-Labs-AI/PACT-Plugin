@@ -175,12 +175,12 @@ DATA_DELETION_PATH_GLOBS = (
 )
 
 SECRET_PATH_GLOBS = (
-    ".env",
-    ".env.*",
-    "*.pem",
-    "*.key",
-    "*.p12",
-    "*.pfx",
+    "**/.env",
+    "**/.env.*",
+    "**/*.pem",
+    "**/*.key",
+    "**/*.p12",
+    "**/*.pfx",
     "**/secrets/**",
     "**/credentials/**",
     "pact-plugin/telegram/**",
@@ -301,7 +301,8 @@ _DATA_DELETION_PATTERNS = (
 _SECRET_PATTERNS = (
     re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
     re.compile(
-        r"(?i)(?:api[_-]?key|secret|password|access[_-]?token)\w*[\"']?\s*[:=]\s*[\"'][^\"']{8,}[\"']"
+        r"(?i)(?:api[_-]?key|secret|password|access[_-]?token)\w*[\"']?\s*[:=]\s*"
+        r"(?:[\"'][^\"']{8,}[\"']|[A-Za-z0-9_+/=-]{12,})"
     ),
     re.compile(r"\b(?:ghp_|gho_|github_pat_)\w+"),
 )
@@ -330,6 +331,7 @@ _METADATA_KEYS = frozenset(
     {
         "name",
         "description",
+        "version",
         "author",
         "authors",
         "license",
@@ -412,6 +414,9 @@ _INLINE_DEP_KEYS = frozenset(
 )
 _BRACKET_ONLY_RE = re.compile(r"^[\[\]{}(),]+$")
 _TOML_SECTION_RE = re.compile(r"^\[\[?[^\[\]]+\]?\]$")
+_CARGO_DEP_SECTION_RE = re.compile(
+    r"^\[(?:[^\]]*\.)?(?:dev-|build-)?dependencies\.(?:\"([^\"]+)\"|'([^']+)'|([A-Za-z0-9_.-]+))\]$"
+)
 _CONTAINER_OPEN_RE = re.compile(
     r"""^["']?[A-Za-z0-9_.@/\-]*["']?\s*[:=]\s*[\[\{]\s*,?$"""
 )
@@ -703,7 +708,9 @@ def _is_stack_dependency_path(path: str) -> bool:
             "package-lock.json",
             "pnpm-lock.yaml",
             "yarn.lock",
+            "Cargo.toml",
             "Cargo.lock",
+            "go.mod",
             "go.sum",
         }
     )
@@ -1064,7 +1071,11 @@ def _lease_is_valid_shape(lease) -> bool:
 
 
 def _normalize_state(data) -> dict:
-    if not isinstance(data, dict) or data.get("schema_version") != 1:
+    if (
+        not isinstance(data, dict)
+        or not _is_int(data.get("schema_version"))
+        or data.get("schema_version") != 1
+    ):
         raise FactError("state_unwritable", "state.json has a missing or unsupported schema_version")
     lease = data.get("lease")
     if lease is not None and not _lease_is_valid_shape(lease):
@@ -1998,7 +2009,36 @@ def select_next(
             "skipped": skipped,
             "cap": cap,
         }
-    if cap["open_auto_owned"] + cap["unfinished_jobs"] >= cap["limit"]:
+    trusted = {author.lower() for author in policy["trusted_authors"]}
+    owned = owned_pr_numbers(ledger)
+    pr_by_number: dict[int, dict] = {}
+    for entry in prs:
+        try:
+            pr_by_number[int(entry.get("number"))] = entry
+        except (TypeError, ValueError):
+            continue
+    gate_state = gate_allow_open_prs(
+        ledger, prs, default_tip, policy_sha, default_branch
+    )
+    merge_ready_prs = {entry["pr"] for entry in gate_state["fresh"]}
+    stale_prs = {entry["pr"] for entry in gate_state["stale"]}
+
+    def is_non_default_base(number: int) -> bool:
+        if not default_branch:
+            return False
+        entry = pr_by_number.get(number)
+        if entry is None:
+            return False
+        base = entry.get("baseRefName")
+        return isinstance(base, str) and bool(base) and base != default_branch
+
+    cap_blocked = cap["open_auto_owned"] + cap["unfinished_jobs"] >= cap["limit"]
+    stale_regate_available = any(
+        not parked_unanswered(f"pr:{number}", ledger)
+        and not is_non_default_base(number)
+        for number in stale_prs
+    )
+    if cap_blocked and not stale_regate_available:
         return {
             "action": "none",
             "job": None,
@@ -2008,15 +2048,6 @@ def select_next(
             "skipped": skipped,
             "cap": cap,
         }
-
-    trusted = {author.lower() for author in policy["trusted_authors"]}
-    owned = owned_pr_numbers(ledger)
-    pr_by_number: dict[int, dict] = {}
-    for entry in prs:
-        try:
-            pr_by_number[int(entry.get("number"))] = entry
-        except (TypeError, ValueError):
-            continue
     for number in sorted(owned):
         entry = pr_by_number.get(number)
         if entry is not None and (entry.get("author") or "").lower() not in trusted:
@@ -2035,20 +2066,6 @@ def select_next(
     open_alert_keys = {
         key for key in (alert_item_key(alert) for alert in alerts) if key is not None
     }
-    gate_state = gate_allow_open_prs(
-        ledger, prs, default_tip, policy_sha, default_branch
-    )
-    merge_ready_prs = {entry["pr"] for entry in gate_state["fresh"]}
-    stale_prs = {entry["pr"] for entry in gate_state["stale"]}
-
-    def is_non_default_base(number: int) -> bool:
-        if not default_branch:
-            return False
-        entry = pr_by_number.get(number)
-        if entry is None:
-            return False
-        base = entry.get("baseRefName")
-        return isinstance(base, str) and bool(base) and base != default_branch
 
     def skip_reason(item_key: str):
         if parked_unanswered(item_key, ledger):
@@ -2086,6 +2103,17 @@ def select_next(
         if any(entry.get("item_key") == item_key for entry in skipped):
             return
         skipped.append({"item_key": item_key, "motion": motion, "reason": reason})
+
+    def cap_allows_item(item_key: str) -> bool:
+        if not cap_blocked:
+            return True
+        if not item_key.startswith("pr:"):
+            return False
+        try:
+            number = int(item_key.split(":", 1)[1])
+        except ValueError:
+            return False
+        return number in stale_prs
 
     def parked_answered(item_key: str) -> bool:
         saw_park = False
@@ -2175,6 +2203,8 @@ def select_next(
                 "head_sha": None,
             }
             reason = skip_reason(key)
+            if not cap_allows_item(key):
+                continue
             if reason == "parked_skip":
                 record_skip(key, motion, reason)
             if reason:
@@ -2192,6 +2222,8 @@ def select_next(
                 ):
                     key = alert_item_key(alert)
                     if key is None:
+                        continue
+                    if not cap_allows_item(key):
                         continue
                     if motion not in classify_motion({"kind": "alert"}, policy):
                         continue
@@ -2227,6 +2259,8 @@ def select_next(
                 if motion not in classify_motion(candidate, policy):
                     continue
                 item = issue_item(issue, motion)
+                if not cap_allows_item(item["item_key"]):
+                    continue
                 reason = skip_reason(item["item_key"])
                 if reason == "parked_skip":
                     record_skip(item["item_key"], motion, reason)
@@ -2236,6 +2270,8 @@ def select_next(
             if motion in ("backlog", "stack"):
                 for entry in sorted_prs:
                     number = int(entry["number"])
+                    if not cap_allows_item(f"pr:{number}"):
+                        continue
                     if is_non_default_base(number):
                         record_skip(f"pr:{number}", motion, "non_default_base")
                         continue
@@ -2263,6 +2299,8 @@ def select_next(
             for target in policy.get("climb_targets") or []:
                 target_id = target.get("id")
                 key = f"climb:{target_id}"
+                if not cap_allows_item(key):
+                    continue
                 reason = skip_reason(key)
                 if reason == "parked_skip":
                     record_skip(key, motion, reason)
@@ -2290,6 +2328,8 @@ def select_next(
             if not proposal_norm:
                 continue
             key = create_item_key(proposal_norm)
+            if not cap_allows_item(key):
+                continue
             reason = skip_reason(key)
             if reason == "parked_skip":
                 record_skip(key, motion, reason)
@@ -2313,12 +2353,18 @@ def select_next(
             )
 
     parked_skipped = any(entry.get("reason") == "parked_skip" for entry in skipped)
+    if cap_blocked:
+        reason = "cap_reached"
+    elif parked_skipped:
+        reason = "parked_skip"
+    else:
+        reason = "nothing_actionable"
     return {
         "action": "none",
         "job": None,
         "item": None,
-        "create_ready": create_enabled,
-        "reason": "parked_skip" if parked_skipped else "nothing_actionable",
+        "create_ready": create_enabled and not cap_blocked,
+        "reason": reason,
         "skipped": skipped,
         "cap": cap,
     }
@@ -2805,7 +2851,14 @@ def _manifest_kind(path: str) -> str:
     return "toml"
 
 
-def _parse_manifest_line(line: str, kind: str):
+def _cargo_section_dependency(line: str) -> str | None:
+    match = _CARGO_DEP_SECTION_RE.match(line.strip())
+    if match is None:
+        return None
+    return (match.group(1) or match.group(2) or match.group(3)).lower()
+
+
+def _parse_manifest_line(line: str, kind: str, cargo_section: str | None = None):
     """(pairs, ok) for one manifest diff line.
 
     ok=False is the fail-closed case: the line is neither an unambiguous
@@ -2867,6 +2920,20 @@ def _parse_manifest_line(line: str, kind: str):
                 return [], False
             return pairs, True
         return [], False
+    if kind == "cargo" and cargo_section:
+        match = _KEY_VALUE_RE.match(stripped)
+        if match:
+            key = match.group(1).lower()
+            value = match.group(3).strip()
+            if key == "version":
+                ok, version = _version_from_spec(value)
+                if not ok:
+                    return [], False
+                return [(cargo_section, version)], True
+            if key.startswith("version."):
+                return [(cargo_section, None)], True
+            if key in _INLINE_DEP_KEYS:
+                return [], True
     match = _SINGLE_LINE_ARRAY_RE.match(stripped)
     if match:
         return _pairs_from_inline_list(match.group(1))
@@ -2894,7 +2961,7 @@ def _parse_manifest_line(line: str, kind: str):
                 return [(match.group(1).lower(), version)], True
         return [], True
     match = _YARN_VERSION_RE.match(stripped)
-    if match:
+    if match and kind in ("yarn", "pnpm", "npm_lock", "cargo_lock"):
         ok, version = _version_from_spec(match.group(1))
         if not ok:
             return [], False
@@ -2908,6 +2975,13 @@ def _parse_manifest_line(line: str, kind: str):
             and key in _LOCK_METADATA_KEYS
         ):
             return [], True
+        if kind in ("yarn", "pnpm", "npm_lock", "cargo_lock") and key == "version":
+            ok, version = _version_from_spec(value)
+            if not ok:
+                return [], False
+            return [("version", version)], True
+        if key in _METADATA_KEYS:
+            return [], True
         if value.startswith("{"):
             ok, version = _parse_inline_table(value)
             if not ok:
@@ -2918,8 +2992,6 @@ def _parse_manifest_line(line: str, kind: str):
         ok, version = _version_from_spec(value)
         if ok:
             return [(key, version)], True
-        if key in _METADATA_KEYS:
-            return [], True
         return [], False
     match = re.match(r"""^([A-Za-z0-9_.@/\-]+)\s+["']([^"']+)["']\s*$""", stripped)
     if match and kind in ("yarn", "pnpm", "cargo_lock", "npm_lock"):
@@ -2969,9 +3041,39 @@ def _is_effective_line(line: str) -> bool:
     return True
 
 
+def _manifest_pairs_for_lines(lines, kind: str):
+    pairs: dict[str, list[str | None]] = {}
+    unparseable = False
+    cargo_section = None
+    for line in lines:
+        if kind == "cargo":
+            stripped = line.strip()
+            if _TOML_SECTION_RE.match(stripped):
+                dep = _cargo_section_dependency(stripped)
+                cargo_section = dep if dep is not None else ""
+                if dep is not None:
+                    pairs.setdefault(dep, []).append(None)
+                continue
+            if cargo_section is None and re.match(
+                r"^version(?:\.\w+)?\s*[:=]", stripped
+            ):
+                unparseable = True
+                continue
+        parsed, ok = _parse_manifest_line(
+            line, kind, cargo_section=cargo_section or None
+        )
+        if not ok:
+            unparseable = True
+            continue
+        for name, version in parsed:
+            pairs.setdefault(name, []).append(version)
+    return pairs, unparseable
+
+
 def _analyse_manifests(paths, added, deleted):
     major = False
     unparseable = False
+    lock_kinds = ("yarn", "pnpm", "npm_lock", "cargo_lock")
     for path in paths:
         if not _is_major_update_manifest(path):
             continue
@@ -2980,20 +3082,40 @@ def _analyse_manifests(paths, added, deleted):
         if not added_lines and not deleted_lines:
             continue
         kind = _manifest_kind(path)
-        old_pairs: dict[str, list[str]] = {}
-        new_pairs: dict[str, list[str]] = {}
-        for bucket, lines in ((old_pairs, deleted_lines), (new_pairs, added_lines)):
-            for line in lines:
-                pairs, ok = _parse_manifest_line(line, kind)
-                if not ok:
+        old_pairs, old_bad = _manifest_pairs_for_lines(deleted_lines, kind)
+        new_pairs, new_bad = _manifest_pairs_for_lines(added_lines, kind)
+        if old_bad or new_bad:
+            unparseable = True
+        if kind in lock_kinds:
+            old_versions = [
+                value for value in old_pairs.pop("version", []) if value is not None
+            ]
+            new_versions = [
+                value for value in new_pairs.pop("version", []) if value is not None
+            ]
+            if old_versions or new_versions:
+                if len(old_versions) != len(new_versions):
                     unparseable = True
-                    continue
-                for name, version in pairs:
-                    if version is not None:
-                        bucket.setdefault(name, []).append(version)
-        for dep_name, new_versions in new_pairs.items():
-            old_versions = old_pairs.get(dep_name)
-            if not old_versions:
+                else:
+                    for old_version, new_version in zip(old_versions, new_versions):
+                        old_major = _major_component(old_version)
+                        new_major = _major_component(new_version)
+                        if (
+                            old_major is not None
+                            and new_major is not None
+                            and new_major > old_major
+                        ):
+                            major = True
+        for dep_name, new_raw in new_pairs.items():
+            old_raw = old_pairs.get(dep_name)
+            if old_raw is None:
+                continue
+            old_versions = [value for value in old_raw if value is not None]
+            new_versions = [value for value in new_raw if value is not None]
+            if old_versions and not new_versions:
+                major = True
+                continue
+            if not old_versions or not new_versions:
                 continue
             old_majors = [
                 value
@@ -3007,6 +3129,14 @@ def _analyse_manifests(paths, added, deleted):
             ]
             if old_majors and new_majors and max(new_majors) > min(old_majors):
                 major = True
+        old_versioned = {
+            name for name, values in old_pairs.items() if any(v is not None for v in values)
+        }
+        new_versioned = {
+            name for name, values in new_pairs.items() if any(v is not None for v in values)
+        }
+        if old_versioned and new_versioned and old_versioned.isdisjoint(new_versioned):
+            unparseable = True
     return major, unparseable
 
 
@@ -3702,6 +3832,8 @@ def cmd_select(ctx: Context, args):
 
 
 def cmd_job(ctx: Context, args):
+    if args.pr is not None:
+        _require_positive_pr(args.pr)
     policy = ctx.policy()
     root = ctx.state_root()
     now = utcnow()
@@ -4443,6 +4575,7 @@ def cmd_digest(ctx: Context, args):
             "item_key": row.get("item_key"),
             "needs": row.get("needs"),
             "reason": row.get("reason"),
+            "tried": row.get("tried"),
             "recommendation": row.get("recommendation"),
         }
         for row in _parked_rows(ledger)

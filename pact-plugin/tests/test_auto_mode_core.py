@@ -237,6 +237,14 @@ class TestClassifyMotion:
             {"kind": "issue", "labels": ["type: security"]}, policy
         )
 
+    def test_cargo_and_go_manifests_are_stack_dependency_paths(self):
+        policy = _policy()
+        base = {"kind": "pr", "labels": [], "owned": False, "author": "michael-wojcik"}
+        for path in ("Cargo.toml", "Cargo.lock", "go.mod", "go.sum"):
+            assert auto_mode.classify_motion(
+                dict(base, files=[path]), policy
+            ) == ["stack"], path
+
     def test_pr_predicates(self):
         policy = _policy()
         base = {"kind": "pr", "labels": [], "owned": False}
@@ -701,6 +709,85 @@ class TestSelectNext:
         assert result["action"] == "start"
         assert result["item"]["item_key"] == "pr:7"
         assert result["item"]["motion"] == "backlog"
+
+    def test_stale_owned_pr_reselectable_at_cap(self):
+        policy = _policy(motions=["backlog"], open_pr_cap=1)
+        head, default_tip, policy_sha = "h" * 40, "n" * 40, "p" * 40
+        prs = [
+            {
+                "number": 7,
+                "title": "Feature",
+                "author": "michael-wojcik",
+                "headRefOid": head,
+                "baseRefName": "main",
+            }
+        ]
+        ledger = [
+            _job(job_id="j1", item_key="pr:7", pr=7),
+            _row("job-end", job_id="j1", outcome="merge-ready"),
+            _row(
+                "gate",
+                pr=7,
+                decision="allow",
+                head_sha=head,
+                base_sha="o" * 40,
+                policy_sha=policy_sha,
+            ),
+        ]
+        result = auto_mode.select_next(
+            policy,
+            _main_health(),
+            default_tip,
+            [],
+            prs,
+            [],
+            {7: ["src/a.py"]},
+            ledger,
+            policy_sha=policy_sha,
+            default_branch="main",
+        )
+        assert result["action"] == "start"
+        assert result["item"]["item_key"] == "pr:7"
+        assert result["item"]["motion"] == "backlog"
+
+    def test_cap_reached_without_stale_pr_still_blocks(self):
+        policy = _policy(motions=["backlog"], open_pr_cap=1)
+        head, policy_sha = "h" * 40, "p" * 40
+        prs = [
+            {
+                "number": 7,
+                "title": "Feature",
+                "author": "michael-wojcik",
+                "headRefOid": head,
+                "baseRefName": "main",
+            }
+        ]
+        ledger = [
+            _job(job_id="j1", item_key="pr:7", pr=7),
+            _row("job-end", job_id="j1", outcome="merge-ready"),
+            _row(
+                "gate",
+                pr=7,
+                decision="allow",
+                head_sha=head,
+                base_sha="b" * 40,
+                policy_sha=policy_sha,
+            ),
+        ]
+        result = auto_mode.select_next(
+            policy,
+            _main_health(),
+            "b" * 40,
+            [],
+            prs,
+            [],
+            {7: ["src/a.py"]},
+            ledger,
+            policy_sha=policy_sha,
+            default_branch="main",
+        )
+        assert result["action"] == "none"
+        assert result["reason"] == "cap_reached"
 
     def test_dependency_pr_with_stack_disabled_is_not_backlog(self):
         policy = _policy(motions=["backlog"])
@@ -1228,6 +1315,37 @@ class TestClassifyBoundary:
             },
         )
         assert "data_deletion_or_migration" not in self._classify(prose)
+
+    def test_nested_secret_paths_and_unquoted_assignments(self):
+        for path, line in (
+            ("certs/server.key", "MIIEowIBAAKCAQEA"),
+            ("sub/.env", "API_KEY=abcdefgh12345"),
+            ("src/config.py", "api_key = abcdefgh1234"),
+            ("server.key", "MIIEowIBAAKCAQEA"),
+            (".env.local", "SECRET=1"),
+        ):
+            facts = _facts(
+                files=[_file(path)],
+                paths=[path],
+                numstat={path: {"added": 1, "deleted": 0, "binary": False}},
+                added_lines={path: [line]},
+            )
+            assert "secrets" in self._classify(facts), (path, line)
+
+    def test_secret_regex_ignores_env_lookups_and_short_values(self):
+        facts = _facts(
+            files=[_file("src/config.py")],
+            paths=["src/config.py"],
+            numstat={"src/config.py": {"added": 3, "deleted": 0, "binary": False}},
+            added_lines={
+                "src/config.py": [
+                    'api_key = os.environ.get("API_KEY")',
+                    "password = getpassword()",
+                    "api_key = abcdef",
+                ]
+            },
+        )
+        assert "secrets" not in self._classify(facts)
 
     def test_major_update_detected_and_minor_not(self):
         major_facts = _facts(
@@ -2388,7 +2506,14 @@ class TestLeaseEdgeMatrix:
             assert auto_mode.lease_is_live(lease) is False
 
     def test_null_or_non_object_state_is_state_unwritable(self):
-        for data in (None, [], "x", {"schema_version": 2, "lease": None}):
+        for data in (
+            None,
+            [],
+            "x",
+            {"schema_version": 2, "lease": None},
+            {"schema_version": True, "lease": None},
+            {"schema_version": False, "lease": None},
+        ):
             with pytest.raises(auto_mode.FactError) as exc:
                 auto_mode._normalize_state(data)
             assert exc.value.code == "state_unwritable"
@@ -2723,13 +2848,99 @@ class TestManifestParserBranches:
         )
         assert "unclassified" in self._classify(facts)
 
-    def test_no_version_spec_is_not_major_and_not_unclassified(self):
+    def test_pinned_dep_made_versionless_fails_closed_as_major(self):
+        for spec in ("*", "latest", "workspace:*", "git:https://example.com/x.git"):
+            facts = self._manifest_facts(
+                "package.json",
+                [f'"requests": "{spec}"'],
+                ['"requests": "1.9.0"'],
+            )
+            classes = self._classify(facts)
+            assert "major_updates" in classes, spec
+            assert "unclassified" not in classes, spec
+
+    def test_cargo_table_section_dependency_detects_major(self):
         facts = self._manifest_facts(
-            "package.json", ['"requests": "*"'], ['"requests": "1.9.0"']
+            "Cargo.toml",
+            ["[dependencies.serde]", 'version = "2.0"'],
+            ['serde = "1.0"'],
         )
         classes = self._classify(facts)
-        assert "major_updates" not in classes
+        assert "major_updates" in classes
         assert "unclassified" not in classes
+
+    def test_cargo_table_section_header_only_is_versionless_major(self):
+        facts = self._manifest_facts(
+            "Cargo.toml",
+            ["[dependencies.serde]"],
+            ['serde = "1.0"'],
+        )
+        classes = self._classify(facts)
+        assert "major_updates" in classes
+        assert "unclassified" not in classes
+
+    def test_cargo_version_line_without_section_context_fails_closed(self):
+        facts = self._manifest_facts(
+            "Cargo.toml", ['version = "2.0"'], ['version = "1.0"']
+        )
+        assert "unclassified" in self._classify(facts)
+
+    def test_unpairable_manifest_names_fail_closed(self):
+        facts = self._manifest_facts(
+            "package.json", ['"bar": "^2.0.0"'], ['"foo": "^1.0.0"']
+        )
+        classes = self._classify(facts)
+        assert "unclassified" in classes
+
+    def test_lockfile_version_minor_bumps_do_not_aggregate(self):
+        yarn = self._manifest_facts(
+            "yarn.lock",
+            ['version "1.1.0"', 'version "2.1.0"'],
+            ['version "1.0.0"', 'version "2.0.0"'],
+        )
+        yarn_classes = self._classify(yarn)
+        assert "major_updates" not in yarn_classes
+        assert "unclassified" not in yarn_classes
+        cargo = self._manifest_facts(
+            "Cargo.lock",
+            ['version = "1.1.0"', 'version = "2.1.0"'],
+            ['version = "1.0.0"', 'version = "2.0.0"'],
+        )
+        cargo_classes = self._classify(cargo)
+        assert "major_updates" not in cargo_classes
+        assert "unclassified" not in cargo_classes
+
+    def test_lockfile_single_package_major_bump_still_flags(self):
+        facts = self._manifest_facts(
+            "yarn.lock", ['version "2.0.0"'], ['version "1.0.0"']
+        )
+        assert "major_updates" in self._classify(facts)
+
+    def test_lockfile_version_count_mismatch_fails_closed(self):
+        facts = self._manifest_facts(
+            "yarn.lock",
+            ['version "2.1.0"'],
+            ['version "1.0.0"', 'version "2.0.0"'],
+        )
+        classes = self._classify(facts)
+        assert "unclassified" in classes
+
+    def test_metadata_numeric_values_do_not_trigger_major(self):
+        for old, new in (
+            ('"description": "Supports v1 API"', '"description": "Supports v2 API"'),
+            ('"name": "pkg-1"', '"name": "pkg-2"'),
+            ('"version": "1.0.0"', '"version": "2.0.0"'),
+        ):
+            facts = self._manifest_facts("package.json", [new], [old])
+            classes = self._classify(facts)
+            assert "major_updates" not in classes, (old, new)
+            assert "unclassified" not in classes, (old, new)
+
+    def test_package_json_semver_major_bump_still_flags(self):
+        facts = self._manifest_facts(
+            "package.json", ['"foo": "^2.0.0"'], ['"foo": "^1.0.0"']
+        )
+        assert "major_updates" in self._classify(facts)
 
     def test_inline_table_dependency_detects_major(self):
         line_new = (
@@ -2750,8 +2961,8 @@ class TestManifestParserBranches:
             "Cargo.toml", ["requests = {}"], ['requests = {version = "1.9.0"}']
         )
         classes = self._classify(empty)
+        assert "major_updates" in classes
         assert "unclassified" not in classes
-        assert "major_updates" not in classes
         malformed = self._manifest_facts(
             "Cargo.toml", ["requests = {not-a-table}"], ['requests = {version = "1.9.0"}']
         )

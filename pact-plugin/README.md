@@ -96,7 +96,7 @@ H. **Stop on messaging failure.** If `SendMessage` is also unavailable or unreac
 /PACT:orchestrate <task>          # Full multi-agent workflow
 /PACT:comPACT <domain> <task>     # Self-contained tasks, no PACT phases
 /PACT:plan-mode <task>            # Strategic planning before implementation
-/PACT:auto-mode [status | dry-run | answer <item>]  # On-demand unattended run, one job at a time
+/PACT:auto-mode [status | dry-run | answer <item> <text>]  # On-demand unattended run, one job at a time
 /PACT:pause                       # Consolidate memory, persist state, shut down teammates
 ```
 

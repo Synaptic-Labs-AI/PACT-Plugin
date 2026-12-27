@@ -831,6 +831,7 @@ class TestSelectionFlows:
         proc, payload = h.run("digest")
         assert proc.returncode == 0
         assert payload["parked_for_other"][0]["item_key"] == "issue:2"
+        assert payload["parked_for_other"][0]["tried"] == "tried"
         assert "issue:2" in payload["text"]
         assert "Parked for another need" in payload["text"]
 
@@ -1845,6 +1846,36 @@ class TestStaleMergeReadyMatrix:
         assert digest["merge_ready"] == []
         assert "non_default_base" in digest["stale_merge_ready"][0]["reasons"]
 
+    def test_stale_owned_pr_regate_is_not_blocked_by_cap(self, tmp_path):
+        policy = _policy_text(open_pr_cap=1)
+        repo, base_sha, head_sha = _feat_repo(tmp_path, policy_text=policy)
+        state = _pr_state(base_sha, head_sha)
+        state["pr_list"] = [_open_pr_entry(12, head_sha, base_sha)]
+        h = self._allow_gate(tmp_path, repo, state)
+        _git(repo, "checkout", "main")
+        _write(repo, "docs/base-advance.txt", "advance\n")
+        new_base = _commit(repo, "advance main")
+        _git(repo, "checkout", "feat")
+        moved = _pr_state(base_sha, head_sha)
+        moved["pr_list"] = [_open_pr_entry(12, head_sha, base_sha)]
+        moved["api"]["repos/owner/repo/git/ref/heads/main"] = {
+            "object": {"sha": new_base}
+        }
+        moved["api"][
+            f"repos/owner/repo/commits/{new_base}/check-runs?per_page=100&page=1"
+        ] = {"total_count": 0, "check_runs": []}
+        moved["api"]["repos/owner/repo/pulls/12/files?per_page=100&page=1"] = [
+            {"filename": "src/a.txt"}
+        ]
+        h.set_state(moved)
+        proc, status = h.run("status")
+        assert proc.returncode == 0, proc.stderr
+        assert len(status["stale_merge_ready"]) == 1
+        proc, selected = h.run("select")
+        assert proc.returncode == 0, proc.stderr
+        assert selected["action"] == "start"
+        assert selected["item"]["item_key"] == "pr:12"
+
     def test_digest_url_uses_repo_remote_host(self, tmp_path):
         repo, base_sha, head_sha = _feat_repo(tmp_path)
         _git(repo, "remote", "add", "origin", "https://ghe.example.com/owner/repo.git")
@@ -1884,6 +1915,71 @@ class TestVenvPythonDriver:
         proc, payload = h.run("check", "--token", token, "--main")
         assert proc.returncode == 0, (proc.stdout, proc.stderr)
         assert payload["checks"][0]["result"] == "pass"
+
+
+class TestLeadingDashArguments:
+    def _harness(self, tmp_path):
+        policy = _policy_text(motions='["bugs", "backlog", "create"]')
+        repo, main_sha = _setup_repo(tmp_path, policy)
+        return Harness(tmp_path, repo, _state(main_sha))
+
+    def test_equals_forms_accept_leading_dash_values(self, tmp_path):
+        h = self._harness(tmp_path)
+        token, _ = _begin(h)
+        proc, payload = h.run(
+            "job", "--token", token, "--item", "issue:1", "--motion", "bugs",
+            "--title=-x",
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        jobs = [row for row in h.ledger_rows() if row["event"] == "job"]
+        assert jobs[-1]["title"] == "-x"
+        proc, payload = h.run("answer", "--item", "issue:1", "--text=-x")
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        answers = [row for row in h.ledger_rows() if row["event"] == "answer"]
+        assert answers[-1]["text"] == "-x"
+        proc, payload = h.run(
+            "park", "--token", token, "--item", "issue:1", "--needs", "owner",
+            "--tried=-x", "--recommendation=-y", "--reason=-z",
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        parks = [row for row in h.ledger_rows() if row["event"] == "park"]
+        assert parks[-1]["tried"] == "-x"
+        assert parks[-1]["recommendation"] == "-y"
+        assert parks[-1]["reason"] == "-z"
+        proc, payload = h.run(
+            "job-end", "--token", token, "--job", jobs[-1]["job_id"],
+            "--outcome", "parked", "--why=-w",
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        ends = [row for row in h.ledger_rows() if row["event"] == "job-end"]
+        assert ends[-1]["why"] == "-w"
+        proc, payload = h.run("select", "--proposal=-x")
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert payload["action"] == "start"
+        assert payload["item"]["title"] == "-x"
+
+    def test_missing_value_still_usage_error(self, tmp_path):
+        h = self._harness(tmp_path)
+        token, _ = _begin(h)
+        proc, payload = h.run("answer", "--item", "issue:1", "--text")
+        assert proc.returncode == 2 and payload["error"] == "usage"
+        proc, payload = h.run(
+            "job", "--token", token, "--item", "issue:1", "--motion", "bugs",
+            "--title",
+        )
+        assert proc.returncode == 2 and payload["error"] == "usage"
+        proc, payload = h.run("select", "--proposal")
+        assert proc.returncode == 2 and payload["error"] == "usage"
+
+    def test_job_pr_must_be_positive(self, tmp_path):
+        h = self._harness(tmp_path)
+        token, _ = _begin(h)
+        for bad in ("0", "-3"):
+            proc, payload = h.run(
+                "job", "--token", token, "--item", "issue:1", "--motion", "bugs",
+                "--title", "T", f"--pr={bad}",
+            )
+            assert proc.returncode == 2 and payload["error"] == "usage", bad
 
 
 class TestLazyPrFilesObservation:
