@@ -1004,6 +1004,94 @@ def _open_pr_entry(number, head_sha, base_sha, title="Feature PR", author="micha
     }
 
 
+class TestMergeReadyIssueSettlement:
+    def test_issue_merge_ready_pr_open_merged_closed_and_unknown(self, tmp_path):
+        policy = _policy_text(motions='["bugs"]')
+        repo, main_sha = _setup_repo(tmp_path, policy)
+        issue = {"number": 5, "title": "Bug", "labels": [{"name": "bug"}]}
+        open_pr = {
+            "number": 9,
+            "title": "PR 9",
+            "author": {"login": "michael-wojcik"},
+            "labels": [],
+            "headRefOid": "a" * 40,
+            "baseRefOid": main_sha,
+            "headRefName": "auto-mode/9",
+            "baseRefName": "main",
+        }
+        at = "2026-12-26T00:00:00Z"
+        rows = [
+            {
+                "v": 1,
+                "event": "job",
+                "at": at,
+                "job_id": "j1",
+                "run_id": "r1",
+                "item_key": "issue:5",
+                "motion": "bugs",
+                "title": "Bug",
+                "opens_pr": True,
+                "stage": "reviewed",
+                "branch": None,
+                "worktree": None,
+                "plan_path": None,
+                "pr": 9,
+                "head_sha": "a" * 40,
+                "base_sha": "b" * 40,
+                "review_doc": None,
+            },
+            {"v": 1, "event": "job-end", "at": at, "job_id": "j1", "outcome": "merge-ready"},
+        ]
+        h = Harness(
+            tmp_path,
+            repo,
+            _state(
+                main_sha,
+                issue_list=[issue],
+                pr_list=[open_pr],
+                pr_view={"9": {"state": "OPEN"}},
+            ),
+        )
+        h.state_dir.mkdir(parents=True, exist_ok=True)
+        (h.state_dir / "ledger.jsonl").write_text(
+            "".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8"
+        )
+        proc, payload = h.run("select")
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert payload["action"] == "none"
+
+        h.set_state(
+            _state(
+                main_sha,
+                issue_list=[issue],
+                pr_list=[],
+                pr_view={"9": {"state": "MERGED"}},
+            )
+        )
+        proc, payload = h.run("select")
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert payload["action"] == "none"
+
+        h.set_state(
+            _state(
+                main_sha,
+                issue_list=[issue],
+                pr_list=[],
+                pr_view={"9": {"state": "CLOSED"}},
+            )
+        )
+        proc, payload = h.run("select")
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert payload["action"] == "start"
+        assert payload["item"]["item_key"] == "issue:5"
+
+        h.set_state(_state(main_sha, issue_list=[issue], pr_list=[], pr_view={}))
+        proc, payload = h.run("select")
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert payload["action"] == "start"
+        assert payload["item"]["item_key"] == "issue:5"
+
+
 class TestCheckReviewGate:
     def test_ae1_allow_then_moved_head_and_moved_base(self, tmp_path):
         repo, base_sha, head_sha = _feat_repo(tmp_path)
@@ -1076,6 +1164,151 @@ class TestCheckReviewGate:
         assert payload["reasons"] == ["moved_base"]
         assert payload["base_sha"] == new_base
 
+    def test_job_recorded_reviewed_base_enforced_by_check_review_gate(self, tmp_path):
+        repo, base_sha, head_sha = _feat_repo(tmp_path)
+        h = Harness(tmp_path, repo, _pr_state(base_sha, head_sha))
+        token, _ = _begin(h)
+        review_doc = tmp_path / "review.md"
+        review_doc.write_text("Reviewed.\n", encoding="utf-8")
+        proc, payload = h.run(
+            "job",
+            "--token",
+            token,
+            "--item",
+            "issue:1",
+            "--motion",
+            "bugs",
+            "--title",
+            "T",
+            "--opens-pr",
+            "--pr",
+            12,
+            "--stage",
+            "reviewed",
+            "--head",
+            head_sha,
+            "--base",
+            base_sha,
+            "--review-doc",
+            str(review_doc),
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        proc, payload = h.run("check", "--token", token, "--pr", 12)
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        proc, payload = h.run(
+            "review",
+            "--token",
+            token,
+            "--pr",
+            12,
+            "--head",
+            head_sha,
+            "--base",
+            base_sha,
+            "--verdict",
+            "merge-ready",
+            "--review-doc",
+            str(review_doc),
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        proc, payload = h.run("gate", "--token", token, "--pr", 12)
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert payload["decision"] == "allow"
+
+        _git(repo, "checkout", "main")
+        _write(repo, "docs/base-advance.txt", "advance\n")
+        new_base = _commit(repo, "advance main")
+        _git(repo, "checkout", "feat")
+        h.set_state(_pr_state(new_base, head_sha))
+
+        proc, payload = h.run("check", "--token", token, "--pr", 12)
+        assert proc.returncode == 1, (proc.stdout, proc.stderr)
+        assert payload["reasons"] == ["moved_base"]
+        proc, payload = h.run(
+            "review",
+            "--token",
+            token,
+            "--pr",
+            12,
+            "--head",
+            head_sha,
+            "--base",
+            new_base,
+            "--verdict",
+            "merge-ready",
+            "--review-doc",
+            str(review_doc),
+        )
+        assert proc.returncode == 1, (proc.stdout, proc.stderr)
+        assert payload["reasons"] == ["moved_base"]
+        proc, payload = h.run("gate", "--token", token, "--pr", 12)
+        assert proc.returncode == 1, (proc.stdout, proc.stderr)
+        assert payload["reasons"] == ["moved_base"]
+
+        proc, payload = h.run(
+            "job",
+            "--token",
+            token,
+            "--item",
+            "issue:1",
+            "--stage",
+            "reviewed",
+            "--head",
+            head_sha,
+            "--base",
+            new_base,
+            "--review-doc",
+            str(review_doc),
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        proc, payload = h.run("check", "--token", token, "--pr", 12)
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        proc, payload = h.run(
+            "review",
+            "--token",
+            token,
+            "--pr",
+            12,
+            "--head",
+            head_sha,
+            "--base",
+            new_base,
+            "--verdict",
+            "merge-ready",
+            "--review-doc",
+            str(review_doc),
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        proc, payload = h.run("gate", "--token", token, "--pr", 12)
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert payload["decision"] == "allow"
+
+    def test_diff_facts_ignore_ambient_git_config_and_external_diff(self, tmp_path):
+        noprefix_root = tmp_path / "noprefix"
+        repo, base_sha, head_sha = _feat_repo(noprefix_root)
+        _git(repo, "config", "diff.noprefix", "true")
+        state = _pr_state(base_sha, head_sha)
+        state["pr_list"] = [_open_pr_entry(12, head_sha, base_sha)]
+        h = Harness(noprefix_root, repo, state)
+        token, _ = _begin(h)
+        proc, payload = h.run("check", "--token", token, "--pr", 12)
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert payload["checks"][0]["result"] == "pass"
+        assert payload["reasons"] == []
+
+        ext_root = tmp_path / "external"
+        repo2, base2, head2 = _feat_repo(
+            ext_root, files={"src/a.txt": 'api_key = "abcdefgh1234"\n'}
+        )
+        state2 = _pr_state(base2, head2)
+        state2["pr_list"] = [_open_pr_entry(12, head2, base2)]
+        h2 = Harness(ext_root, repo2, state2)
+        h2.env["GIT_EXTERNAL_DIFF"] = "/bin/true"
+        token2, _ = _begin(h2)
+        proc, payload = h2.run("check", "--token", token2, "--pr", 12)
+        assert proc.returncode == 1, (proc.stdout, proc.stderr)
+        assert payload["reasons"] == ["boundary:secrets"]
+
     def test_ae2_boundary_denies_with_passing_receipts(self, tmp_path):
         repo, base_sha, head_sha = _feat_repo(tmp_path, files={"CHANGELOG.md": "# v9\n"})
         h = Harness(tmp_path, repo, _pr_state(base_sha, head_sha))
@@ -1108,8 +1341,9 @@ class TestCheckReviewGate:
         assert digest["stale_merge_ready"] == []
 
     def test_check_refuses_boundary_diff_before_running_checks(self, tmp_path):
+        marker = tmp_path / "check_ran"
         policy = _policy_text(
-            checks='[[checks]]\nname = "marker"\nrun = "touch check_ran"\n'
+            checks=f'[[checks]]\nname = "marker"\nrun = "touch {marker}"\n'
         )
         repo, base_sha, head_sha = _feat_repo(
             tmp_path, files={"pytest.ini": "[pytest]\n"}, policy_text=policy
@@ -1119,7 +1353,7 @@ class TestCheckReviewGate:
         proc, payload = h.run("check", "--token", token, "--pr", 12)
         assert proc.returncode == 1
         assert payload["reasons"] == ["boundary:ci_scripts_instructions"]
-        assert not (repo / "check_ran").exists()
+        assert not marker.exists()
         assert not any(row["event"] == "receipt" for row in h.ledger_rows())
 
     def test_gate_allow_then_head_move_reports_stale_not_merge_ready(self, tmp_path):
@@ -2320,8 +2554,9 @@ class TestCorruptStateMatrix:
 
 class TestCheckPreflightMatrix:
     def test_explicit_head_base_mode_refuses_boundary_before_checks(self, tmp_path):
+        marker = tmp_path / "check_ran"
         policy = _policy_text(
-            checks='[[checks]]\nname = "marker"\nrun = "touch check_ran"\n'
+            checks=f'[[checks]]\nname = "marker"\nrun = "touch {marker}"\n'
         )
         repo, base_sha, head_sha = _feat_repo(
             tmp_path, files={"CHANGELOG.md": "# v\n"}, policy_text=policy
@@ -2333,7 +2568,7 @@ class TestCheckPreflightMatrix:
         )
         assert proc.returncode == 1
         assert payload["reasons"] == ["boundary:releases"]
-        assert not (repo / "check_ran").exists()
+        assert not marker.exists()
         assert not any(row["event"] == "receipt" for row in h.ledger_rows())
 
     def test_no_applicable_checks_writes_no_receipt_and_gate_allows(self, tmp_path):

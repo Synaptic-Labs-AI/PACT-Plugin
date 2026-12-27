@@ -7,14 +7,10 @@ test_auto_mode_cli.py over temp git repos and a fake gh.
 """
 
 import copy
-import os
-import shlex
-import subprocess
 from pathlib import Path
 
 import pytest
 
-from helpers import CHILD_PYTHON
 import auto_mode
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -281,21 +277,14 @@ class TestShippedPolicy:
             "stack": ["dependencies"],
         }
         names = [check["name"] for check in effective["checks"]]
-        assert names == ["lint-gate", "instruction-tests"]
-        instruction_run = effective["checks"][1]["run"]
-        assert "../.venv/bin/python -P -m pytest" in instruction_run
-        assert "test_audit_protocol.py" in instruction_run
-        assert "no test module selected" in instruction_run
-        assert "PACT_AUTO_MODE_BASE_SHA" in instruction_run
-        assert '"${PACT_AUTO_MODE_BASE_SHA:?' in instruction_run
-        assert '"...HEAD"' in instruction_run
-        assert '"git", "diff", "--name-only", "-z"' in instruction_run
-        assert ".venv/bin/python -P -" in instruction_run
-        assert "python3 -P -" not in instruction_run
-        assert 'pytest -p no:randomly"' in instruction_run
-        assert '*mods, "-q"' in instruction_run
-        assert '"origin/main"' not in instruction_run
-        assert "origin/main" not in instruction_run
+        assert names == ["lint-gate"]
+        lint_check = effective["checks"][0]
+        assert lint_check["run"] == (
+            'PATH="$PWD/.venv/bin:$PATH" bash scripts/verify-local-lint-gate.sh'
+        )
+        assert lint_check["paths"] == ["scripts/**", "pact-plugin/**"]
+        assert lint_check["timeout_seconds"] == 600
+        assert effective["boundary_extra_paths"] == ["docs/**", "bench/**"]
         assert effective["security_source"] == "issues"
         assert effective["main_red_local_checks"] is True
         for path in (
@@ -318,6 +307,9 @@ class TestShippedPolicy:
             _path_facts("pact-plugin/.mcp.json"), effective
         )
         assert "ci_scripts_instructions" in classes
+        for path in ("docs/plan.md", "bench/runner/run.py"):
+            classes = auto_mode.classify_boundary(_path_facts(path), effective)
+            assert "policy_extra" in classes, (path, classes)
 
     def test_policy_round_trips_from_doc(self):
         doc = _base_doc()
@@ -423,240 +415,3 @@ class TestPolicyValidationCompleteness:
         doc["motion_labels"] = {"climb": ["x"]}
         assert "motion_labels" in auto_mode.validate_policy(doc)[1]
 
-
-class TestInstructionTestsCheck:
-    """Behavior of the shipped instruction-tests check's shell body, offline."""
-
-    def _check_run(self):
-        doc = auto_mode.load_policy_text(SHIPPED_POLICY.read_text(encoding="utf-8"))
-        effective, detail = auto_mode.validate_policy(doc)
-        assert detail is None, detail
-        return [
-            check["run"]
-            for check in effective["checks"]
-            if check["name"] == "instruction-tests"
-        ][0]
-
-    def _git(self, repo, *args):
-        proc = subprocess.run(
-            ["git", "-C", str(repo), *args], capture_output=True, text=True, timeout=60
-        )
-        assert proc.returncode == 0, (args, proc.stderr)
-        return proc.stdout.strip()
-
-    def _base_repo(self, parent, files):
-        repo = parent / "repo"
-        repo.mkdir(parents=True)
-        self._git(repo, "init", "-b", "main")
-        self._git(repo, "config", "user.email", "t@example.com")
-        self._git(repo, "config", "user.name", "T")
-        for rel, content in files.items():
-            target = repo / rel
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(content, encoding="utf-8")
-        self._git(repo, "add", "-A")
-        self._git(repo, "commit", "-m", "base")
-        py = repo / ".venv" / "bin" / "python"
-        py.parent.mkdir(parents=True, exist_ok=True)
-        py.write_text(
-            "#!/bin/sh\n"
-            'if [ "$1" = "-P" ] && [ "$2" = "-" ]; then\n'
-            "  shift 2\n"
-            f"  exec {shlex.quote(CHILD_PYTHON)} -P - \"$@\"\n"
-            "fi\n"
-            "printf '%s\\n' \"$@\"\n",
-            encoding="utf-8",
-        )
-        py.chmod(0o755)
-        return repo
-
-    def _commit_change(self, repo, rel, content):
-        target = repo / rel
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(content, encoding="utf-8")
-        self._git(repo, "add", "-A")
-        self._git(repo, "commit", "-m", "change")
-
-    def _run(self, repo, base_sha=None, head_sha=None):
-        env = os.environ.copy()
-        if base_sha is None:
-            env.pop("PACT_AUTO_MODE_BASE_SHA", None)
-        else:
-            env["PACT_AUTO_MODE_BASE_SHA"] = base_sha
-        if head_sha is None:
-            env.pop("PACT_AUTO_MODE_HEAD_SHA", None)
-        else:
-            env["PACT_AUTO_MODE_HEAD_SHA"] = head_sha
-        return subprocess.run(
-            ["bash", "-c", self._check_run()],
-            cwd=str(repo),
-            capture_output=True,
-            text=True,
-            timeout=60,
-            env=env,
-        )
-
-    def _commit_and_run(self, repo, base_sha, **run_kwargs):
-        head_sha = self._git(repo, "rev-parse", "HEAD")
-        return self._run(repo, base_sha=base_sha, head_sha=head_sha, **run_kwargs)
-
-    def test_instruction_run_is_portable_bash3_bsd(self):
-        instruction_run = self._check_run()
-        assert "mapfile" not in instruction_run
-        assert "sort -z" not in instruction_run
-        assert "grep -rlFZ" not in instruction_run
-        assert ".venv/bin/python -P -" in instruction_run
-        assert "python3 -P -" not in instruction_run
-        assert "PACT_AUTO_MODE_BASE_SHA" in instruction_run
-
-    def _base_with_change(self, tmp_path, base_files, rel, content):
-        repo = self._base_repo(tmp_path, base_files)
-        base_sha = self._git(repo, "rev-parse", "HEAD")
-        self._commit_change(repo, rel, content)
-        return repo, base_sha
-
-    def test_missing_base_env_fails_closed(self, tmp_path):
-        repo = self._base_repo(tmp_path, {"README.md": "x\n"})
-        proc = self._run(repo)
-        assert proc.returncode != 0, (proc.stdout, proc.stderr)
-
-    def test_diff_error_fails_closed(self, tmp_path):
-        repo = self._base_repo(tmp_path, {"README.md": "x\n"})
-        proc = self._run(repo, base_sha="f" * 40)
-        assert proc.returncode == 1, (proc.stdout, proc.stderr)
-
-    def test_no_changed_instruction_files_exits_zero(self, tmp_path):
-        repo = self._base_repo(tmp_path, {"pact-plugin/commands/x.md": "x\n"})
-        base_sha = self._git(repo, "rev-parse", "HEAD")
-        self._commit_change(repo, "README.md", "y\n")
-        proc = self._commit_and_run(repo, base_sha)
-        assert proc.returncode == 0, (proc.stdout, proc.stderr)
-
-    def test_protocol_change_runs_the_audit_test(self, tmp_path):
-        repo, base_sha = self._base_with_change(
-            tmp_path,
-            {"pact-plugin/tests/test_other.py": "# no refs\n"},
-            "pact-plugin/protocols/pact-s4-checkpoints.md",
-            "changed\n",
-        )
-        proc = self._commit_and_run(repo, base_sha)
-        assert proc.returncode == 0, (proc.stdout, proc.stderr)
-        assert "tests/test_audit_protocol.py" in proc.stdout
-        args = proc.stdout.splitlines()
-        assert "tests/test_audit_protocol.py" in args
-        assert "-P" in args and "-m" in args and "pytest" in args and "-q" in args
-        assert "-p" in args and "no:randomly" in args
-
-    def test_changed_instruction_file_with_no_matched_test_fails_closed(self, tmp_path):
-        repo, base_sha = self._base_with_change(
-            tmp_path,
-            {"pact-plugin/tests/test_other.py": "# no refs\n"},
-            "pact-plugin/commands/unknown-command.md",
-            "changed\n",
-        )
-        proc = self._commit_and_run(repo, base_sha)
-        assert proc.returncode == 1, (proc.stdout, proc.stderr)
-        assert "no test module selected" in proc.stderr
-
-    def test_changed_instruction_file_matches_by_basename(self, tmp_path):
-        repo, base_sha = self._base_with_change(
-            tmp_path,
-            {"pact-plugin/tests/test_match.py": "# mentions foo-command.md\n"},
-            "pact-plugin/commands/foo-command.md",
-            "changed\n",
-        )
-        proc = self._commit_and_run(repo, base_sha)
-        assert proc.returncode == 0, (proc.stdout, proc.stderr)
-        assert "tests/test_match.py" in proc.stdout
-
-    def test_changed_instruction_file_matches_by_relative_path(self, tmp_path):
-        repo, base_sha = self._base_with_change(
-            tmp_path,
-            {"pact-plugin/tests/test_rel.py": "# mentions commands/bar-command.md\n"},
-            "pact-plugin/commands/bar-command.md",
-            "changed\n",
-        )
-        proc = self._commit_and_run(repo, base_sha)
-        assert proc.returncode == 0, (proc.stdout, proc.stderr)
-        assert "tests/test_rel.py" in proc.stdout
-
-    def test_quoted_and_non_ascii_instruction_paths_fail_closed_without_selection(
-        self, tmp_path
-    ):
-        repo, base_sha = self._base_with_change(
-            tmp_path,
-            {"pact-plugin/tests/test_other.py": "# no refs\n"},
-            'pact-plugin/commands/café "quoted" command.md',
-            "changed\n",
-        )
-        proc = self._commit_and_run(repo, base_sha)
-        assert proc.returncode == 1, (proc.stdout, proc.stderr)
-        assert "no test module selected" in proc.stderr
-
-    def test_non_ascii_instruction_path_matches_a_referencing_test(self, tmp_path):
-        repo, base_sha = self._base_with_change(
-            tmp_path,
-            {"pact-plugin/tests/test_unicode.py": "# mentions café-command.md\n"},
-            "pact-plugin/commands/café-command.md",
-            "changed\n",
-        )
-        proc = self._commit_and_run(repo, base_sha)
-        assert proc.returncode == 0, (proc.stdout, proc.stderr)
-        assert "tests/test_unicode.py" in proc.stdout
-
-    def test_unclassifiable_changed_path_fails_closed(self, tmp_path):
-        repo, base_sha = self._base_with_change(
-            tmp_path,
-            {"pact-plugin/tests/test_other.py": "# no refs\n"},
-            "pact-plugin/skills/demo/scripts/helper.py",
-            "changed\n",
-        )
-        proc = self._commit_and_run(repo, base_sha)
-        assert proc.returncode == 1, (proc.stdout, proc.stderr)
-        assert "cannot classify changed path" in proc.stderr
-
-    def test_control_character_path_fails_closed(self, tmp_path):
-        repo, base_sha = self._base_with_change(
-            tmp_path,
-            {"pact-plugin/tests/test_other.py": "# no refs\n"},
-            "pact-plugin/commands/new\nline.md",
-            "changed\n",
-        )
-        proc = self._commit_and_run(repo, base_sha)
-        assert proc.returncode == 1, (proc.stdout, proc.stderr)
-        assert "control characters" in proc.stderr
-
-    def test_non_md_protocol_path_runs_only_the_audit_test(self, tmp_path):
-        repo, base_sha = self._base_with_change(
-            tmp_path,
-            {"pact-plugin/tests/test_other.py": "# no refs\n"},
-            "pact-plugin/protocols/notes.txt",
-            "changed\n",
-        )
-        proc = self._commit_and_run(repo, base_sha)
-        assert proc.returncode == 0, (proc.stdout, proc.stderr)
-        args = proc.stdout.splitlines()
-        assert "tests/test_audit_protocol.py" in args
-        assert not any(arg.startswith("tests/test_other.py") for arg in args)
-
-    def test_changed_md_without_tests_directory_fails_closed(self, tmp_path):
-        repo, base_sha = self._base_with_change(
-            tmp_path,
-            {"README.md": "x\n"},
-            "pact-plugin/commands/foo.md",
-            "changed\n",
-        )
-        proc = self._commit_and_run(repo, base_sha)
-        assert proc.returncode == 1, (proc.stdout, proc.stderr)
-        assert "no test module selected" in proc.stderr
-
-    def test_spaced_instruction_path_matches_a_referencing_test(self, tmp_path):
-        repo, base_sha = self._base_with_change(
-            tmp_path,
-            {"pact-plugin/tests/test_match.py": "# mentions commands/my foo.md\n"},
-            "pact-plugin/commands/my foo.md",
-            "changed\n",
-        )
-        proc = self._commit_and_run(repo, base_sha)
-        assert proc.returncode == 0, (proc.stdout, proc.stderr)
-        assert "tests/test_match.py" in proc.stdout

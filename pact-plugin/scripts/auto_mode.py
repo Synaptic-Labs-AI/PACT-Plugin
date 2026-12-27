@@ -1237,15 +1237,47 @@ def all_job_item_keys(ledger: list[dict]) -> set[str]:
     }
 
 
-def merge_ready_item_keys(ledger: list[dict]) -> set[str]:
+def merge_ready_prs_by_item(ledger: list[dict]) -> dict[str, list[int]]:
     jobs = latest_jobs(ledger)
-    out = set()
+    out: dict[str, list[int]] = {}
     for row in ledger:
         if row.get("event") == "job-end" and row.get("outcome") == "merge-ready":
             job = jobs.get(row.get("job_id"))
-            if job and isinstance(job.get("item_key"), str):
-                out.add(job["item_key"])
+            if not job or not isinstance(job.get("item_key"), str):
+                continue
+            item_key = job["item_key"]
+            prs = out.setdefault(item_key, [])
+            pr = job.get("pr")
+            if (
+                isinstance(pr, int)
+                and not isinstance(pr, bool)
+                and pr > 0
+                and pr not in prs
+            ):
+                prs.append(pr)
     return out
+
+
+def merge_ready_item_keys(ledger: list[dict]) -> set[str]:
+    return set(merge_ready_prs_by_item(ledger))
+
+
+def _job_for_pr(ledger: list[dict], pr: int) -> dict | None:
+    open_matches = [job for job in open_jobs(ledger) if job.get("pr") == pr]
+    if open_matches:
+        return open_matches[-1]
+    matches = [job for job in latest_jobs(ledger).values() if job.get("pr") == pr]
+    return matches[-1] if matches else None
+
+
+def job_reviewed_base(ledger: list[dict], pr: int) -> str | None:
+    job = _job_for_pr(ledger, pr)
+    if job is None:
+        return None
+    base = job.get("base_sha")
+    if isinstance(base, str) and base.strip():
+        return base.strip().lower()
+    return None
 
 
 def unfinished_jobs(ledger: list[dict]) -> list[dict]:
@@ -1769,8 +1801,37 @@ def build_observation(
         "open_issues": _fetch_open_issues(ctx.repo),
         "open_prs": _fetch_open_prs(ctx.repo),
         "pr_files": {},
+        "pr_states": {},
         "alerts": [],
     }
+    open_pr_numbers = {
+        entry.get("number")
+        for entry in observation["open_prs"]
+        if isinstance(entry.get("number"), int)
+        and not isinstance(entry.get("number"), bool)
+    }
+    pr_states: dict[int, str] = {}
+    for item_key, numbers in merge_ready_prs_by_item(ledger).items():
+        if not item_key.startswith("issue:"):
+            continue
+        for number in numbers:
+            if number in open_pr_numbers or number in pr_states:
+                continue
+            try:
+                view = _gh_pr_view(
+                    ctx.repo, number, "state,mergedAt", code="gh_unreadable"
+                )
+            except FactError:
+                pr_states[number] = "UNKNOWN"
+                continue
+            state = view.get("state")
+            if view.get("mergedAt"):
+                pr_states[number] = "MERGED"
+            elif isinstance(state, str) and state.strip():
+                pr_states[number] = state.strip().upper()
+            else:
+                pr_states[number] = "UNKNOWN"
+    observation["pr_states"] = pr_states
     effective = policy["effective"]
     if include_pr_files and (
         "stack" in effective["motions"] or "backlog" in effective["motions"]
@@ -1970,13 +2031,16 @@ def select_next(
     proposal: str | None = None,
     policy_sha: str | None = None,
     default_branch: str | None = None,
+    pr_states: dict | None = None,
 ) -> dict:
     """Pure selection decision over an observation snapshot and the ledger.
 
     Callers should pass the live `default_tip` and `policy_sha` pins; an
     omitted pin classifies allow-gated PRs as stale (re-gateable), which is
     the fail-closed default. `default_branch`, when given, excludes PRs whose
-    `baseRefName` differs (skip reason `non_default_base`).
+    `baseRefName` differs (skip reason `non_default_base`). `pr_states`, when
+    given, maps non-open merge-ready issue PR numbers to their live state so
+    such an issue settles only while its PR is open or merged.
     """
     cap = cap_counts(policy, ledger, prs)
     skipped: list[dict] = []
@@ -2003,6 +2067,20 @@ def select_next(
             pr_by_number[int(entry.get("number"))] = entry
         except (TypeError, ValueError):
             continue
+    pr_state_by_number: dict[int, str] = {}
+    for raw_number, raw_state in (pr_states or {}).items():
+        try:
+            number = int(raw_number)
+        except (TypeError, ValueError):
+            continue
+        if isinstance(raw_state, dict):
+            if raw_state.get("mergedAt"):
+                pr_state_by_number[number] = "MERGED"
+            elif isinstance(raw_state.get("state"), str):
+                pr_state_by_number[number] = raw_state["state"].strip().upper()
+            continue
+        if isinstance(raw_state, str):
+            pr_state_by_number[number] = raw_state.strip().upper()
     gate_state = gate_allow_open_prs(
         ledger, prs, default_tip, policy_sha, default_branch
     )
@@ -2045,7 +2123,8 @@ def select_next(
             )
 
     all_job_keys = all_job_item_keys(ledger)
-    merge_ready_keys = merge_ready_item_keys(ledger)
+    merge_ready_by_item = merge_ready_prs_by_item(ledger)
+    merge_ready_keys = set(merge_ready_by_item)
     open_issue_numbers = set()
     for entry in issues:
         try:
@@ -2075,7 +2154,15 @@ def select_next(
                 return "settled"
             return None
         if item_key in merge_ready_keys:
-            return "settled"
+            if not item_key.startswith("issue:"):
+                return "settled"
+            merge_prs = merge_ready_by_item.get(item_key) or []
+            if not merge_prs or any(
+                number in pr_by_number
+                or pr_state_by_number.get(number) in ("OPEN", "MERGED")
+                for number in merge_prs
+            ):
+                return "settled"
         if item_key.startswith("issue:"):
             try:
                 number = int(item_key.split(":", 1)[1])
@@ -2719,6 +2806,12 @@ def _has_unbounded_lower_bound(text: str) -> bool:
     return False
 
 
+def _is_not_equal_only_spec(text: str) -> bool:
+    if "!=" not in text:
+        return False
+    return re.search(r"[=<>~^]", text.replace("!=", " ")) is None
+
+
 def _version_from_spec(spec: str):
     """(ok, version) for a dependency version spec; version may be None.
 
@@ -2743,6 +2836,8 @@ def _version_from_spec(spec: str):
             rest = rest.rsplit("@", 1)[1]
         return _version_from_spec(rest)
     if lowered.startswith(_SPEC_PROTOCOL_PREFIXES):
+        return True, None
+    if _is_not_equal_only_spec(text):
         return True, None
     tokens = _VERSION_TOKEN_RE.findall(_adjust_exclusive_upper_bounds(text))
     if not tokens:
@@ -3519,17 +3614,20 @@ def _pnpm_package_header(key: str):
         text = text[1:-1].strip()
     text = text.lstrip("/")
     if not text:
-        return None, None, False
-    if "@" in text[1:]:
+        return None, None, False, False
+    has_at = "@" in text[1:]
+    slash_shape = False
+    if has_at:
         if text.startswith("@"):
             index = text.find("@", 1)
         else:
             index = text.find("@")
         if index <= 0:
-            return None, None, False
+            return None, None, False, False
         name = text[:index]
         version_text = text[index + 1 :]
     elif "/" in text:
+        slash_shape = True
         parts = text.split("/")
         if len(parts) >= 3 and parts[0].startswith("@"):
             name = "/".join(parts[:2])
@@ -3538,18 +3636,20 @@ def _pnpm_package_header(key: str):
             name = parts[0]
             version_text = "/".join(parts[1:])
         else:
-            return None, None, False
+            return None, None, False, False
     else:
-        return None, None, False
+        return None, None, False, False
     if "(" in version_text:
         version_text = version_text.split("(", 1)[0].strip()
     name = name.strip().lower()
     if not name or any(char.isspace() for char in name):
-        return None, None, False
+        return None, None, False, False
     ok, version = _version_from_spec(version_text)
     if not ok:
-        return (name, None, True) if "@" in text[1:] else (None, None, False)
-    return name, version, True
+        if has_at or slash_shape:
+            return name, None, True, True
+        return None, None, False, False
+    return name, version, True, False
 
 
 def _parse_pnpm_content(text: str):
@@ -3584,13 +3684,15 @@ def _parse_pnpm_content(text: str):
                 saw_structure = True
                 package_indent = None
                 continue
-            name, version, is_header = _pnpm_package_header(key)
+            name, version, is_header, malformed = _pnpm_package_header(key)
             if is_header:
                 if package_indent is not None and indent > package_indent:
                     continue
                 finish()
                 package_indent = indent
                 current = [name, version, indent]
+                if malformed:
+                    bad = True
                 saw_structure = True
                 continue
             if is_top:
@@ -4046,6 +4148,9 @@ def gate_decision(
     trusted = {author.lower() for author in policy["trusted_authors"]}
     if not author_login or author_login.lower() not in trusted:
         reasons.add("untrusted_author")
+    recorded_base = job_reviewed_base(ledger, pr)
+    if recorded_base is not None and recorded_base != base_sha:
+        reasons.add("moved_base")
 
     for check in applicable_checks:
         receipt = latest_receipt(ledger, kind="check", pr=pr, name=check["name"])
@@ -4054,7 +4159,9 @@ def gate_decision(
             continue
         if receipt.get("head_sha") != head_sha:
             reasons.add("moved_head")
-        if receipt.get("base_sha") != base_sha:
+        if receipt.get("base_sha") != base_sha or (
+            recorded_base is not None and receipt.get("base_sha") != recorded_base
+        ):
             reasons.add("moved_base")
         if receipt.get("policy_sha") != policy_sha:
             reasons.add("policy_changed")
@@ -4067,7 +4174,9 @@ def gate_decision(
     else:
         if review.get("head_sha") != head_sha:
             reasons.add("moved_head")
-        if review.get("base_sha") != base_sha:
+        if review.get("base_sha") != base_sha or (
+            recorded_base is not None and review.get("base_sha") != recorded_base
+        ):
             reasons.add("moved_base")
         if review.get("policy_sha") != policy_sha:
             reasons.add("policy_changed")
@@ -4380,19 +4489,53 @@ def _collect_diff_facts(repo: Path, merge_bases, head_sha: str) -> dict:
     try:
         raw = _git(
             repo,
-            ["diff", "--raw", "--no-abbrev", "-M", "-z", merge_base, head_sha],
+            [
+                "diff",
+                "--raw",
+                "--no-abbrev",
+                "-M",
+                "-z",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--src-prefix=a/",
+                "--dst-prefix=b/",
+                merge_base,
+                head_sha,
+            ],
             code="ref_unreadable",
             timeout=120,
         )
         numstat_proc = _git(
             repo,
-            ["diff", "--numstat", "--no-renames", "-z", merge_base, head_sha],
+            [
+                "diff",
+                "--numstat",
+                "--no-renames",
+                "-z",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--src-prefix=a/",
+                "--dst-prefix=b/",
+                merge_base,
+                head_sha,
+            ],
             code="ref_unreadable",
             timeout=120,
         )
         unified = _git(
             repo,
-            ["diff", "--no-color", "--no-renames", "-U0", merge_base, head_sha],
+            [
+                "diff",
+                "--no-color",
+                "--no-renames",
+                "-U0",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--src-prefix=a/",
+                "--dst-prefix=b/",
+                merge_base,
+                head_sha,
+            ],
             code="ref_unreadable",
             timeout=120,
         )
@@ -4650,6 +4793,7 @@ def cmd_select(ctx: Context, args):
         proposal=getattr(args, "proposal", None),
         policy_sha=policy["policy_sha"],
         default_branch=observation["default_branch"],
+        pr_states=observation.get("pr_states"),
     )
     payload = {
         "policy_sha": policy["policy_sha"],
@@ -4912,6 +5056,17 @@ def cmd_check(ctx: Context, args):
         base_sha = _gh_base_tip(
             ctx.repo, info["owner"], info["repo"], base_ref, code="gh_unreadable"
         )
+        recorded_base = job_reviewed_base(read_ledger(root), args.pr)
+        if recorded_base is not None and recorded_base != base_sha:
+            raise DenyError(
+                ["moved_base"],
+                {
+                    "detail": (
+                        f"recorded reviewed base {recorded_base} for PR {args.pr} "
+                        f"does not match live base {base_sha}"
+                    )
+                },
+            )
         subject = f"pr:{args.pr}"
         pr_number = args.pr
     else:
@@ -5006,10 +5161,13 @@ def cmd_review(ctx: Context, args):
     base_sha = _gh_base_tip(
         ctx.repo, info["owner"], info["repo"], base_ref, code="gh_unreadable"
     )
+    recorded_base = job_reviewed_base(read_ledger(root), args.pr)
     reasons = []
     if reviewed_head != head_sha:
         reasons.append("moved_head")
-    if reviewed_base != base_sha:
+    if reviewed_base != base_sha or (
+        recorded_base is not None and reviewed_base != recorded_base
+    ):
         reasons.append("moved_base")
     if reasons:
         raise DenyError(
@@ -5018,7 +5176,8 @@ def cmd_review(ctx: Context, args):
                 "detail": (
                     "the reviewed head/base does not match the live PR pins: "
                     f"reviewed head {reviewed_head}, live head {head_sha}; "
-                    f"reviewed base {reviewed_base}, live base {base_sha}"
+                    f"reviewed base {reviewed_base}, live base {base_sha}; "
+                    f"recorded reviewed base {recorded_base}"
                 )
             },
         )
@@ -5328,6 +5487,7 @@ def cmd_dry_run(ctx: Context, args):
         proposal=getattr(args, "proposal", None),
         policy_sha=policy["policy_sha"],
         default_branch=observation["default_branch"],
+        pr_states=observation.get("pr_states"),
     )
     if selection["action"] == "resume":
         action, item, job, reasons, create_ready = "would_run", None, selection["job"], [], False

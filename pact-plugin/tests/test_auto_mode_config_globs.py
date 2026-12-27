@@ -127,8 +127,10 @@ def _run_cli(args, env, cwd):
 def test_check_refuses_preflight_for_auto_loaded_config(tmp_path, config_path):
     repo = tmp_path / "repo"
     repo.mkdir()
+    marker = tmp_path / "check_ran"
+    policy = POLICY.replace("touch check_ran", f"touch {marker}")
     _git(repo, "init", "-b", "main")
-    _write(repo, ".pact/auto-mode.toml", POLICY)
+    _write(repo, ".pact/auto-mode.toml", policy)
     _write(repo, "README.md", "start\n")
     base_sha = _commit(repo, "initial")
     _git(repo, "checkout", "-b", "feat")
@@ -174,7 +176,7 @@ def test_check_refuses_preflight_for_auto_loaded_config(tmp_path, config_path):
     )
     assert proc.returncode == 1, (proc.stdout, proc.stderr)
     assert payload["reasons"] == ["boundary:ci_scripts_instructions"]
-    assert not (repo / "check_ran").exists()
+    assert not marker.exists()
     rows = [
         json.loads(line)
         for line in (state_dir / "ledger.jsonl").read_text(encoding="utf-8").splitlines()

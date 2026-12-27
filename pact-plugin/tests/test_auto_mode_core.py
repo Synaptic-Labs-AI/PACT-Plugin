@@ -2252,6 +2252,34 @@ class TestGateDecision:
         result = self._decide(ledger)
         assert "moved_base" in result["reasons"]
 
+    def test_job_recorded_base_mismatch_denies_even_when_receipts_match_live(self):
+        ledger = self._passing_ledger() + [
+            _job(job_id="j1", item_key="issue:1", pr=7, base_sha="c" * 40)
+        ]
+        result = self._decide(ledger)
+        assert result["decision"] == "deny"
+        assert result["reasons"] == ["moved_base"]
+
+    def test_job_recorded_base_matching_live_and_receipts_allows(self):
+        ledger = self._passing_ledger() + [
+            _job(job_id="j1", item_key="issue:1", pr=7, base_sha="b" * 40)
+        ]
+        assert self._decide(ledger)["decision"] == "allow"
+
+    def test_receipt_base_must_match_recorded_job_base(self):
+        check_mismatch = self._passing_ledger()
+        check_mismatch[0]["base_sha"] = "c" * 40
+        check_mismatch.append(
+            _job(job_id="j1", item_key="issue:1", pr=7, base_sha="b" * 40)
+        )
+        assert "moved_base" in self._decide(check_mismatch)["reasons"]
+        review_mismatch = self._passing_ledger()
+        review_mismatch[1]["base_sha"] = "c" * 40
+        review_mismatch.append(
+            _job(job_id="j1", item_key="issue:1", pr=7, base_sha="b" * 40)
+        )
+        assert "moved_base" in self._decide(review_mismatch)["reasons"]
+
     def test_moved_both_and_policy_changed(self):
         ledger = self._passing_ledger()
         ledger[0]["head_sha"] = "x" * 40
@@ -3173,6 +3201,58 @@ class TestSelectNextSkippedSurfaces:
         assert result["action"] == "none"
         assert result["reason"] == "nothing_actionable"
 
+    def test_issue_merge_ready_settled_only_while_pr_open_or_merged(self):
+        policy = _policy(motions=["bugs"])
+        issues = [{"number": 5, "title": "Bug", "labels": ["bug"]}]
+        ledger = [
+            _job(job_id="j1", item_key="issue:5", pr=9),
+            _row("job-end", job_id="j1", outcome="merge-ready"),
+        ]
+        assert auto_mode.merge_ready_prs_by_item(ledger) == {"issue:5": [9]}
+        open_pr = {"number": 9, "title": "PR", "author": "michael-wojcik", "labels": []}
+        open_result = auto_mode.select_next(
+            policy, _main_health(), "tip1", issues, [open_pr], [], {}, ledger
+        )
+        assert open_result["action"] == "none"
+        merged = auto_mode.select_next(
+            policy,
+            _main_health(),
+            "tip1",
+            issues,
+            [],
+            [],
+            {},
+            ledger,
+            pr_states={9: "MERGED"},
+        )
+        assert merged["action"] == "none"
+        closed = auto_mode.select_next(
+            policy,
+            _main_health(),
+            "tip1",
+            issues,
+            [],
+            [],
+            {},
+            ledger,
+            pr_states={9: "CLOSED"},
+        )
+        assert closed["action"] == "start"
+        assert closed["item"]["item_key"] == "issue:5"
+        unknown = auto_mode.select_next(
+            policy,
+            _main_health(),
+            "tip1",
+            issues,
+            [],
+            [],
+            {},
+            ledger,
+            pr_states={9: "UNKNOWN"},
+        )
+        assert unknown["action"] == "start"
+        assert unknown["item"]["item_key"] == "issue:5"
+
     def test_alerts_sort_by_source_then_id_and_skip_missing_ids(self):
         policy = _policy(motions=["security"], security_source="alerts")
         alerts = [
@@ -3961,6 +4041,41 @@ class TestStructuralManifestAnalysis:
         assert "major_updates" in classes
         assert "unclassified" not in classes
 
+    def test_not_equal_only_pep508_specs_flag_major_widening(self):
+        requirements = "pact-plugin/telegram/requirements.txt"
+        for old_spec, new_spec in (
+            ("widget==1.0", "widget!=1.0"),
+            ("widget>=1.0,<2.0", "widget!=1.5"),
+        ):
+            line_facts = _facts(
+                files=[_file(requirements)],
+                paths=[requirements],
+                numstat={requirements: {"added": 1, "deleted": 1, "binary": False}},
+                added_lines={requirements: [new_spec]},
+                deleted_lines={requirements: [old_spec]},
+            )
+            classes = self._classify(line_facts)
+            assert "major_updates" in classes, (old_spec, new_spec)
+            assert "unclassified" not in classes, (old_spec, new_spec)
+            old_doc = f'[project]\ndependencies = ["{old_spec}"]\n'
+            new_doc = f'[project]\ndependencies = ["{new_spec}"]\n'
+            classes = self._classify(
+                self._content_facts("app/pyproject.toml", old_doc, new_doc)
+            )
+            assert "major_updates" in classes, (old_spec, new_spec)
+            assert "unclassified" not in classes, (old_spec, new_spec)
+        assert auto_mode._version_from_spec("!=1.0") == (True, None)
+        unchanged = _facts(
+            files=[_file(requirements)],
+            paths=[requirements],
+            numstat={requirements: {"added": 1, "deleted": 1, "binary": False}},
+            added_lines={requirements: ["widget!=1.0"]},
+            deleted_lines={requirements: ["widget!=1.0"]},
+        )
+        classes = self._classify(unchanged)
+        assert "major_updates" not in classes
+        assert "unclassified" not in classes
+
     def test_npm_overrides_resolutions_and_pnpm_overrides(self):
         cases = (
             (
@@ -4147,6 +4262,23 @@ class TestStructuralManifestAnalysis:
         )
         assert "unclassified" not in headerless
         assert "major_updates" in headerless
+
+    def test_pnpm_malformed_slash_header_fails_closed(self):
+        old = (
+            "lockfileVersion: '6.0'\npackages:\n"
+            "  /foo/1.0.0:\n    resolution: {integrity: sha512-old}\n"
+            "  /bar/1.0.0:\n    version: 1.0.0\n"
+        )
+        new = (
+            "lockfileVersion: '6.0'\npackages:\n"
+            "  /foo/abc:\n    resolution: {integrity: sha512-old}\n"
+            "  /bar/1.0.0:\n    version: 1.0.0\n"
+        )
+        pairs, bad = auto_mode._parse_pnpm_content(new)
+        assert bad is True
+        assert pairs == {"bar": ["1.0.0"]}
+        classes = self._classify(self._content_facts("pnpm-lock.yaml", old, new))
+        assert "unclassified" in classes
 
     def test_multiset_comparison_ignores_unchanged_versions(self):
         old = (
@@ -4519,6 +4651,35 @@ class TestCollectDiffFactsFailClosed:
             b'+\"foo\": \"^2.0.0\"\n'
         )
         return raw, numstat, unified
+
+    def test_diff_commands_harden_ext_diff_textconv_and_prefixes(
+        self, monkeypatch, tmp_path
+    ):
+        raw, numstat, unified = self._manifest_diff_procs()
+        seen = []
+
+        def fake_git(repo, args, **kwargs):
+            seen.append(tuple(args))
+            if args[0] in ("cat-file", "show"):
+                return self._Proc(returncode=1)
+            if "--raw" in args:
+                return self._Proc(stdout=raw)
+            if "--numstat" in args:
+                return self._Proc(stdout=numstat)
+            return self._Proc(stdout=unified)
+
+        monkeypatch.setattr(auto_mode, "_git", fake_git)
+        auto_mode._collect_diff_facts(tmp_path, "a" * 40, "b" * 40)
+        diff_calls = [args for args in seen if args and args[0] == "diff"]
+        assert len(diff_calls) == 3
+        for args in diff_calls:
+            for flag in (
+                "--no-ext-diff",
+                "--no-textconv",
+                "--src-prefix=a/",
+                "--dst-prefix=b/",
+            ):
+                assert flag in args, args
 
     def test_manifest_blobs_are_fetched_and_compared_structurally(
         self, monkeypatch, tmp_path
