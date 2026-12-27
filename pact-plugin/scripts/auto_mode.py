@@ -421,9 +421,6 @@ _INLINE_DEP_KEYS = frozenset(
 )
 _BRACKET_ONLY_RE = re.compile(r"^[\[\]{}(),]+$")
 _TOML_SECTION_RE = re.compile(r"^\[\[?[^\[\]]+\]?\]$")
-_CARGO_DEP_SECTION_RE = re.compile(
-    r"^\[(?:[^\]]*\.)?(?:dev-|build-)?dependencies\.(?:\"([^\"]+)\"|'([^']+)'|([A-Za-z0-9_.-]+))\]$"
-)
 _CONTAINER_OPEN_RE = re.compile(
     r"""^["']?[A-Za-z0-9_.@/\-]*["']?\s*[:=]\s*[\[\{]\s*,?$"""
 )
