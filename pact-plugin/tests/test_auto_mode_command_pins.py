@@ -85,6 +85,20 @@ STEP6_PLAN_LITERALS = (
     "an unanswered parked item is skipped by `select` until the owner answers, and the answered run applies that answer first (or reuses the recorded plan when the answer matches no option)",
     "park at row 1 only when no plan path can be recorded",
 )
+ROUND17_ROW5_LITERALS = (
+    '**"comPACT (Recommended)"** only when variety is Low (4\u20136) and the work is a single domain',
+    'a Low (4\u20136) multi-domain task answers **"Full orchestrate"**',
+)
+ROUND17_STEP4_LITERAL = "or an `issue:<n>` item carrying an owned open PR"
+ROUND17_STEP8_LITERALS = (
+    "**First publish (new-PR items with no PR yet).** Before starting peer-review, push the job branch to origin from the job worktree with the job-branch push command shown under Publish first below, so peer-review's Step 2 creates the PR from the pushed branch.",
+    "Step 8's order is: first publish, then peer-review and its verdict, then Publish first for any later commits, then record `stage: reviewed` with the reviewed head and base, then `check`, `review` and `gate`.",
+)
+ROUND17_PROSE_LITERALS = (
+    ROUND17_STEP4_LITERAL,
+    *ROUND17_STEP8_LITERALS,
+    *ROUND17_ROW5_LITERALS,
+)
 
 # Per-row contract: (checkpoint literals, answer literals, forbidden answer
 # literals). Literals are exact substrings as they appear in the row's cell;
@@ -143,6 +157,7 @@ ROW_SPECS = {
             '**"comPACT (Recommended)"**',
             "variety Low (4\u20136) \u2192 comPACT",
             "higher \u2192 orchestrate",
+            *ROUND17_ROW5_LITERALS,
         ),
     },
     6: {
@@ -405,8 +420,9 @@ class TestCommandProseContracts:
             "Auto-mode never merges a PR, never pushes to the default branch, "
             "never closes a PR, and never deletes a branch.",
             "Pushing the job branch (new-PR item) or the PR head branch "
-            "(PR-sourced item) during step 8's publish step is allowed and "
-            "required; no other push is.",
+            "(PR-sourced item) during step 8's first publish (before peer-review "
+            "starts) and step 8's publish step is allowed and required; no other "
+            "push is.",
             "Never run a merge, never present or choose a merge-authorization prompt, "
             "and stop peer-review before its Merge Authorization checkpoint.",
             "A merge-ready PR stays open and is reported in the digest for the owner to merge.",
@@ -462,8 +478,9 @@ class TestCommandProseContracts:
         text = COMMAND.read_text(encoding="utf-8")
         clause = (
             "Pushing the job branch (new-PR item) or the PR head branch "
-            "(PR-sourced item) during step 8's publish step is allowed and "
-            "required; no other push is."
+            "(PR-sourced item) during step 8's first publish (before peer-review "
+            "starts) and step 8's publish step is allowed and required; no other "
+            "push is."
         )
         assert clause in text
         assert "never pushes to the default branch" in text
@@ -1877,4 +1894,35 @@ class TestRound16CommandPins:
         mutated = text.replace(literal, "", 1)
         assert mutated != text
         assert literal in _round16_recorded_base_violations(mutated)
+
+
+def _round17_prose_violations(text: str) -> list[str]:
+    problems: list[str] = []
+    step4 = _numbered_step(text, 4)
+    if ROUND17_STEP4_LITERAL not in step4:
+        problems.append(ROUND17_STEP4_LITERAL)
+    step8 = _numbered_step(text, 8)
+    for literal in ROUND17_STEP8_LITERALS:
+        if literal not in step8:
+            problems.append(literal)
+    row5 = _answer_rows(text).get(5, {}).get("answer", "")
+    for literal in ROUND17_ROW5_LITERALS:
+        if literal not in row5:
+            problems.append(literal)
+    return problems
+
+
+class TestRound17CommandPins:
+    def test_first_publish_order_row5_and_step4_prose_is_pinned(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        for literal in ROUND17_PROSE_LITERALS:
+            assert text.count(literal) == 1, literal
+        assert _round17_prose_violations(text) == []
+
+    @pytest.mark.parametrize("literal", ROUND17_PROSE_LITERALS)
+    def test_deleting_round17_prose_literal_reds(self, literal):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace(literal, "", 1)
+        assert mutated != text
+        assert literal in _round17_prose_violations(mutated)
 

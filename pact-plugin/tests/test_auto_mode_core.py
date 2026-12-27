@@ -3514,6 +3514,74 @@ class TestBoundaryHardeningMatrix:
             )
             assert "ci_scripts_instructions" not in self._classify(facts), path
 
+    def test_round17_ignore_files_boundary_and_hide_scenario(self):
+        for path in (
+            ".gitignore",
+            "sub/.gitignore",
+            "deep/sub/.gitignore",
+            "pact-plugin/.gitignore",
+            ".ignore",
+            "sub/.ignore",
+            "deep/sub/.ignore",
+        ):
+            facts = _facts(
+                files=[_file(path, status="A", old_mode="000000", new_mode="100644")],
+                paths=[path],
+                numstat={path: {"added": 1, "deleted": 0, "binary": False}},
+                added_lines={path: ["x"]},
+            )
+            assert "ci_scripts_instructions" in self._classify(facts), path
+        hide = _facts(
+            files=[
+                _file(".gitignore", status="A", old_mode="000000", new_mode="100644"),
+                _file(
+                    "pact-plugin/tools/bad.py",
+                    status="A",
+                    old_mode="000000",
+                    new_mode="100644",
+                ),
+            ],
+            paths=[".gitignore", "pact-plugin/tools/bad.py"],
+            numstat={
+                ".gitignore": {"added": 1, "deleted": 0, "binary": False},
+                "pact-plugin/tools/bad.py": {"added": 1, "deleted": 0, "binary": False},
+            },
+            added_lines={
+                ".gitignore": ["pact-plugin/tools/bad.py"],
+                "pact-plugin/tools/bad.py": ["x = 1"],
+            },
+        )
+        assert "ci_scripts_instructions" in self._classify(hide)
+        control = _facts(
+            files=[
+                _file(
+                    "pact-plugin/tools/bad.py",
+                    status="A",
+                    old_mode="000000",
+                    new_mode="100644",
+                )
+            ],
+            paths=["pact-plugin/tools/bad.py"],
+            numstat={
+                "pact-plugin/tools/bad.py": {"added": 1, "deleted": 0, "binary": False}
+            },
+            added_lines={"pact-plugin/tools/bad.py": ["x = 1"]},
+        )
+        assert self._classify(control) == []
+        for path in (
+            "bench/tasks/x/fixture/conftest.py",
+            "bench/tasks/x/fixture/pytest.py",
+            "src/helper.py",
+            "README.md",
+        ):
+            facts = _facts(
+                files=[_file(path, status="A", old_mode="000000", new_mode="100644")],
+                paths=[path],
+                numstat={path: {"added": 1, "deleted": 0, "binary": False}},
+                added_lines={path: ["x"]},
+            )
+            assert "ci_scripts_instructions" not in self._classify(facts), path
+
     def test_added_or_deleted_key_drift_fails_closed_as_unclassified(self):
         drifted = _facts(
             files=[_file("tests/my test.py")],
@@ -7765,6 +7833,16 @@ snapshots:
             "--constraint=base.txt",
             "-rbase.txt",
             "-cbase.txt",
+            "-r requirements.txt",
+            "-rrequirements.txt",
+            "--requirement requirements.txt",
+            "--requirement=requirements.txt",
+            "--constraint constraints.txt",
+            "--constraint=constraints.txt",
+            "-r ../requirements.txt",
+            "-r https://example.com/requirements.txt",
+            "-r /tmp/evil/requirements.txt",
+            '-r "unterminated',
         ):
             assert auto_mode._parse_manifest_line(
                 line, "requirements", path="requirements.txt"
@@ -7776,23 +7854,466 @@ snapshots:
                 )
             )
             assert "unclassified" in classes, line
-        for line in (
-            "-r requirements.txt",
-            "-rrequirements.txt",
-            "--requirement requirements.txt",
-            "--requirement=requirements.txt",
-            "--constraint constraints.txt",
-            "--constraint=constraints.txt",
-        ):
-            assert auto_mode._parse_manifest_line(
-                line, "requirements", path="requirements.txt"
-            ) == ([], True), line
-        assert auto_mode._parse_manifest_line(
-            "-r ../requirements.txt", "requirements", path="app/requirements.txt"
-        ) == ([], True)
         assert auto_mode._parse_manifest_line(
             "-r ../base.txt", "requirements", path="app/requirements.txt"
         ) == ([], False)
+
+    def test_round17_requirements_includes_and_cold_extra_file(self):
+        old_req = "django==4.2\n"
+        include_facts = _facts(
+            files=[
+                _file("requirements.txt"),
+                _file("requirements-extra.txt", status="A", old_mode="000000"),
+            ],
+            paths=["requirements.txt", "requirements-extra.txt"],
+            numstat={
+                "requirements.txt": {"added": 1, "deleted": 1, "binary": False},
+                "requirements-extra.txt": {"added": 1, "deleted": 0, "binary": False},
+            },
+            added_lines={
+                "requirements.txt": ["-r requirements-extra.txt"],
+                "requirements-extra.txt": ["django==5.0"],
+            },
+            deleted_lines={"requirements.txt": ["django==4.2"]},
+            manifest_contents={
+                "requirements.txt": {
+                    "old": old_req,
+                    "new": "-r requirements-extra.txt\n",
+                    "old_error": None,
+                    "new_error": None,
+                },
+                "requirements-extra.txt": {
+                    "old": "",
+                    "new": "django==5.0\n",
+                    "old_error": None,
+                    "new_error": None,
+                },
+            },
+        )
+        classes = self._classify(include_facts)
+        assert classes != [] and "unclassified" in classes
+
+        for line in (
+            "-r base.txt",
+            "-c base.txt",
+            "--requirement base.txt",
+            "--requirement=base.txt",
+            "--constraint base.txt",
+            "--constraint=base.txt",
+            "-rbase.txt",
+            "-cbase.txt",
+            "-r requirements.txt",
+            "-r requirements-extra.txt",
+            "-r ../requirements.txt",
+            "-r https://example.com/requirements.txt",
+            "-r /tmp/abs/requirements.txt",
+            '-r "unterminated',
+            "-r 'unterminated",
+        ):
+            assert auto_mode._parse_manifest_line(
+                line, "requirements", path="requirements.txt"
+            ) == ([], False), line
+        for new_line in (
+            "django==4.2\n-r requirements.txt\n",
+            "django==4.2\n-c base.txt\n",
+            "django==4.2\n--requirement=base.txt\n",
+            "django==4.2\n--constraint base.txt\n",
+            'django==4.2\n-r "unterminated\n',
+        ):
+            classes = self._classify(
+                self._content_facts("requirements.txt", old_req, new_line)
+            )
+            assert "unclassified" in classes, new_line
+        cyclic = _facts(
+            files=[_file("requirements.txt"), _file("requirements-other.txt")],
+            paths=["requirements.txt", "requirements-other.txt"],
+            numstat={
+                "requirements.txt": {"added": 1, "deleted": 1, "binary": False},
+                "requirements-other.txt": {"added": 1, "deleted": 1, "binary": False},
+            },
+            added_lines={
+                "requirements.txt": ["-r requirements-other.txt"],
+                "requirements-other.txt": ["-r requirements.txt"],
+            },
+            deleted_lines={
+                "requirements.txt": ["django==4.2"],
+                "requirements-other.txt": ["flask==2.0.0"],
+            },
+            manifest_contents={
+                "requirements.txt": {
+                    "old": old_req,
+                    "new": "-r requirements-other.txt\n",
+                    "old_error": None,
+                    "new_error": None,
+                },
+                "requirements-other.txt": {
+                    "old": "flask==2.0.0\n",
+                    "new": "-r requirements.txt\n",
+                    "old_error": None,
+                    "new_error": None,
+                },
+            },
+        )
+        assert "unclassified" in self._classify(cyclic)
+
+    def test_round17_go_mod_exclude_not_dependency_pairs(self):
+        base = (
+            "module example.com/m\n\n"
+            "go 1.22\n\n"
+            "require example.com/x v1.2.0\n\n"
+            "exclude example.com/x v2.0.0\n"
+        )
+        assert self._classify(self._content_facts("go.mod", base, base)) == []
+        exclude_bump = base.replace(
+            "exclude example.com/x v2.0.0", "exclude example.com/x v3.0.0"
+        )
+        assert (
+            self._classify(self._content_facts("go.mod", base, exclude_bump)) == []
+        )
+        block = (
+            "module example.com/m\n\n"
+            "go 1.22\n\n"
+            "require (\n"
+            "\texample.com/x v1.2.0\n"
+            ")\n\n"
+            "exclude (\n"
+            "\texample.com/x v2.0.0\n"
+            ")\n"
+        )
+        block_bump = block.replace("v2.0.0", "v2.1.0")
+        assert (
+            self._classify(self._content_facts("go.mod", block, block_bump)) == []
+        )
+        facts = _facts(
+            files=[_file("go.mod")],
+            paths=["go.mod"],
+            numstat={"go.mod": {"added": 2, "deleted": 1, "binary": False}},
+            added_lines={
+                "go.mod": [
+                    "require example.com/x v1.2.0",
+                    "exclude example.com/x v2.0.0",
+                ]
+            },
+            deleted_lines={"go.mod": ["require example.com/x v1.2.0"]},
+        )
+        assert self._classify(facts) == []
+        bad_exclude = base.replace(
+            "exclude example.com/x v2.0.0", "exclude example.com/x bad"
+        )
+        assert "unclassified" in self._classify(
+            self._content_facts("go.mod", base, bad_exclude)
+        )
+
+    def test_round17_attached_short_editable_requirements(self):
+        for line in (
+            "-egit+https://github.com/evil/requests.git#egg=requests",
+            "-e./requests",
+            "-e./requests/",
+            "-e=./requests",
+            "-e=./requests/",
+            "--editable=./requests",
+            "--editable ./requests",
+            "--editable=git+https://github.com/evil/requests.git#egg=requests",
+        ):
+            pairs, ok = auto_mode._parse_manifest_line(line, "requirements")
+            assert ok is True and pairs == [("requests", None)], line
+        for line in (
+            "-e",
+            "-e=",
+            "-e.",
+            "-e./",
+            "--editable",
+            "--editable=..",
+        ):
+            assert auto_mode._parse_manifest_line(
+                line, "requirements"
+            ) == ([], False), line
+        old = "requests==2.31.0\nflask==2.0.0\n"
+        for new_line in (
+            "flask==2.0.0\n-egit+https://github.com/evil/requests.git#egg=requests\n",
+            "flask==2.0.0\n-e./requests\n",
+            "flask==2.0.0\n-e./requests/\n",
+            "flask==2.0.0\n-e=./requests\n",
+        ):
+            classes = self._classify(
+                self._content_facts("requirements.txt", old, new_line)
+            )
+            assert "major_updates" in classes, new_line
+            assert "unclassified" not in classes, new_line
+        classes = self._classify(
+            self._content_facts(
+                "requirements.txt", "requests==2.31.0\n", "-e./requests\n"
+            )
+        )
+        assert "major_updates" in classes and "unclassified" not in classes
+
+    def test_round17_npm_alias_and_link_evidence(self):
+        def lock(packages):
+            return json.dumps({"lockfileVersion": 3, "packages": packages})
+
+        genuine_old = lock(
+            {
+                "": {"dependencies": {"alias": "npm:real-pkg@^1.0.0"}},
+                "node_modules/alias": {
+                    "name": "real-pkg",
+                    "version": "1.0.0",
+                    "resolved": "x",
+                    "integrity": "y",
+                },
+            }
+        )
+        genuine_new = genuine_old.replace(
+            '"name": "real-pkg", "version": "1.0.0"',
+            '"name": "real-pkg", "version": "1.1.0"',
+        )
+        assert self._classify(
+            self._content_facts("package-lock.json", genuine_old, genuine_new)
+        ) == []
+        assert auto_mode._parse_npm_lock_content(genuine_new) == (
+            {"real-pkg": ["1.1.0"]},
+            False,
+        )
+
+        root_forged_old = lock(
+            {
+                "": {"name": "root", "version": "1.0.0"},
+                "node_modules/foo": {
+                    "version": "1.0.0",
+                    "resolved": "x",
+                    "integrity": "y",
+                },
+                "node_modules/bar": {
+                    "version": "2.0.0",
+                    "resolved": "x",
+                    "integrity": "y",
+                },
+            }
+        )
+        root_forged_new = lock(
+            {
+                "": {
+                    "name": "root",
+                    "version": "1.0.0",
+                    "dependencies": {"foo": "npm:bar@^2.0.0"},
+                },
+                "node_modules/foo": {
+                    "name": "bar",
+                    "version": "2.0.0",
+                    "resolved": "x",
+                    "integrity": "y",
+                },
+                "node_modules/bar": {
+                    "version": "2.0.0",
+                    "resolved": "x",
+                    "integrity": "y",
+                },
+            }
+        )
+        nested_fallback_old = lock(
+            {
+                "": {"dependencies": {"alias": "npm:real@^1.0.0"}},
+                "node_modules/parent": {
+                    "version": "1.0.0",
+                    "resolved": "x",
+                    "integrity": "y",
+                },
+                "node_modules/parent/node_modules/alias": {
+                    "name": "real",
+                    "version": "1.0.0",
+                    "resolved": "x",
+                    "integrity": "y",
+                },
+            }
+        )
+        nested_fallback_new = nested_fallback_old.replace(
+            '"name": "real", "version": "1.0.0"',
+            '"name": "real", "version": "1.1.0"',
+        )
+        parent_new_only_old = lock(
+            {
+                "": {"dependencies": {"alias": "npm:real@^1.0.0"}},
+                "node_modules/parent": {
+                    "version": "1.0.0",
+                    "resolved": "x",
+                    "integrity": "y",
+                },
+                "node_modules/parent/node_modules/alias": {
+                    "name": "real",
+                    "version": "1.0.0",
+                    "resolved": "x",
+                    "integrity": "y",
+                },
+            }
+        )
+        parent_new_only_new = lock(
+            {
+                "": {"dependencies": {"alias": "npm:real@^1.0.0"}},
+                "node_modules/parent": {
+                    "version": "1.0.0",
+                    "resolved": "x",
+                    "integrity": "y",
+                    "dependencies": {"alias": "npm:real@^1.0.0"},
+                },
+                "node_modules/parent/node_modules/alias": {
+                    "name": "real",
+                    "version": "1.1.0",
+                    "resolved": "x",
+                    "integrity": "y",
+                },
+            }
+        )
+        for label, old, new in (
+            ("root_alias_evidence_forged", root_forged_old, root_forged_new),
+            (
+                "nested_root_fallback_forge",
+                nested_fallback_old,
+                nested_fallback_new,
+            ),
+            (
+                "parent_alias_evidence_forged",
+                parent_new_only_old,
+                parent_new_only_new,
+            ),
+        ):
+            classes = self._classify(
+                self._content_facts("package-lock.json", old, new)
+            )
+            assert classes != [] and "unclassified" in classes, label
+
+        link_old = lock(
+            {
+                "": {"name": "root", "version": "1.0.0"},
+                "node_modules/foo": {
+                    "version": "1.0.0",
+                    "resolved": "https://registry.example.com/foo-1.0.0.tgz",
+                    "integrity": "y",
+                },
+            }
+        )
+        link_new = lock(
+            {
+                "": {"name": "root", "version": "1.0.0"},
+                "node_modules/foo": {"resolved": "projects/foo", "link": True},
+                "projects/foo": {"name": "foo", "version": "5.0.0"},
+            }
+        )
+        classes = self._classify(
+            self._content_facts("package-lock.json", link_old, link_new)
+        )
+        assert classes != [] and "unclassified" in classes
+        ws_old = lock(
+            {
+                "": {
+                    "name": "root",
+                    "version": "0.0.0",
+                    "workspaces": ["projects/*"],
+                },
+                "node_modules/foo": {"resolved": "projects/foo", "link": True},
+                "projects/foo": {"name": "foo", "version": "1.0.0"},
+            }
+        )
+        ws_new = lock(
+            {
+                "": {
+                    "name": "root",
+                    "version": "0.0.0",
+                    "workspaces": ["projects/*"],
+                },
+                "node_modules/foo": {"resolved": "projects/foo", "link": True},
+                "projects/foo": {"name": "foo", "version": "5.0.0"},
+            }
+        )
+        assert self._classify(
+            self._content_facts("package-lock.json", ws_old, ws_new)
+        ) == []
+
+    def test_round17_bare_zero_prerelease_upper_bound(self):
+        old = '{"dependencies":{"widget":"^1.0.0"}}'
+        for spec in (">=1.0.0 <2.0.0-0", ">=1.0.0 <2.0.0-0+build"):
+            new = '{"dependencies":{"widget":"%s"}}' % spec
+            classes = self._classify(
+                self._content_facts("package.json", old, new)
+            )
+            assert "major_updates" not in classes, spec
+            assert "unclassified" not in classes, spec
+        for spec in (
+            ">=1.0.0 <2.0.0-0.0",
+            ">=1.0.0 <2.0.0-1",
+            ">=1.0.0 <2.0.0-alpha",
+            ">=1.0.0 <2.0.0-beta",
+            ">=1.0.0 <2.0.0-rc.1",
+        ):
+            new = '{"dependencies":{"widget":"%s"}}' % spec
+            classes = self._classify(
+                self._content_facts("package.json", old, new)
+            )
+            assert "major_updates" in classes, spec
+            assert "unclassified" not in classes, spec
+        assert auto_mode._adjust_exclusive_upper_bounds("<2.0.0-0") == "<1.0.0"
+        assert auto_mode._adjust_exclusive_upper_bounds(
+            "<2.0.0-0+build"
+        ) in ("<1.0.0+build", "<1.0.0")
+        for untouched in (
+            "<2.0.0-0.0",
+            "<2.0.0-1",
+            "<2.0.0-alpha",
+            "<2.0.0-beta",
+            "<2.0.0-rc.1",
+        ):
+            assert auto_mode._adjust_exclusive_upper_bounds(untouched) == untouched
+
+    def test_round17_malformed_bracket_url_fails_closed(self):
+        for line in (
+            "https://[",
+            "-e https://[",
+            "-ehttps://[",
+            "--editable=https://[",
+        ):
+            assert auto_mode._parse_manifest_line(
+                line, "requirements"
+            ) == ([], False), line
+        assert auto_mode._derive_requirement_name("https://[") is None
+        assert auto_mode._parse_remote_url("https://[") is None
+        old_req = "django==4.2\n"
+        for new_line in (
+            "https://[\n",
+            "django==4.2\nhttps://[\n",
+            "-e https://[\n",
+            "-ehttps://[\n",
+        ):
+            classes = self._classify(
+                self._content_facts("requirements.txt", old_req, new_line)
+            )
+            assert "unclassified" in classes, new_line
+        old_py = (
+            '[project]\nname = "x"\n'
+            'dependencies = ["django==4.2"]\n'
+        )
+        new_py = (
+            '[project]\nname = "x"\n'
+            'dependencies = ["https://["]\n'
+        )
+        assert "unclassified" in self._classify(
+            self._content_facts("app/pyproject.toml", old_py, new_py)
+        )
+
+    def test_round17_uv_version_must_be_int(self):
+        old_uv = 'version = 1\n[[package]]\nname = "django"\nversion = "4.2"\n'
+        assert auto_mode._parse_poetry_lock_content(old_uv, uv=True) == (
+            {"django": ["4.2"]},
+            False,
+        )
+        for malformed in (
+            'version = "garbage"\n[[package]]\nname = "django"\nversion = "4.2"\n',
+            "version = true\n[[package]]\nname = \"django\"\nversion = \"4.2\"\n",
+            "version = 1.5\n[[package]]\nname = \"django\"\nversion = \"4.2\"\n",
+        ):
+            pairs, bad = auto_mode._parse_poetry_lock_content(malformed, uv=True)
+            assert bad is True and pairs.get("django") == ["4.2"], malformed
+            classes = self._classify(
+                self._content_facts("uv.lock", old_uv, malformed)
+            )
+            assert "unclassified" in classes, malformed
 
     def test_round16_docstring_and_manifest_comment_match_behavior(self):
         doc = auto_mode.__doc__ or ""

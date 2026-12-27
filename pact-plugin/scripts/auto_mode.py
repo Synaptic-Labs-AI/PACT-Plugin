@@ -68,7 +68,6 @@ import getpass
 import hashlib
 import json
 import os
-import posixpath
 import re
 import secrets
 import shutil
@@ -289,6 +288,10 @@ CI_SCRIPT_JUDGE_GLOBS = (
     "bench/tasks/*/hidden_tests/**/pytest.py",
     ".gitattributes",
     "**/.gitattributes",
+    ".gitignore",
+    "**/.gitignore",
+    ".ignore",
+    "**/.ignore",
     "pytest.ini",
     "pytest.toml",
     ".pytest.toml",
@@ -463,7 +466,9 @@ _REQ_DIRECT_URL_SCHEMES = frozenset(
     }
 )
 _YARN_VERSION_RE = re.compile(r"""^version\s+["']?([^\s"']+)["']?\s*$""")
-_GO_REQUIRE_RE = re.compile(r"^(?:require|exclude)\s+(\S+)\s+(v\d\S*?)(?:\s+//.*)?$")
+_GO_REQUIRE_RE = re.compile(r"^require\s+(\S+)\s+(v\d\S*?)(?:\s+//.*)?$")
+_GO_EXCLUDE_RE = re.compile(r"^exclude\s+(\S+)\s+(v\d\S*?)(?:\s+//.*)?$")
+_GO_EXCLUDE_ENTRY_RE = re.compile(r"^\S+\s+v\d\S*?(?:\s+//.*)?$")
 _GO_BLOCK_OPEN_RE = re.compile(
     r"^(require|replace|exclude|retract|godebug|tool)\s*\(\s*(?://.*)?$"
 )
@@ -555,7 +560,10 @@ def _parse_remote_url(url: str):
     if not url:
         return None
     if "://" in url:
-        parts = urlsplit(url)
+        try:
+            parts = urlsplit(url)
+        except ValueError:
+            return None
         host = (parts.hostname or "").lower()
         path = parts.path.strip("/")
     else:
@@ -3056,12 +3064,14 @@ def _major_component(version: str):
 def _adjust_exclusive_upper_bounds(text: str) -> str:
     """Make an exclusive upper bound's highest admitted major explicit.
 
-    A ``-prerelease`` upper bound is left untouched: ``<2.0.0-beta`` admits
-    2.0.0 prereleases under npm semver and therefore still reaches major 2.
-    ``+build`` metadata is precedence-neutral and stays normalizable.
+    A bare ``-0`` prerelease upper admits no release of that major (node
+    semver) and normalizes like a release upper; other prerelease upper
+    bounds are left untouched because they admit prereleases of the major
+    (``<2.0.0-beta``). ``+build`` metadata is precedence-neutral.
     """
     def replace(match):
-        if match.group(3):
+        prerelease = match.group(3) or ""
+        if prerelease and prerelease != "-0":
             return match.group(0)
         major = int(match.group(1))
         numbers = [int(part) for part in re.findall(r"\d+", match.group(2) or "")]
@@ -3373,7 +3383,10 @@ def _derive_requirement_name(target: str) -> str | None:
         egg = re.sub(r"\[[^\]]*\]", "", egg)
         egg = egg.split("==", 1)[0].strip()
         return _validated_requirement_name(egg)
-    parsed = urlsplit(text)
+    try:
+        parsed = urlsplit(text)
+    except ValueError:
+        return None
     if parsed.scheme or parsed.netloc:
         path = parsed.path
     else:
@@ -3466,6 +3479,8 @@ def _parse_manifest_line(line: str, kind: str, path: str | None = None):
             return [], _go_retract_entry_ok(stripped)
         if _GO_RETRACT_VERSION_RE.match(stripped):
             return [], True
+        if stripped.startswith("exclude "):
+            return [], _GO_EXCLUDE_RE.match(stripped) is not None
         match = _GO_REQUIRE_RE.match(stripped)
         if match:
             return [
@@ -3485,19 +3500,7 @@ def _parse_manifest_line(line: str, kind: str, path: str | None = None):
         return [], True
     include_target = _parse_requirement_include_line(text)
     if include_target is not None:
-        if not include_target:
-            return [], False
-        target = include_target.replace("\\", "/")
-        if path and not target.startswith("/"):
-            resolved = posixpath.normpath(
-                posixpath.join(posixpath.dirname(path), target)
-            )
-        else:
-            resolved = posixpath.normpath(target)
-        basename = resolved.rstrip("/").rsplit("/", 1)[-1]
-        if not basename or not _is_requirements_manifest_basename(basename):
-            return [], False
-        return [], True
+        return [], False
     editable = _parse_editable_requirement(text)
     if editable is not None:
         return editable
@@ -3573,6 +3576,10 @@ def _manifest_pairs_for_lines(lines, kind: str, path: str | None = None):
                         unparseable = True
                     continue
                 if go_block in ("godebug", "tool"):
+                    continue
+                if go_block == "exclude":
+                    if not _GO_EXCLUDE_ENTRY_RE.match(stripped):
+                        unparseable = True
                     continue
             match = _GO_BLOCK_OPEN_RE.match(stripped)
             if match:
@@ -3832,16 +3839,28 @@ def _compare_dependency_maps(old_pairs, new_pairs, *, strict_identity: bool = Fa
     return major, unparseable
 
 
-_EDITABLE_REQ_RE = re.compile(r"^(?:-e|--editable)(?:\s+|=)(.*)$")
-
-
 def _parse_editable_requirement(text: str):
-    """Versionless pair for a PDM --editable/-e group-list entry, or None."""
-    match = _EDITABLE_REQ_RE.match(text)
-    if match is None:
+    """Versionless pair for an editable requirement line, or None if not editable."""
+    if text.startswith("--editable"):
+        rest = text[len("--editable") :]
+        if rest.startswith("="):
+            value = rest[1:]
+        elif rest[:1].isspace():
+            value = rest.lstrip()
+        else:
+            return None
+    elif text.startswith("-e"):
+        rest = text[2:]
+        if rest.startswith("="):
+            value = rest[1:]
+        elif rest[:1].isspace():
+            value = rest.lstrip()
+        else:
+            value = rest
+    else:
         return None
-    target = match.group(1).strip()
-    name = _derive_requirement_name(target)
+    value = value.strip()
+    name = _derive_requirement_name(value)
     if name is None:
         return [], False
     return [(name, None)], True
@@ -4070,7 +4089,39 @@ def _npm_parent_path(path_key: str) -> str:
     return ""
 
 
-def _parse_npm_lock_content(text: str):
+def _npm_dep_alias_maps(table: dict) -> dict[str, dict[str, str]]:
+    maps: dict[str, dict[str, str]] = {"": _npm_dep_alias_map(table.get(""))}
+    for path, entry in table.items():
+        if isinstance(path, str) and isinstance(entry, dict):
+            maps[_npm_lock_path_key(path)] = _npm_dep_alias_map(entry)
+    return maps
+
+
+def _npm_link_targets(table: dict) -> set[str]:
+    targets: set[str] = set()
+    for path, entry in table.items():
+        if not isinstance(path, str) or not isinstance(entry, dict):
+            continue
+        if entry.get("link") is True and isinstance(entry.get("resolved"), str):
+            target = _npm_lock_path_key(entry["resolved"])
+            if target:
+                targets.add(target)
+    return targets
+
+
+def _npm_lock_prior_context(text):
+    """Alias maps and workspace link targets from an older package-lock."""
+    try:
+        doc = json.loads(text)
+    except (json.JSONDecodeError, RecursionError, TypeError):
+        return {}, set()
+    if not isinstance(doc, dict) or not isinstance(doc.get("packages"), dict):
+        return {}, set()
+    table = doc["packages"]
+    return _npm_dep_alias_maps(table), _npm_link_targets(table)
+
+
+def _parse_npm_lock_content(text: str, *, prior=None):
     try:
         doc = json.loads(text)
     except (json.JSONDecodeError, RecursionError):
@@ -4083,15 +4134,15 @@ def _parse_npm_lock_content(text: str):
         table = doc.get("packages")
         if not isinstance(table, dict):
             return {}, True
-        link_targets: set[str] = set()
-        for path, entry in table.items():
-            if not isinstance(path, str) or not isinstance(entry, dict):
-                continue
-            if entry.get("link") is True and isinstance(entry.get("resolved"), str):
-                target = _npm_lock_path_key(entry["resolved"])
-                if target:
-                    link_targets.add(target)
-        root_alias_map = _npm_dep_alias_map(table.get(""))
+        current_link_targets = _npm_link_targets(table)
+        current_alias_maps = _npm_dep_alias_maps(table)
+        if prior is None:
+            prior_alias_maps, prior_link_targets = (
+                current_alias_maps,
+                current_link_targets,
+            )
+        else:
+            prior_alias_maps, prior_link_targets = prior
         for path, entry in table.items():
             if not isinstance(path, str) or not isinstance(entry, dict):
                 bad = True
@@ -4100,8 +4151,20 @@ def _parse_npm_lock_content(text: str):
                 continue
             path_key = _npm_lock_path_key(path)
             path_segments = path_key.split("/") if path_key else []
-            if path_key in link_targets and "node_modules" not in path_segments:
-                continue
+            if entry.get("link") is True:
+                resolved = entry.get("resolved")
+                target_key = (
+                    _npm_lock_path_key(resolved)
+                    if isinstance(resolved, str)
+                    else ""
+                )
+                if not target_key or target_key not in prior_link_targets:
+                    bad = True
+            if path_key in current_link_targets and "node_modules" not in path_segments:
+                if path_key in prior_link_targets:
+                    continue
+                # A newly added link target is not trusted as a workspace skip.
+                bad = True
             path_name = _npm_lock_package_name(path)
             if not path_name:
                 bad = True
@@ -4118,14 +4181,13 @@ def _parse_npm_lock_content(text: str):
                     name = path_name
                 else:
                     parent_path = _npm_parent_path(path_key)
-                    alias_map = (
-                        _npm_dep_alias_map(table.get(parent_path))
-                        if parent_path
-                        else root_alias_map
-                    )
-                    if not alias_map:
-                        alias_map = root_alias_map
-                    if alias_map.get(path_name) == entry_name_norm:
+                    map_key = parent_path if parent_path else ""
+                    current_alias = current_alias_maps.get(map_key, {})
+                    prior_alias = prior_alias_maps.get(map_key, {})
+                    if (
+                        current_alias.get(path_name) == entry_name_norm
+                        and prior_alias.get(path_name) == entry_name_norm
+                    ):
                         name = entry_name_norm
                     else:
                         bad = True
@@ -5496,7 +5558,12 @@ def _parse_poetry_lock_content(text: str, *, uv: bool = False):
     pairs: dict[str, list[str | None]] = {}
     bad = False
     if uv:
-        if not package_present or "version" not in doc:
+        uv_version = doc.get("version")
+        if (
+            not package_present
+            or not isinstance(uv_version, int)
+            or isinstance(uv_version, bool)
+        ):
             bad = True
     else:
         metadata = doc.get("metadata")
@@ -5646,11 +5713,11 @@ def _parse_pipfile_content(text: str):
     return pairs, bad
 
 
-def _parse_manifest_content(text: str, kind: str, path: str | None = None):
+def _parse_manifest_content(text: str, kind: str, path: str | None = None, *, npm_prior=None):
     if kind == "npm":
         return _parse_npm_content(text)
     if kind == "npm_lock":
-        return _parse_npm_lock_content(text)
+        return _parse_npm_lock_content(text, prior=npm_prior)
     if kind == "cargo":
         return _parse_cargo_content(text)
     if kind == "cargo_lock":
@@ -5680,6 +5747,13 @@ def _analyse_manifest_content_pair(
     old_pairs: dict[str, list[str | None]] = {}
     new_pairs: dict[str, list[str | None]] = {}
     bad = False
+    npm_prior = None
+    if kind == "npm_lock":
+        npm_prior = (
+            _npm_lock_prior_context(old_text)
+            if isinstance(old_text, str)
+            else ({}, set())
+        )
     if old_text is not None:
         if not isinstance(old_text, str):
             bad = True
@@ -5690,7 +5764,9 @@ def _analyse_manifest_content_pair(
         if not isinstance(new_text, str):
             bad = True
         else:
-            new_pairs, parsed_bad = _parse_manifest_content(new_text, kind, path)
+            new_pairs, parsed_bad = _parse_manifest_content(
+                new_text, kind, path, npm_prior=npm_prior
+            )
             bad = bad or parsed_bad
     major, disjoint = _compare_dependency_maps(
         old_pairs,

@@ -1230,6 +1230,16 @@ class TestMergeReadyIssueSettlement:
         policy = _policy_text(motions='["bugs"]')
         repo, main_sha = _setup_repo(tmp_path, policy)
         issue = {"number": 5, "title": "Bug", "labels": [{"name": "bug"}]}
+        open_pr = {
+            "number": 9,
+            "title": "PR 9",
+            "author": {"login": "michael-wojcik"},
+            "labels": [],
+            "headRefOid": "a" * 40,
+            "baseRefOid": main_sha,
+            "headRefName": "auto-mode/9",
+            "baseRefName": "main",
+        }
         at = "2026-12-26T00:00:00Z"
         rows = [
             {
@@ -1252,7 +1262,16 @@ class TestMergeReadyIssueSettlement:
                 "review_doc": None,
             },
         ]
-        h = Harness(tmp_path, repo, _state(main_sha, issue_list=[issue], pr_list=[]))
+        h = Harness(
+            tmp_path,
+            repo,
+            _state(
+                main_sha,
+                issue_list=[issue],
+                pr_list=[open_pr],
+                pr_view={"9": {"state": "OPEN"}},
+            ),
+        )
         h.state_dir.mkdir(parents=True, exist_ok=True)
         (h.state_dir / "ledger.jsonl").write_text(
             "".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8"
