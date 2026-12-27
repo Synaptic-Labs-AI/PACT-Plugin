@@ -7,6 +7,8 @@ No subprocess or network is used here; CLI wiring lives in
 test_auto_mode_cli.py.
 """
 
+import fcntl
+import json
 from pathlib import Path
 
 import pytest
@@ -147,6 +149,41 @@ class TestEvaluateMainHealth:
             result = auto_mode.evaluate_main_health(_policy(), "psha", "tip1", runs, [])
             assert result["state"] == "red", conclusion
             assert result["failing_checks"] == ["ci"]
+
+    def test_completed_check_run_with_missing_or_unknown_conclusion_is_red(self):
+        runs = (
+            {"name": "ci", "status": "completed", "completed_at": T0, "id": 1},
+            {
+                "name": "ci",
+                "status": "completed",
+                "conclusion": None,
+                "completed_at": T0,
+                "id": 2,
+            },
+            {
+                "name": "ci",
+                "status": "completed",
+                "conclusion": "queued",
+                "completed_at": T0,
+                "id": 3,
+            },
+        )
+        for run in runs:
+            result = auto_mode.evaluate_main_health(_policy(), "psha", "tip1", [run], [])
+            assert result["check_runs"] == "red", run
+            assert result["state"] == "red", run
+            assert result["failing_checks"] == ["ci"], run
+        for conclusion in ("success", "neutral", "skipped"):
+            run = {
+                "name": "ci",
+                "status": "completed",
+                "conclusion": conclusion,
+                "completed_at": T0,
+                "id": 4,
+            }
+            result = auto_mode.evaluate_main_health(_policy(), "psha", "tip1", [run], [])
+            assert result["check_runs"] == "green", conclusion
+            assert result["failing_checks"] == [], conclusion
 
     def test_latest_completed_run_wins_over_older_failure(self):
         runs = [
@@ -1397,6 +1434,96 @@ class TestSelectNext:
         assert result["action"] == "none"
         assert any(
             entry["item_key"] == "issue:1" and entry["reason"] == "parked_skip"
+            for entry in result["skipped"]
+        )
+
+    def test_issue_item_with_fresh_merge_ready_owned_pr_is_not_selectable(self):
+        policy = _policy(motions=["bugs"])
+        issues = [{"number": 1, "title": "Bug", "labels": ["bug"]}]
+        prs = [
+            {
+                "number": 12,
+                "title": "Feature",
+                "author": "michael-wojcik",
+                "headRefOid": "h" * 40,
+                "baseRefName": "main",
+            }
+        ]
+        ledger = [
+            _job(job_id="j1", item_key="issue:1", pr=12),
+            _row("job-end", job_id="j1", outcome="parked"),
+            _row(
+                "park",
+                item_key="issue:1",
+                needs="owner",
+                tried="t",
+                recommendation="r",
+                at="2026-12-26T12:05:00Z",
+            ),
+            _row(
+                "answer",
+                item_key="issue:1",
+                text="retry",
+                at="2026-12-26T12:10:00Z",
+            ),
+            _job(job_id="j2", item_key="issue:2", pr=12),
+            _row("job-end", job_id="j2", outcome="merge-ready"),
+            _row(
+                "gate",
+                pr=12,
+                decision="allow",
+                head_sha="h" * 40,
+                base_sha="b" * 40,
+                policy_sha="p" * 40,
+            ),
+        ]
+        result = auto_mode.select_next(
+            policy,
+            _main_health(),
+            "b" * 40,
+            issues,
+            prs,
+            [],
+            {},
+            ledger,
+            policy_sha="p" * 40,
+            default_branch="main",
+        )
+        assert result["action"] == "none"
+        assert result["item"] is None
+
+    def test_issue_item_with_untrusted_owned_pr_is_skipped(self):
+        policy = _policy(motions=["bugs"])
+        issues = [{"number": 1, "title": "Bug", "labels": ["bug"]}]
+        prs = [
+            {
+                "number": 12,
+                "title": "Feature",
+                "author": "mallory",
+                "headRefOid": "h" * 40,
+                "baseRefName": "main",
+            }
+        ]
+        ledger = [
+            _job(job_id="j1", item_key="issue:1", pr=12),
+            _row("job-end", job_id="j1", outcome="parked"),
+        ]
+        result = auto_mode.select_next(
+            policy,
+            _main_health(),
+            "b" * 40,
+            issues,
+            prs,
+            [],
+            {},
+            ledger,
+            policy_sha="p" * 40,
+            default_branch="main",
+        )
+        assert result["action"] == "none"
+        assert any(
+            entry["item_key"] == "issue:1"
+            and entry["reason"] == "untrusted_author"
             for entry in result["skipped"]
         )
 
@@ -3265,6 +3392,35 @@ class TestBoundaryHardeningMatrix:
             )
             assert "ci_scripts_instructions" in self._classify(facts), path
 
+    def test_root_level_python_and_config_inputs_are_boundary(self):
+        for path in (
+            "pytest.py",
+            "setup.py",
+            "pkg/__init__.py",
+            "tests/conftest.py",
+            "pyrightconfig.json",
+        ):
+            facts = _facts(
+                files=[_file(path, status="A", old_mode="000000", new_mode="100644")],
+                paths=[path],
+                numstat={path: {"added": 1, "deleted": 0, "binary": False}},
+                added_lines={path: ["x"]},
+            )
+            assert "ci_scripts_instructions" in self._classify(facts), path
+        for path in (
+            "src/helper.py",
+            "pkg/mod.py",
+            "tests/helper.py",
+            "tools/pyrightconfig.json",
+        ):
+            facts = _facts(
+                files=[_file(path, status="A", old_mode="000000", new_mode="100644")],
+                paths=[path],
+                numstat={path: {"added": 1, "deleted": 0, "binary": False}},
+                added_lines={path: ["x"]},
+            )
+            assert "ci_scripts_instructions" not in self._classify(facts), path
+
     def test_added_or_deleted_key_drift_fails_closed_as_unclassified(self):
         drifted = _facts(
             files=[_file("tests/my test.py")],
@@ -4620,7 +4776,15 @@ class TestStructuralManifestAnalysis:
 
     def test_range_loosening_detects_major(self):
         old = '{"dependencies":{"foo":"^1.0.0"}}'
-        for spec in ("^1.0.0 || ^2.0.0", ">=1.0.0 <3.0.0"):
+        for spec in (
+            "^1.0.0 || ^2.0.0",
+            ">=1.0.0 <3.0.0",
+            "^1.0.0 || *",
+            "1.0.0 || *",
+            "* || ^1.0.0",
+            "^1.0.0 || x",
+            "^1.0.0 || latest",
+        ):
             new = '{"dependencies":{"foo":"%s"}}' % spec
             classes = self._classify(self._content_facts("package.json", old, new))
             assert "major_updates" in classes, spec
@@ -4777,6 +4941,14 @@ class TestStructuralManifestAnalysis:
             self._content_facts("package.json", res_old, res_new)
         )
         assert "major_updates" not in classes
+        assert "unclassified" not in classes
+        dot_ref_old = '{"overrides":{"foo":{".":"$bar"}}}'
+        dot_ref_new = '{"overrides":{"foo":{".":"$baz"}}}'
+        pairs, bad = auto_mode._parse_npm_content(dot_ref_old)
+        assert bad is False and pairs.get("foo") == [None]
+        classes = self._classify(
+            self._content_facts("package.json", dot_ref_old, dot_ref_new)
+        )
         assert "unclassified" not in classes
 
     def test_cargo_patch_and_replace_dependencies(self):
@@ -5124,6 +5296,39 @@ class TestStructuralManifestAnalysis:
             )
             assert "major_updates" in classes, (old_item, new_item)
             assert "unclassified" not in classes, (old_item, new_item)
+
+    def test_round13_pep508_parentheses_and_unspaced_direct_url(self):
+        pairs, ok = auto_mode._parse_requirement_item("requests (>=2.0)")
+        assert ok is True and [name for name, _ in pairs] == ["requests"]
+        pairs, ok = auto_mode._parse_manifest_line("requests (>=2.0)", "requirements")
+        assert ok is True and [name for name, _ in pairs] == ["requests"]
+        for line in (
+            "foo@https://example.com/foo.whl",
+            "foo @ https://example.com/foo.whl",
+        ):
+            pairs, ok = auto_mode._parse_manifest_line(line, "requirements")
+            assert ok is True and [name for name, _ in pairs] == ["foo"], line
+            pairs, ok = auto_mode._parse_requirement_item(line)
+            assert ok is True and [name for name, _ in pairs] == ["foo"], line
+        old = '[project]\ndependencies = ["requests (>=2.0)"]\n'
+        new = '[project]\ndependencies = ["requests (>=3.0)"]\n'
+        classes = self._classify(
+            self._content_facts("app/pyproject.toml", old, new)
+        )
+        assert "major_updates" in classes and "unclassified" not in classes
+        assert self._classify(
+            self._content_facts("app/pyproject.toml", old, old)
+        ) == []
+        path = "pact-plugin/telegram/requirements.txt"
+        facts = _facts(
+            files=[_file(path)],
+            paths=[path],
+            numstat={path: {"added": 1, "deleted": 1, "binary": False}},
+            added_lines={path: ["requests (>=3.0)"]},
+            deleted_lines={path: ["requests (>=2.0)"]},
+        )
+        classes = self._classify(facts)
+        assert "major_updates" in classes and "unclassified" not in classes
 
     def test_poetry_inline_legal_fields_and_unknown_rejection(self):
         old = (
@@ -5479,6 +5684,145 @@ class TestStructuralManifestAnalysis:
         assert "major_updates" in classes
         assert "unclassified" not in classes
 
+    def test_round13_pnpm_v6_metadata_inline_and_block_lists_stay_clean(self):
+        base = (
+            "lockfileVersion: '6.0'\n"
+            "dependencies:\n  foo: 1.0.0\n  baz: 1.0.0\n"
+            "packages:\n"
+            "  /foo@1.0.0:\n"
+            "    resolution: {integrity: sha512-foo}\n"
+            "    engines: {node: '>=18'}\n"
+            "    os:\n      - linux\n"
+            "    cpu: [x64]\n"
+            "    bundledDependencies:\n      - bar\n"
+            "    transitivePeerDependencies:\n      - supports-color\n"
+            "    peerDependencies:\n      react: ^18.0.0\n"
+            "    peerDependenciesMeta:\n      react:\n        optional: true\n"
+            "  /baz@1.0.0:\n"
+            "    resolution: {integrity: sha512-baz}\n"
+            "    os: [darwin, linux]\n"
+            "    transitivePeerDependencies: [supports-color]\n"
+        )
+        pairs, bad = auto_mode._parse_pnpm_content(base)
+        assert bad is False
+        assert pairs == {"foo": ["1.0.0"], "baz": ["1.0.0"]}
+        classes = self._classify(
+            self._content_facts("pnpm-lock.yaml", base, base)
+        )
+        assert classes == []
+        minor = base.replace("1.0.0", "1.0.1")
+        classes = self._classify(
+            self._content_facts("pnpm-lock.yaml", base, minor)
+        )
+        assert "unclassified" not in classes
+        assert "major_updates" not in classes
+        major = base.replace("1.0.0", "2.0.0")
+        classes = self._classify(
+            self._content_facts("pnpm-lock.yaml", base, major)
+        )
+        assert "major_updates" in classes
+        assert "unclassified" not in classes
+
+    def test_round13_pnpm_top_level_and_nested_block_fail_closed(self):
+        old_pkg = (
+            "lockfileVersion: '6.0'\npackages:\n"
+            "  /foo/1.0.0:\n    resolution: {integrity: old}\n"
+        )
+        for bad_text in (
+            "lockfileVersion: '6.0'\nfoo@2.0.0: {}\n",
+            "lockfileVersion: '6.0'\n'foo@2.0.0': {}\n",
+            "lockfileVersion: '6.0'\n"
+            "foo@2.0.0: {resolution: {integrity: new}}\n",
+            "lockfileVersion: '6.0'\nmystery: x\n",
+            "lockfileVersion: '6.0'\ndependencies: {foo: 2.0.0}\n",
+            "lockfileVersion: '6.0'\npackages:\n  /foo@1.0.0:\n"
+            "    resolution: {integrity: old}\n    mystery:\n      a: 1\n",
+            "lockfileVersion: '6.0'\npackages:\n  /foo@1.0.0:\n"
+            "    resolution: {integrity: old}\n      dependencies:\n"
+            "        bar: 1.0.0\n",
+        ):
+            _, bad = auto_mode._parse_pnpm_content(bad_text)
+            assert bad is True, bad_text
+            classes = self._classify(
+                self._content_facts("pnpm-lock.yaml", old_pkg, bad_text)
+            )
+            assert "unclassified" in classes, bad_text
+        valid = (
+            "lockfileVersion: '6.0'\npackages:\n  /foo@1.0.0:\n"
+            "    resolution: {integrity: old}\n"
+            "    dependencies:\n      bar: 1.0.0\n"
+            "    optionalDependencies:\n      baz: 1.0.0\n"
+            "    peerDependencies:\n      react: ^18.0.0\n"
+        )
+        pairs, bad = auto_mode._parse_pnpm_content(valid)
+        assert bad is False
+        assert pairs == {"foo": ["1.0.0"]}
+
+    def test_round13_pnpm_valid_v9_v5_and_workspace_importers_clean(self):
+        complex_v9 = (
+            "lockfileVersion: '9.0'\n"
+            "settings:\n  autoInstallPeers: true\n"
+            "importers:\n  .:\n    dependencies:\n"
+            "      foo:\n        specifier: ^1.0.0\n        version: 1.0.0\n"
+            "    dependenciesMeta:\n      foo:\n        injected: true\n"
+            "packages:\n  foo@1.0.0:\n"
+            "    resolution: {integrity: sha512-x}\n"
+            "    engines: {node: '>=18'}\n"
+            "    peerDependenciesMeta:\n      react:\n        optional: true\n"
+            "snapshots:\n  foo@1.0.0: {}\n"
+        )
+        pairs, bad = auto_mode._parse_pnpm_content(complex_v9)
+        assert bad is False
+        assert self._classify(
+            self._content_facts("pnpm-lock.yaml", complex_v9, complex_v9)
+        ) == []
+        flat = (
+            "lockfileVersion: 5.4\n"
+            "specifiers:\n  foo: ^1.0.0\n"
+            "packages:\n"
+            "  /foo/1.0.0:\n    resolution: {integrity: old}\n"
+            "  /other/1.0.0:\n    resolution: {integrity: other}\n"
+        )
+        pairs, bad = auto_mode._parse_pnpm_content(flat)
+        assert bad is False
+        assert pairs == {"foo": ["1.0.0"], "other": ["1.0.0"]}
+        workspace = (
+            "lockfileVersion: 5.4\n"
+            "specifiers:\n  foo: ^1.0.0\n"
+            "importers:\n"
+            "  .:\n"
+            "    specifiers:\n      foo: ^1.0.0\n"
+            "    dependencies: {}\n"
+            "  packages/a:\n"
+            "    specifiers: {}\n"
+            "    dependencies: {}\n"
+            "packages:\n"
+            "  /foo/1.0.0:\n    resolution: {integrity: old}\n"
+        )
+        pairs, bad = auto_mode._parse_pnpm_content(workspace)
+        assert bad is False
+        assert pairs["foo"] == ["1.0.0"]
+        assert self._classify(
+            self._content_facts("pnpm-lock.yaml", workspace, workspace)
+        ) == []
+
+    def test_round13_patch_peer_qualified_descriptor_uses_package_version(self):
+        spec = "patch:foo@npm%3A11.1.0%28react%4018.2.0%29#./foo.patch"
+        assert auto_mode._version_from_spec(spec) == (True, "11.1.0")
+        old = '{"dependencies":{"foo":"%s"}}' % spec
+        new = (
+            '{"dependencies":{"foo":'
+            '"patch:foo@npm%3A12.0.0%28react%4018.2.0%29#./foo.patch"}}'
+        )
+        classes = self._classify(self._content_facts("package.json", old, new))
+        assert "major_updates" in classes
+        assert "unclassified" not in classes
+        same = (
+            '{"dependencies":{"foo":'
+            '"patch:foo@npm%3A11.1.0%28react%4018.2.0%29#./other.patch"}}'
+        )
+        assert self._classify(self._content_facts("package.json", old, same)) == []
+
     def test_round11_catalog_and_patch_specs(self):
         old = (
             '{\n "dependencies": {\n'
@@ -5820,6 +6164,21 @@ class TestRound6PathAndRegexHardening:
             auto_mode._is_major_update_manifest("pact-plugin/telegram/requirements.txt")
             is True
         )
+        assert auto_mode._is_major_update_manifest("constraints-ci.in") is True
+        assert auto_mode._is_stack_dependency_path("constraints-ci.in") is True
+        policy = _policy(motions=["backlog", "stack"])
+        motions = auto_mode.classify_motion(
+            {
+                "kind": "pr",
+                "number": 9,
+                "labels": [],
+                "author": "michael-wojcik",
+                "owned": False,
+                "files": ["constraints-ci.in"],
+            },
+            policy,
+        )
+        assert motions == ["stack"]
 
 
 class TestCollectDiffFactsFailClosed:
@@ -6065,3 +6424,58 @@ class TestHolderFallback:
         monkeypatch.setattr(auto_mode.getpass, "getuser", raising_getuser)
         monkeypatch.setenv("USER", "env-user")
         assert auto_mode._current_holder(Path(".")) == "env-user"
+
+
+class TestAnswerLockOrdering:
+    def test_cmd_answer_reads_ledger_while_holding_lock(self, tmp_path, monkeypatch):
+        root = tmp_path / "state"
+        root.mkdir()
+        (root / "ledger.jsonl").write_text(
+            json.dumps(
+                {
+                    "v": 1,
+                    "event": "job",
+                    "at": T0,
+                    "job_id": "j1",
+                    "item_key": "issue:1",
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+
+        class Ctx:
+            def state_root(self):
+                return root
+
+        class Args:
+            item = "issue:1"
+            text = "go ahead"
+
+        original = auto_mode.read_ledger
+        held_during_read = []
+
+        def probe(root_arg):
+            try:
+                with open(root_arg / "lock", "r+b") as handle:
+                    try:
+                        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        held = True
+                    else:
+                        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+                        held = False
+            except FileNotFoundError:
+                held = False
+            held_during_read.append(held)
+            return original(root_arg)
+
+        monkeypatch.setattr(auto_mode, "read_ledger", probe)
+        payload, code = auto_mode.cmd_answer(Ctx(), Args())
+        assert code == 0
+        assert payload == {"item_key": "issue:1", "answered": True}
+        assert held_during_read == [True]
+        rows = original(root)
+        assert rows[-1]["event"] == "answer"
+        assert rows[-1]["item_key"] == "issue:1"
+        assert rows[-1]["text"] == "go ahead"

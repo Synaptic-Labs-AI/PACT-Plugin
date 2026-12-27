@@ -248,11 +248,14 @@ CI_SCRIPT_JUDGE_GLOBS = (
     "pact-plugin/tests/**",
     "pact-plugin/conftest.py",
     "pact-plugin/pyrightconfig.json",
+    "pyrightconfig.json",
     # Top-level modules/packages under pact-plugin shadow stdlib or installed
     # imports (pact-plugin/pytest.py wins `python -m pytest` from that cwd);
     # anything there is executable input when a policy check runs.
     "pact-plugin/*.py",
     "pact-plugin/*/__init__.py",
+    "*.py",
+    "*/__init__.py",
     "pyproject.toml",
     "constraints-ci.in",
     "constraints-ci.txt",
@@ -265,6 +268,7 @@ CI_SCRIPT_JUDGE_GLOBS = (
     # pytest.toml / .pytest.toml / pytest.ini / .pytest.ini / pyproject.toml /
     # tox.ini / setup.cfg walking up from cwd and stops at the first found.
     "conftest.py",
+    "tests/conftest.py",
     "pytest.ini",
     "pytest.toml",
     ".pytest.toml",
@@ -405,7 +409,10 @@ _REQ_SPEC_RE = re.compile(
     r"""^["']?([A-Za-z0-9_.@/\-]+)\s*(?:\[[^\]]+\])?\s*(.*?)\s*["']?\s*$"""
 )
 _REQ_OP_RE = re.compile(r"^(?:==|>=|<=|~=|!=|>|<)")
-_REQ_URL_RE = re.compile(r"""^["']?([A-Za-z0-9_.\-\[\]]+)\s+@\s+\S+""")
+_REQ_URL_RE = re.compile(
+    r"""^["']?([A-Za-z0-9_.\-\[\]]+)\s*@\s*"""
+    r"""(?:[A-Za-z][A-Za-z0-9+.\-]*://|[A-Za-z][A-Za-z0-9+.\-]*:|git\+)"""
+)
 _YARN_VERSION_RE = re.compile(r"""^version\s+["']?([^\s"']+)["']?\s*$""")
 _GO_REQUIRE_RE = re.compile(r"^(?:require|exclude)\s+(\S+)\s+(v\d\S*?)(?:\s+//.*)?$")
 _GO_BLOCK_OPEN_RE = re.compile(
@@ -689,6 +696,7 @@ def _is_stack_dependency_path(path: str) -> bool:
             "Cargo.lock",
             "go.mod",
             "go.sum",
+            "constraints-ci.in",
         }
     )
 
@@ -1796,8 +1804,13 @@ def _fetch_pr_files(repo: Path, owner: str, name: str, number: int) -> list[str]
         if not isinstance(data, list):
             raise FactError("gh_unreadable", f"PR {number} files response is not a list")
         for entry in data:
-            if isinstance(entry, dict) and isinstance(entry.get("filename"), str):
-                paths.append(entry["filename"])
+            if not isinstance(entry, dict) or not isinstance(
+                entry.get("filename"), str
+            ):
+                raise FactError(
+                    "gh_unreadable", f"PR {number} files entry is malformed"
+                )
+            paths.append(entry["filename"])
         if len(data) < 100:
             return paths
     raise FactError("gh_unreadable", f"PR {number} file pagination exceeded 10 pages")
@@ -1947,16 +1960,7 @@ def build_observation(
 # Main health (pure)
 # ---------------------------------------------------------------------------
 
-_FAILING_CONCLUSIONS = frozenset(
-    {
-        "failure",
-        "timed_out",
-        "startup_failure",
-        "action_required",
-        "cancelled",
-        "stale",
-    }
-)
+_PASSING_CONCLUSIONS = frozenset({"success", "neutral", "skipped"})
 
 
 def evaluate_main_health(policy: dict, policy_sha: str, tip_sha: str, check_runs, ledger) -> dict:
@@ -1984,7 +1988,7 @@ def evaluate_main_health(policy: dict, policy_sha: str, tip_sha: str, check_runs
 
     failing_runs = set()
     for name, (_, run) in latest_by_name.items():
-        if run.get("conclusion") in _FAILING_CONCLUSIONS:
+        if run.get("conclusion") not in _PASSING_CONCLUSIONS:
             failing_runs.add(name)
     if failing_runs:
         check_runs_signal = "red"
@@ -2297,6 +2301,16 @@ def select_next(
                     return "parked_skip"
                 if is_non_default_base(owned_pr):
                     return "non_default_base"
+                entry = pr_by_number.get(owned_pr)
+                if (
+                    entry is not None
+                    and (entry.get("author") or "").lower() not in trusted
+                ):
+                    return "untrusted_author"
+                if owned_pr in merge_ready_prs or any(
+                    owned_pr in numbers for numbers in merge_ready_by_item.values()
+                ):
+                    return "settled"
             if number not in open_issue_numbers:
                 return "settled"
         if item_key.startswith("security:alert:"):
@@ -2454,7 +2468,7 @@ def select_next(
                 if not cap_allows_item(item["item_key"]):
                     continue
                 reason = skip_reason(item["item_key"])
-                if reason in ("parked_skip", "non_default_base"):
+                if reason in ("parked_skip", "non_default_base", "untrusted_author"):
                     record_skip(item["item_key"], motion, reason)
                 if reason:
                     continue
@@ -2922,7 +2936,15 @@ def _version_key(version: str):
 
 
 def _has_unbounded_lower_bound(text: str) -> bool:
-    for branch in text.split("||"):
+    branches = text.split("||")
+    if len(branches) > 1:
+        for branch in branches:
+            branch = branch.strip()
+            if not branch or branch.lower() in _NO_VERSION_SPECS:
+                return True
+            if _VERSION_TOKEN_RE.search(branch) is None:
+                return True
+    for branch in branches:
         branch = branch.strip()
         if not branch:
             continue
@@ -2942,6 +2964,21 @@ def _is_not_equal_only_spec(text: str) -> bool:
     return re.search(r"[=<>~^]", text.replace("!=", " ")) is None
 
 
+def _strip_peer_parentheticals(text: str) -> str:
+    out = []
+    depth = 0
+    for char in text:
+        if char == "(":
+            depth += 1
+            continue
+        if char == ")" and depth > 0:
+            depth -= 1
+            continue
+        if depth == 0:
+            out.append(char)
+    return "".join(out).strip()
+
+
 def _version_from_patch_spec(text: str):
     rest = text.split(":", 1)[1]
     rest = rest.split("::", 1)[0]
@@ -2954,7 +2991,7 @@ def _version_from_patch_spec(text: str):
         at = decoded.find("@")
     if at == -1:
         return True, None
-    version_spec = decoded[at + 1 :].strip()
+    version_spec = _strip_peer_parentheticals(decoded[at + 1 :].strip())
     if not version_spec:
         return True, None
     return _version_from_spec(version_spec)
@@ -3059,7 +3096,25 @@ def _strip_requirement_comment(text: str) -> str:
     return re.sub(r"(?:^|\s)#.*$", "", text).strip()
 
 
+def _strip_requirement_parens(spec: str) -> str:
+    text = spec.strip()
+    if len(text) < 2 or text[0] != "(" or text[-1] != ")":
+        return text
+    depth = 0
+    for index, char in enumerate(text):
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+            if depth < 0 or (depth == 0 and index != len(text) - 1):
+                return text
+    if depth != 0:
+        return text
+    return text[1:-1].strip()
+
+
 def _valid_requirement_spec(spec: str) -> bool:
+    spec = _strip_requirement_parens(spec)
     if not _REQ_OP_RE.match(spec):
         return False
     clauses = [part.strip() for part in spec.split(",")]
@@ -3149,7 +3204,7 @@ def _parse_manifest_line(line: str, kind: str):
     match = _REQ_SPEC_RE.match(text)
     if match:
         name = match.group(1)
-        spec = match.group(2).strip()
+        spec = _strip_requirement_parens(match.group(2).strip())
         if spec:
             if not _valid_requirement_spec(spec):
                 return [], False
@@ -3260,6 +3315,7 @@ _PNPM_IMPORTER_OTHER_SECTIONS = (
     "peerdependenciesmeta",
     "devdependenciesmeta",
     "optionaldependenciesmeta",
+    "specifiers",
 )
 _PNPM_PACKAGE_FIELDS = frozenset(
     {
@@ -3288,6 +3344,17 @@ _PNPM_PACKAGE_FIELDS = frozenset(
         "files",
         "id",
         "name",
+        "transitivepeerdependencies",
+    }
+)
+_PNPM_PACKAGE_LIST_FIELDS = frozenset(
+    {
+        "os",
+        "cpu",
+        "libc",
+        "bundleddependencies",
+        "transitivepeerdependencies",
+        "files",
     }
 )
 _PNPM_BARE_NAME_RE = re.compile(
@@ -3515,7 +3582,10 @@ def _parse_npm_content(text: str):
             key = raw_key.strip()
             if key == ".":
                 if parent is not None and isinstance(value, str):
-                    add_dep(parent, value)
+                    if _npm_dollar_reference(value):
+                        pairs.setdefault(parent, []).append(None)
+                    else:
+                        add_dep(parent, value)
                 else:
                     bad = True
                 continue
@@ -4007,9 +4077,11 @@ def _parse_pnpm_content(text: str):
     dep_entry_indent = None
     importer_other_indent = None
     current_dep = None
+    package_block_indent = None
+    package_block_list = False
 
     def finish_package():
-        nonlocal current, bad
+        nonlocal current, bad, package_block_indent, package_block_list
         if current is not None:
             name, version, _indent = current
             if name is not None:
@@ -4018,6 +4090,8 @@ def _parse_pnpm_content(text: str):
                 else:
                     pairs.setdefault(name, []).append(version)
         current = None
+        package_block_indent = None
+        package_block_list = False
 
     def finish_dep():
         nonlocal current_dep, bad
@@ -4066,11 +4140,20 @@ def _parse_pnpm_content(text: str):
             match = _KEY_VALUE_RE.match(stripped)
             if match:
                 key = match.group(1).lower()
-                if key in _PNPM_TOP_KEYS:
-                    saw_structure = True
-                    section = None
-                    if key in ("importers", "packages", "snapshots"):
-                        bad = True
+                if key not in _PNPM_TOP_KEYS:
+                    bad = True
+                    continue
+                saw_structure = True
+                section = None
+                if key in (
+                    "importers",
+                    "packages",
+                    "snapshots",
+                    "dependencies",
+                    "devdependencies",
+                    "optionaldependencies",
+                ):
+                    bad = True
                 continue
             bad = True
             continue
@@ -4150,7 +4233,20 @@ def _parse_pnpm_content(text: str):
                 bad = True
                 continue
             if key in _PNPM_IMPORTER_DEP_SECTIONS:
+                if re.fullmatch(r"\{\s*\}", value) and indent == importer_indent + 2:
+                    finish_dep()
+                    deps_section_indent = None
+                    dep_entry_indent = None
+                    importer_other_indent = None
+                    continue
                 bad = True
+                continue
+            if key == "specifiers" and indent == importer_indent + 2:
+                finish_dep()
+                if deps_section_indent is not None and indent <= deps_section_indent:
+                    deps_section_indent = None
+                    dep_entry_indent = None
+                importer_other_indent = None
                 continue
             if current_dep is not None and indent > current_dep[1]:
                 if indent != current_dep[1] + 2:
@@ -4195,7 +4291,24 @@ def _parse_pnpm_content(text: str):
         if section in ("packages", "snapshots") or section is None:
             if stripped.endswith(":"):
                 key = _strip_pnpm_quotes(stripped[:-1])
+                key_lower = key.lower()
                 if package_indent is not None and indent > package_indent:
+                    if indent == package_indent + 2:
+                        if key_lower not in _PNPM_PACKAGE_FIELDS:
+                            bad = True
+                        else:
+                            package_block_indent = indent
+                            package_block_list = (
+                                key_lower in _PNPM_PACKAGE_LIST_FIELDS
+                            )
+                    elif (
+                        package_block_indent is not None
+                        and indent > package_block_indent
+                        and not package_block_list
+                    ):
+                        pass
+                    else:
+                        bad = True
                     continue
                 name, version, is_header, malformed = _pnpm_package_header(key)
                 if not is_header:
@@ -4214,6 +4327,15 @@ def _parse_pnpm_content(text: str):
                 if malformed:
                     bad = True
                 saw_structure = True
+                continue
+            if package_indent is not None and stripped.startswith("-"):
+                if (
+                    package_block_indent is not None
+                    and package_block_list
+                    and indent > package_block_indent
+                ):
+                    continue
+                bad = True
                 continue
             match = _KEY_VALUE_RE.match(stripped)
             if match:
@@ -4235,6 +4357,15 @@ def _parse_pnpm_content(text: str):
                             current = [name, version, indent]
                             saw_structure = True
                             continue
+                    bad = True
+                    continue
+                if indent == current[2] + 2:
+                    package_block_indent = None
+                    package_block_list = False
+                elif package_block_list:
+                    bad = True
+                    continue
+                elif package_block_indent is None:
                     bad = True
                     continue
                 if key == "version":
@@ -5898,10 +6029,10 @@ def cmd_park(ctx: Context, args):
 
 def cmd_answer(ctx: Context, args):
     root = ctx.state_root()
-    ledger = read_ledger(root)
-    if not known_item(args.item, ledger):
-        raise UsageError(f"unknown item: {args.item}")
     with _locked(root):
+        ledger = read_ledger(root)
+        if not known_item(args.item, ledger):
+            raise UsageError(f"unknown item: {args.item}")
         row = {
             "v": 1,
             "event": "answer",

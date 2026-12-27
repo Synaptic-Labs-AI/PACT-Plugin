@@ -4009,6 +4009,25 @@ class TestFetcherPaginationAndMalformed:
         assert payload["error"] == "gh_unreadable"
         assert "not a list" in payload["detail"]
 
+    def test_pr_files_malformed_entries_fail_closed(self, tmp_path):
+        policy = _policy_text(motions='["stack"]')
+        cases = (
+            ["bad-entry"],
+            [{"filename": "requirements.txt"}, "bad-entry"],
+            [{"not_filename": 1}],
+            [{"filename": 7}],
+        )
+        for index, entries in enumerate(cases):
+            case = tmp_path / f"case-{index}"
+            repo, main_sha = _setup_repo(case, policy)
+            pr = _open_pr_entry(8, "a" * 40, main_sha)
+            api = {"repos/owner/repo/pulls/8/files?per_page=100&page=1": entries}
+            h = Harness(case, repo, _state(main_sha, pr_list=[pr], api_extra=api))
+            proc, payload = h.run("select")
+            assert proc.returncode == 3, (entries, proc.stdout, proc.stderr)
+            assert payload["error"] == "gh_unreadable"
+            assert "malformed" in payload["detail"]
+
     def test_pr_files_pagination_overflow_fails_closed(self, tmp_path):
         policy = _policy_text(motions='["stack"]')
         repo, main_sha = _setup_repo(tmp_path, policy)

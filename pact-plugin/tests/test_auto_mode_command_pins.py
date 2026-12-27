@@ -807,7 +807,8 @@ class TestRound3CommandPins:
         block = _numbered_step(COMMAND.read_text(encoding="utf-8"), 6)
         for literal in (
             "record the existing plan file's path with the same `job` call plus `--stage planned --plan-path \"<path>\"` before parking",
-            "so the next run's `select` payload carries `plan_path` and the row-1 reuse branch skips the question and continues from the plan",
+            "At the existing-plan question, apply the latest `owner_answer` first when it unambiguously matches one of the question's options (`Overwrite existing plan` / `Rename new plan` / `Cancel`); otherwise, apply the reuse rule:",
+            "an unanswered parked item is skipped by `select` until the owner answers, and the answered run applies that answer first (or reuses the recorded plan when the answer matches no option)",
             "park at row 1 only when no plan path can be recorded",
         ):
             assert literal in block, literal
@@ -1066,6 +1067,16 @@ class TestRound4CommandPins:
         assert _step6_duplicate_violations(mutated)
 
 
+ORCHESTRATOR_TEXT_HEREDOC_BLOCK = (
+    'python3 "{plugin_root}/scripts/auto_mode.py" park --token <t> --item <key> '
+    '--needs owner --tried="$(cat <<\'PACT_AUTO_MODE_TEXT_EOF\'\n'
+    "<what was done, literally>\n"
+    "PACT_AUTO_MODE_TEXT_EOF\n"
+    ')" --recommendation="$(cat <<\'PACT_AUTO_MODE_TEXT_EOF\'\n'
+    "<what a person should do, literally>\n"
+    "PACT_AUTO_MODE_TEXT_EOF\n"
+    ')"'
+)
 EQUALS_FORM_LITERALS = (
     'pass it in the equals form (`--flag="<text>"`) so text beginning with `-` is not parsed as an option',
     'Pass it in the equals form (`--text="$(...)"`), which is required so answer text beginning with `-` is not parsed as an option',
@@ -1073,10 +1084,11 @@ EQUALS_FORM_LITERALS = (
     'pass that file through a quoted command substitution in the equals form (`--title="$(cat "<path>")"`) so the shell never parses the title',
     'answer --item <item> --text="$(cat <<\'PACT_AUTO_MODE_ANSWER_EOF\'',
     'job --token <t> --item <item_key> --motion <motion> --stage planned --title="$(cat <<\'PACT_AUTO_MODE_TITLE_EOF\'',
-    '--proposal="<one-line idea>"',
-    'select --proposal="<idea>"',
-    'park --token <t> --item <key> --needs boundary --reason="<reasons>" --tried="<what was done>" --recommendation="<what a person should do>"',
-    '--item <key> --needs <boundary|owner> --tried="<what was done>" --recommendation="<what a person should do>"',
+    'never as a plain double-quoted string — double quotes still expand backticks and `$(...)` and break on a literal quote; pass that text through a quoted heredoc or a file read (see step 3): pick a quoted delimiter line that does not occur in it (start from `PACT_AUTO_MODE_TEXT_EOF` and while any line equals it, append a suffix until none does)',
+    'Orchestrator-authored option text — the `--proposal`, `--tried` and `--recommendation` values — is passed in the equals form as a quoted-heredoc or file-read substitution, never as a plain double-quoted string: choose a quoted delimiter line that does not occur in the text (start from `PACT_AUTO_MODE_TEXT_EOF` and while any line equals it, append a suffix until none does), or write the text to a file with a file tool and pass `--flag="$(cat "<path>")"`.',
+    ORCHESTRATOR_TEXT_HEREDOC_BLOCK,
+    'with `--tried` and `--recommendation` passed in the shell-safe equals form of the orchestrator-authored option-text rule (quoted heredoc or file read; use `--needs owner` when no `boundary:` reason is present)',
+    'with `--tried` and `--recommendation` in the shell-safe equals form of the orchestrator-authored option-text rule (use `boundary` for a boundary refusal or boundary judgment, `owner` otherwise)',
     '--text="$(cat "<path>")"',
     '--title="$(cat "<path>")"',
 )
@@ -1087,6 +1099,12 @@ FORBIDDEN_SEPARATE_TOKEN_FLAGS = (
     '--tried "',
     '--recommendation "',
     '--reason "',
+)
+FORBIDDEN_PLAIN_QUOTED_TEXT_EXAMPLES = (
+    '--proposal="<one-line idea>"',
+    'select --proposal="<idea>"',
+    '--tried="<what was done>"',
+    '--recommendation="<what a person should do>"',
 )
 UNTRUSTED_TEXT_FLAG_RE = re.compile(
     r"--(text|title|proposal|tried|recommendation)(?![A-Za-z0-9_-])(.?)"
@@ -1145,13 +1163,15 @@ def _equals_form_violations(text: str) -> list[str]:
         problems.append(
             f"untrusted-text flag is not in the equals form: {match.group(0)!r}"
         )
-    if (
-        text.count(
-            '--tried="<what was done>" --recommendation="<what a person should do>"'
-        )
-        != 2
-    ):
-        problems.append("park equals-form call sites are not both present")
+    for example in FORBIDDEN_PLAIN_QUOTED_TEXT_EXAMPLES:
+        if example in text:
+            problems.append(
+                f"old plain double-quoted option example present: {example!r}"
+            )
+    if text.count('--tried="$(cat <<\'PACT_AUTO_MODE_TEXT_EOF\'') != 1:
+        problems.append("park --tried heredoc example is not present once")
+    if text.count('--recommendation="$(cat <<\'PACT_AUTO_MODE_TEXT_EOF\'') != 1:
+        problems.append("park --recommendation heredoc example is not present once")
     return problems
 
 
@@ -1220,16 +1240,16 @@ class TestRound5CommandPins:
 
     def test_reintroducing_separate_token_flag_form_reds(self):
         text = COMMAND.read_text(encoding="utf-8")
-        mutated = text.replace(
-            '--proposal="<one-line idea>"',
-            '--proposal "<one-line idea>"',
-            1,
-        )
+        mutated = text + '\nRun `select --proposal "<idea>"`.\n'
         assert mutated != text
         problems = _equals_form_violations(mutated)
-        assert '--proposal="<one-line idea>"' in problems
         assert any("separate-token flag form present" in p for p in problems)
         assert any("not in the equals form" in p for p in problems)
+        reintroduced = text + '\nRun `select --proposal="<idea>"`.\n'
+        assert any(
+            "old plain double-quoted option example present" in p
+            for p in _equals_form_violations(reintroduced)
+        )
         appended = text + '\nRun `answer --item issue:1 --text "$(cat <<\'EOF\'`.\n'
         assert any("separate-token flag form present" in p for p in _equals_form_violations(appended))
         assert any("not in the equals form" in p for p in _equals_form_violations(appended))
