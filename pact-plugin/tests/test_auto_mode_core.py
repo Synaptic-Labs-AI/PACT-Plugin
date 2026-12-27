@@ -1049,6 +1049,120 @@ class TestSelectNext:
         assert result["action"] == "none"
         assert result["reason"] == "nothing_actionable"
 
+    def test_parked_answered_dependency_pr_selects_stack(self):
+        policy = _policy(motions=["stack"])
+        prs = [
+            {
+                "number": 12,
+                "title": "dep bump",
+                "author": "michael-wojcik",
+                "headRefOid": "h" * 40,
+                "baseRefName": "main",
+            }
+        ]
+        ledger = [
+            _job(job_id="j1", item_key="pr:12", pr=12),
+            _row("job-end", job_id="j1", outcome="parked"),
+            _row(
+                "park",
+                item_key="pr:12",
+                needs="owner",
+                tried="t",
+                recommendation="r",
+                at="2026-12-26T12:05:00Z",
+            ),
+            _row(
+                "answer",
+                item_key="pr:12",
+                text="retry",
+                at="2026-12-26T12:10:00Z",
+            ),
+        ]
+        result = auto_mode.select_next(
+            policy,
+            _main_health(),
+            "n" * 40,
+            [],
+            prs,
+            [],
+            {12: ["requirements.txt"]},
+            ledger,
+            default_branch="main",
+        )
+        assert result["action"] == "start"
+        assert result["item"]["item_key"] == "pr:12"
+        assert result["item"]["motion"] == "stack"
+
+
+class TestBuildObservationRetryablePrFiles:
+    def test_parked_answered_owned_dependency_pr_fetches_files(self, monkeypatch):
+        calls = []
+
+        class Ctx:
+            repo = Path(".")
+
+            def repo_info(self):
+                return {
+                    "owner": "owner",
+                    "repo": "repo",
+                    "default_branch": "main",
+                    "slug": "owner/repo",
+                    "host": "github.com",
+                }
+
+        monkeypatch.setattr(auto_mode, "_gh_base_tip", lambda *a, **k: "tip")
+        monkeypatch.setattr(auto_mode, "_fetch_check_runs", lambda *a, **k: [])
+        monkeypatch.setattr(auto_mode, "_fetch_open_issues", lambda *a, **k: [])
+        monkeypatch.setattr(
+            auto_mode,
+            "_fetch_open_prs",
+            lambda *a, **k: [
+                {
+                    "number": 12,
+                    "author": "michael-wojcik",
+                    "headRefOid": "h" * 40,
+                    "baseRefName": "main",
+                }
+            ],
+        )
+
+        def fake_files(repo, owner, name, number):
+            calls.append(number)
+            return ["requirements.txt"]
+
+        monkeypatch.setattr(auto_mode, "_fetch_pr_files", fake_files)
+        policy = {"effective": _policy(motions=["stack"]), "policy_sha": "p" * 40}
+        parked_answered = [
+            _job(job_id="j1", item_key="pr:12", pr=12),
+            _row("job-end", job_id="j1", outcome="parked"),
+            _row(
+                "park",
+                item_key="pr:12",
+                needs="owner",
+                tried="t",
+                recommendation="r",
+                at="2026-12-26T12:05:00Z",
+            ),
+            _row(
+                "answer",
+                item_key="pr:12",
+                text="retry",
+                at="2026-12-26T12:10:00Z",
+            ),
+        ]
+        observation = auto_mode.build_observation(Ctx(), policy, parked_answered)
+        assert calls == [12]
+        assert observation["pr_files"] == {12: ["requirements.txt"]}
+
+        calls.clear()
+        closed_unparked = [
+            _job(job_id="j1", item_key="pr:12", pr=12),
+            _row("job-end", job_id="j1", outcome="abandoned"),
+        ]
+        observation = auto_mode.build_observation(Ctx(), policy, closed_unparked)
+        assert calls == []
+        assert observation["pr_files"] == {}
+
 
 class TestCapAndLedgerReaders:
     def test_cap_counts_trusted_open_owned_and_unfinished(self):
@@ -2768,6 +2882,7 @@ class TestLeaseEdgeMatrix:
             "non_default_base",
             "nothing_actionable",
             "parked_skip",
+            "cap_reached",
             "gate_denied",
         ):
             assert value in select_block
@@ -3469,6 +3584,21 @@ class TestStructuralManifestAnalysis:
             },
         )
 
+    def _manifest_facts(self, path, added_lines, deleted_lines):
+        return _facts(
+            files=[_file(path)],
+            paths=[path],
+            numstat={
+                path: {
+                    "added": len(added_lines),
+                    "deleted": len(deleted_lines),
+                    "binary": False,
+                }
+            },
+            added_lines={path: added_lines},
+            deleted_lines={path: deleted_lines},
+        )
+
     def test_cargo_whitespace_dependency_table_headers(self):
         cases = (
             ("[ dependencies.serde ]", "[dependencies]"),
@@ -3745,6 +3875,293 @@ class TestStructuralManifestAnalysis:
         assert "major_updates" in classes
         assert "unclassified" not in classes
 
+    def test_npm_overrides_resolutions_and_pnpm_overrides(self):
+        cases = (
+            (
+                '{"overrides":{"foo":"1.0.0"}}',
+                '{"overrides":{"foo":"2.0.0"}}',
+            ),
+            (
+                '{"overrides":{"foo":{"bar":"1.0.0"}}}',
+                '{"overrides":{"foo":{"bar":"2.0.0"}}}',
+            ),
+            (
+                '{"overrides":{"foo":{".": "1.0.0"}}}',
+                '{"overrides":{"foo":{".": "2.0.0"}}}',
+            ),
+            (
+                '{"resolutions":{"**/foo":"1.0.0"}}',
+                '{"resolutions":{"**/foo":"2.0.0"}}',
+            ),
+            (
+                '{"pnpm":{"overrides":{"foo":"1.0.0"}}}',
+                '{"pnpm":{"overrides":{"foo":"2.0.0"}}}',
+            ),
+        )
+        for old, new in cases:
+            classes = self._classify(
+                self._content_facts("package.json", old, new)
+            )
+            assert "major_updates" in classes, (old, new)
+            assert "unclassified" not in classes, (old, new)
+        malformed = '{"dependencies":{"keep":"1.0.0"},"overrides":[]}'
+        classes = self._classify(
+            self._content_facts(
+                "package.json", '{"dependencies":{"keep":"1.0.0"}}', malformed
+            )
+        )
+        assert "unclassified" in classes
+
+    def test_cargo_patch_and_replace_dependencies(self):
+        cases = (
+            (
+                '[patch.crates-io]\nserde = "1.0"\n',
+                '[patch.crates-io]\nserde = "2.0"\n',
+            ),
+            (
+                '[patch.crates-io.serde]\nversion = "1.0"\n',
+                '[patch.crates-io.serde]\nversion = "2.0"\n',
+            ),
+            (
+                '[patch."https://github.com/example/index"]\nfoo = "1.0"\n',
+                '[patch."https://github.com/example/index"]\nfoo = "2.0"\n',
+            ),
+            (
+                '[replace]\n"foo:1.0.0" = { path = "vendor/foo" }\n',
+                '[replace]\n"foo:2.0.0" = { path = "vendor/foo" }\n',
+            ),
+        )
+        for old, new in cases:
+            classes = self._classify(self._content_facts("Cargo.toml", old, new))
+            assert "major_updates" in classes, (old, new)
+            assert "unclassified" not in classes, (old, new)
+
+    def test_nested_pyproject_build_system_requires_detect_major(self):
+        old = (
+            '[build-system]\nrequires = ["setuptools>=61.0", "wheel"]\n'
+            'build-backend = "setuptools.build_meta"\n'
+        )
+        new = (
+            '[build-system]\nrequires = ["setuptools>=70.0", "wheel"]\n'
+            'build-backend = "setuptools.build_meta"\n'
+        )
+        classes = self._classify(
+            self._content_facts("nested/pkg/pyproject.toml", old, new)
+        )
+        assert "major_updates" in classes
+        assert "unclassified" not in classes
+
+    def test_pnpm_nested_dependency_named_version_does_not_mask_major(self):
+        old = (
+            "lockfileVersion: '6.0'\npackages:\n"
+            "  /foo@1.0.0:\n    dependencies:\n      version: 0.5.0\n"
+        )
+        new = (
+            "lockfileVersion: '6.0'\npackages:\n"
+            "  /foo@2.0.0:\n    dependencies:\n      version: 0.5.0\n"
+        )
+        classes = self._classify(
+            self._content_facts("pnpm-lock.yaml", old, new)
+        )
+        assert "major_updates" in classes
+        assert "unclassified" in classes
+        own_version_old = (
+            "lockfileVersion: '6.0'\npackages:\n"
+            "  foo@1.0.0:\n    version: 1.0.0\n"
+        )
+        own_version_new = (
+            "lockfileVersion: '6.0'\npackages:\n"
+            "  foo@2.0.0:\n    version: 2.0.0\n"
+        )
+        classes = self._classify(
+            self._content_facts("pnpm-lock.yaml", own_version_old, own_version_new)
+        )
+        assert "major_updates" in classes
+        assert "unclassified" not in classes
+
+    def test_multiset_comparison_ignores_unchanged_versions(self):
+        old = (
+            'version = 3\n\n[[package]]\nname = "syn"\nversion = "1.0.109"\n\n'
+            '[[package]]\nname = "syn"\nversion = "2.0.50"\n\n'
+            '[[package]]\nname = "serde"\nversion = "1.0.1"\n'
+        )
+        new = (
+            'version = 3\n\n[[package]]\nname = "syn"\nversion = "1.0.109"\n\n'
+            '[[package]]\nname = "syn"\nversion = "2.0.51"\n\n'
+            '[[package]]\nname = "serde"\nversion = "1.0.2"\n'
+        )
+        classes = self._classify(self._content_facts("Cargo.lock", old, new))
+        assert "major_updates" not in classes
+        assert "unclassified" not in classes
+        reordered = (
+            'version = 3\n\n[[package]]\nname = "syn"\nversion = "2.0.50"\n\n'
+            '[[package]]\nname = "syn"\nversion = "1.0.109"\n'
+        )
+        original = (
+            'version = 3\n\n[[package]]\nname = "syn"\nversion = "1.0.109"\n\n'
+            '[[package]]\nname = "syn"\nversion = "2.0.50"\n'
+        )
+        classes = self._classify(
+            self._content_facts("Cargo.lock", original, reordered)
+        )
+        assert "major_updates" not in classes
+        assert "unclassified" not in classes
+        yarn_old = (
+            '# yarn lockfile v1\n\nfoo@^1.0.0:\n  version "1.2.0"\n\n'
+            'foo@^2.0.0:\n  version "2.0.0"\n'
+        )
+        yarn_new = (
+            '# yarn lockfile v1\n\nfoo@^1.0.0:\n  version "1.2.0"\n\n'
+            'foo@^2.0.0:\n  version "2.0.0"\n\nbaz@^1.0.0:\n  version "1.0.0"\n'
+        )
+        classes = self._classify(
+            self._content_facts("yarn.lock", yarn_old, yarn_new)
+        )
+        assert "major_updates" not in classes
+        assert "unclassified" not in classes
+        npm_old = (
+            '{"dependencies":{"foo":"^1.0.0"},"devDependencies":{"foo":"^5.0.0"},'
+            '"version":"1.0.0"}'
+        )
+        npm_new = (
+            '{"dependencies":{"foo":"^1.0.0"},"devDependencies":{"foo":"^5.0.0"},'
+            '"version":"1.0.1"}'
+        )
+        classes = self._classify(
+            self._content_facts("package.json", npm_old, npm_new)
+        )
+        assert "major_updates" not in classes
+        assert "unclassified" not in classes
+
+    def test_go_vn_and_hoisted_package_lock_pairings(self):
+        go_old = (
+            "module m\n\ngo 1.22\n\nrequire (\n"
+            "\tgithub.com/a/b v1.2.0\n"
+            "\tgithub.com/c/d v1.0.0\n)\n"
+        )
+        go_new = (
+            "module m\n\ngo 1.22\n\nrequire (\n"
+            "\tgithub.com/a/b/v2 v2.0.0\n"
+            "\tgithub.com/c/d v1.0.0\n)\n"
+        )
+        classes = self._classify(self._content_facts("go.mod", go_old, go_new))
+        assert "major_updates" in classes
+        assert "unclassified" not in classes
+        lock_old = (
+            '{"lockfileVersion":3,"packages":{'
+            '"node_modules/a":{"version":"1.0.0"},'
+            '"node_modules/b":{"version":"1.0.0"}}}'
+        )
+        lock_new = (
+            '{"lockfileVersion":3,"packages":{'
+            '"node_modules/b":{"version":"1.0.0"},'
+            '"node_modules/b/node_modules/a":{"version":"2.0.0"}}}'
+        )
+        classes = self._classify(
+            self._content_facts("package-lock.json", lock_old, lock_new)
+        )
+        assert "major_updates" in classes
+        assert "unclassified" not in classes
+
+    def test_unpaired_versioned_identity_fails_closed_for_go_and_package_lock(self):
+        go_old = (
+            "module m\n\ngo 1.22\n\nrequire (\n"
+            "\tgithub.com/a/b v1.0.0\n"
+            "\tgithub.com/c/d v1.0.0\n)\n"
+        )
+        go_new = (
+            "module m\n\ngo 1.22\n\nrequire (\n"
+            "\tgithub.com/x/y v2.0.0\n"
+            "\tgithub.com/c/d v1.0.0\n)\n"
+        )
+        classes = self._classify(self._content_facts("go.mod", go_old, go_new))
+        assert "unclassified" in classes
+        lock_old = (
+            '{"lockfileVersion":3,"packages":{'
+            '"node_modules/a":{"version":"1.0.0"},'
+            '"node_modules/c":{"version":"1.0.0"}}}'
+        )
+        lock_new = (
+            '{"lockfileVersion":3,"packages":{'
+            '"node_modules/b":{"version":"2.0.0"},'
+            '"node_modules/c":{"version":"1.0.0"}}}'
+        )
+        classes = self._classify(
+            self._content_facts("package-lock.json", lock_old, lock_new)
+        )
+        assert "unclassified" in classes
+        go_added = (
+            "module m\n\ngo 1.22\n\nrequire (\n"
+            "\tgithub.com/c/d v1.0.0\n"
+            "\tgithub.com/x/y v2.0.0\n)\n"
+        )
+        go_base = (
+            "module m\n\ngo 1.22\n\nrequire (\n"
+            "\tgithub.com/c/d v1.0.0\n)\n"
+        )
+        classes = self._classify(
+            self._content_facts("go.mod", go_base, go_added)
+        )
+        assert "major_updates" not in classes
+        assert "unclassified" not in classes
+        npm_old = '{"dependencies":{"foo":"^1.0.0","keep":"^1.0.0"}}'
+        npm_new = '{"dependencies":{"bar":"^2.0.0","keep":"^1.0.0"}}'
+        classes = self._classify(
+            self._content_facts("package.json", npm_old, npm_new)
+        )
+        assert "major_updates" not in classes
+        assert "unclassified" not in classes
+
+    def test_unbounded_lower_bound_range_widening(self):
+        old = '{"dependencies":{"foo":"^1.0.0"}}'
+        for spec in (">=1.0.0", ">1.0.0", ">=1.0", "^1.0.0 || >=2.0.0"):
+            new = '{"dependencies":{"foo":"%s"}}' % spec
+            classes = self._classify(self._content_facts("package.json", old, new))
+            assert "major_updates" in classes, spec
+            assert "unclassified" not in classes, spec
+        bounded = '{"dependencies":{"foo":">=1.0.0 <2.0.0"}}'
+        classes = self._classify(
+            self._content_facts("package.json", old, bounded)
+        )
+        assert "major_updates" not in classes
+        assert "unclassified" not in classes
+        classes = self._classify(
+            self._content_facts(
+                "Cargo.toml", '[dependencies]\nfoo = "1.0"\n',
+                '[dependencies]\nfoo = ">=1.0"\n',
+            )
+        )
+        assert "major_updates" in classes
+        classes = self._classify(
+            self._content_facts(
+                "package.json",
+                '{"dependencies":{"foo":">= 1.9.0"}}',
+                '{"dependencies":{"foo":">= 2.0.0"}}',
+            )
+        )
+        assert "major_updates" in classes
+        line_facts = self._manifest_facts(
+            "package.json", ['"foo": ">=1.0.0"'], ['"foo": "^1.0.0"']
+        )
+        classes = self._classify(line_facts)
+        assert "major_updates" in classes
+
+    def test_legacy_line_fallback_exact_metadata_dependency_with_context(self):
+        facts = self._manifest_facts(
+            "package.json",
+            ['"dependencies": {', '"version": "2.0.0"'],
+            ['"dependencies": {', '"version": "1.0.0"'],
+        )
+        classes = self._classify(facts)
+        assert "major_updates" in classes
+        assert "unclassified" not in classes
+        without_context = self._manifest_facts(
+            "package.json", ['"version": "2.0.0"'], ['"version": "1.0.0"']
+        )
+        classes = self._classify(without_context)
+        assert "major_updates" not in classes
+        assert "unclassified" not in classes
+
     def test_manifest_blob_errors_and_handle_fail_closed(self):
         old = '{"dependencies":{"foo":"^1.0.0"}}'
         new = '{"dependencies":{"foo":"^2.0.0"}}'
@@ -3881,14 +4298,23 @@ class TestCollectDiffFactsFailClosed:
     ):
         raw, numstat, unified = self._manifest_diff_procs()
         seen = []
+        old_content = b'{"dependencies":{"foo":"^1.0.0"}}'
+        new_content = b'{"dependencies":{"foo":"^2.0.0"}}'
 
         def fake_git(repo, args, **kwargs):
             seen.append(tuple(args))
+            if args[0] == "cat-file":
+                spec = args[2]
+                if spec.startswith("a" * 40 + ":"):
+                    return self._Proc(stdout=str(len(old_content)).encode())
+                if spec.startswith("b" * 40 + ":"):
+                    return self._Proc(stdout=str(len(new_content)).encode())
+                return self._Proc(returncode=1)
             if args[0] == "show":
                 if args[1].startswith("a" * 40 + ":"):
-                    return self._Proc(stdout=b'{"dependencies":{"foo":"^1.0.0"}}')
+                    return self._Proc(stdout=old_content)
                 if args[1].startswith("b" * 40 + ":"):
-                    return self._Proc(stdout=b'{"dependencies":{"foo":"^2.0.0"}}')
+                    return self._Proc(stdout=new_content)
                 return self._Proc(returncode=1)
             if "--raw" in args:
                 return self._Proc(stdout=raw)
@@ -3899,11 +4325,13 @@ class TestCollectDiffFactsFailClosed:
         monkeypatch.setattr(auto_mode, "_git", fake_git)
         facts = auto_mode._collect_diff_facts(tmp_path, "a" * 40, "b" * 40)
         entry = facts["manifest_contents"]["package.json"]
-        assert entry["old"] == '{"dependencies":{"foo":"^1.0.0"}}'
-        assert entry["new"] == '{"dependencies":{"foo":"^2.0.0"}}'
+        assert entry["old"] == old_content.decode()
+        assert entry["new"] == new_content.decode()
         assert entry["old_error"] is None and entry["new_error"] is None
-        assert ("show", "a" * 40 + ":package.json") in seen
-        assert ("show", "b" * 40 + ":package.json") in seen
+        size_call = ("cat-file", "-s", "a" * 40 + ":package.json")
+        show_call = ("show", "a" * 40 + ":package.json")
+        assert size_call in seen and show_call in seen
+        assert seen.index(size_call) < seen.index(show_call)
         classes = auto_mode.classify_boundary(facts, _policy())
         assert "major_updates" in classes
         assert "unclassified" not in classes
@@ -3912,7 +4340,7 @@ class TestCollectDiffFactsFailClosed:
         raw, numstat, unified = self._manifest_diff_procs()
 
         def fake_unreadable(repo, args, **kwargs):
-            if args[0] == "show":
+            if args[0] in ("cat-file", "show"):
                 return self._Proc(returncode=1)
             if "--raw" in args:
                 return self._Proc(stdout=raw)
@@ -3924,13 +4352,22 @@ class TestCollectDiffFactsFailClosed:
         facts = auto_mode._collect_diff_facts(tmp_path, "a" * 40, "b" * 40)
         assert "unclassified" in auto_mode.classify_boundary(facts, _policy())
 
+        show_calls = []
+        old_content = b'{"dependencies":{"foo":"^1.0.0"}}'
+
         def fake_oversize(repo, args, **kwargs):
-            if args[0] == "show":
-                if args[1].startswith("a" * 40 + ":"):
-                    return self._Proc(stdout=b'{"dependencies":{"foo":"^1.0.0"}}')
+            if args[0] == "cat-file":
+                spec = args[2]
+                if spec.startswith("a" * 40 + ":"):
+                    return self._Proc(stdout=str(len(old_content)).encode())
                 return self._Proc(
-                    stdout=b"x" * (auto_mode._MAX_MANIFEST_BLOB_BYTES + 1)
+                    stdout=str(auto_mode._MAX_MANIFEST_BLOB_BYTES + 1).encode()
                 )
+            if args[0] == "show":
+                show_calls.append(args[1])
+                if args[1].startswith("a" * 40 + ":"):
+                    return self._Proc(stdout=old_content)
+                return self._Proc(stdout=b"x" * 100)
             if "--raw" in args:
                 return self._Proc(stdout=raw)
             if "--numstat" in args:
@@ -3939,7 +4376,26 @@ class TestCollectDiffFactsFailClosed:
 
         monkeypatch.setattr(auto_mode, "_git", fake_oversize)
         facts = auto_mode._collect_diff_facts(tmp_path, "a" * 40, "b" * 40)
-        assert "size cap" in facts["manifest_contents"]["package.json"]["new_error"]
+        entry = facts["manifest_contents"]["package.json"]
+        assert "size cap" in entry["new_error"]
+        assert ("show", "b" * 40 + ":package.json") not in show_calls
+        assert "unclassified" in auto_mode.classify_boundary(facts, _policy())
+
+        def fake_bad_size(repo, args, **kwargs):
+            if args[0] == "cat-file":
+                return self._Proc(stdout=b"not-a-size")
+            if "--raw" in args:
+                return self._Proc(stdout=raw)
+            if "--numstat" in args:
+                return self._Proc(stdout=numstat)
+            return self._Proc(stdout=unified)
+
+        monkeypatch.setattr(auto_mode, "_git", fake_bad_size)
+        facts = auto_mode._collect_diff_facts(tmp_path, "a" * 40, "b" * 40)
+        assert (
+            facts["manifest_contents"]["package.json"]["new_error"]
+            == "manifest blob size unreadable"
+        )
         assert "unclassified" in auto_mode.classify_boundary(facts, _policy())
 
 

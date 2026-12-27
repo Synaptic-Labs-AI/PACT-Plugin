@@ -36,8 +36,9 @@ boundary:<class>, check_failed, review_not_merge_ready, receipt_missing,
 policy_malformed, policy_changed, untrusted_author, motion_disabled,
 cap_reached, parked_skip, lease_held, lease_lost.
 
-Select outcomes (exit 0): action none carries reason nothing_actionable or
-parked_skip (also an exit-1 reason when cmd_job refuses a parked item);
+Select outcomes (exit 0): action none carries reason nothing_actionable,
+parked_skip, or cap_reached (parked_skip and cap_reached are also exit-1
+reasons when cmd_job refuses);
 skipped entries carry reasons such as non_default_base, parked_skip,
 untrusted_author, settled. Stale merge-ready entries carry moved_head,
 moved_base, non_default_base, policy_changed, gate_denied.
@@ -321,6 +322,7 @@ _BILLING_RE = re.compile(
 
 _VERSION_TOKEN_RE = re.compile(r"(?<![\w.])v?(\d+(?:\.\d+)*[A-Za-z0-9.+-]*)")
 _NO_VERSION_SPECS = frozenset({"*", "", "x", "latest", "next"})
+_UNBOUNDED_MARKER = "\x00unbounded"
 _SPEC_PROTOCOL_PREFIXES = (
     "workspace:",
     "file:",
@@ -1820,6 +1822,9 @@ def build_observation(
                 ledger, observation["open_prs"], tip, policy["policy_sha"], branch
             )["stale"]
         }
+        retryable_owned = set(stale_owned) | {
+            number for number in owned if parked_answered(f"pr:{number}", ledger)
+        }
         trusted = {author.lower() for author in effective["trusted_authors"]}
         pr_files: dict[int, list[str]] = {}
         for entry in observation["open_prs"]:
@@ -1827,7 +1832,7 @@ def build_observation(
             login = (entry.get("author") or "").lower()
             if not isinstance(number, int):
                 continue
-            if number in owned and number not in stale_owned:
+            if number in owned and number not in retryable_owned:
                 continue
             if login not in trusted:
                 continue
@@ -2739,11 +2744,28 @@ def _version_key(version: str):
     return (major, minor, patch, version)
 
 
+def _has_unbounded_lower_bound(text: str) -> bool:
+    for branch in text.split("||"):
+        branch = branch.strip()
+        if not branch:
+            continue
+        if not re.search(r"(?:^|[\s,(])(?:>=|>)\s*v?\d", branch):
+            continue
+        if re.search(r"(?:^|[\s,(])(?:<=|<)\s*v?\d", branch):
+            continue
+        if "^" in branch or "~" in branch:
+            continue
+        return True
+    return False
+
+
 def _version_from_spec(spec: str):
     """(ok, version) for a dependency version spec; version may be None.
 
     Range specs yield the highest admitted/major-visible version token so a
     widened range (``||``, comma/space bounds) cannot hide a higher major.
+    An unbounded lower bound also carries an internal marker so it compares as
+    admitting arbitrary higher majors.
     """
     if not isinstance(spec, str):
         return False, None
@@ -2765,7 +2787,10 @@ def _version_from_spec(spec: str):
     tokens = _VERSION_TOKEN_RE.findall(_adjust_exclusive_upper_bounds(text))
     if not tokens:
         return False, None
-    return True, max(tokens, key=_version_key)
+    version = max(tokens, key=_version_key)
+    if _has_unbounded_lower_bound(text):
+        return True, version + _UNBOUNDED_MARKER
+    return True, version
 
 
 def _split_top_level(text: str) -> list[str]:
@@ -2956,6 +2981,11 @@ def _cargo_section_info(line: str):
             dep_index = index
             break
     if dep_index is None:
+        if lowered[0] == "patch":
+            if len(lowered) >= 3:
+                return ("table", lowered[-1])
+            if len(lowered) == 2:
+                return ("map", None)
         return ("other", None)
     if dep_index == len(lowered) - 1:
         return ("map", None)
@@ -2986,11 +3016,29 @@ def _looks_like_dependency_range(value: str) -> bool:
     return text.lower() in _NO_VERSION_SPECS
 
 
+def _npm_line_dependency_context(line: str, current: bool):
+    stripped = line.strip()
+    if not stripped:
+        return None
+    if stripped.startswith(("}", "]")):
+        return False
+    match = _KEY_VALUE_RE.match(stripped)
+    if match and match.group(3).strip() in ("{", "["):
+        key = match.group(1).strip().lower()
+        if key in _NPM_DEP_CONTEXT_KEYS:
+            return True
+        if key == "pnpm" or key in _NPM_METADATA_CONTAINER_KEYS:
+            return False
+        return current
+    return None
+
+
 def _parse_manifest_line(
     line: str,
     kind: str,
     cargo_section: str | None = None,
     cargo_dep_map: bool = False,
+    npm_dep_context: bool = False,
 ):
     """(pairs, ok) for one manifest diff line.
 
@@ -3027,7 +3075,7 @@ def _parse_manifest_line(
                     and all(tok.startswith("h1:") for tok in hashes[1:])
                 )
             ):
-                return [(name.lower(), version.lstrip("vV"))], True
+                return [(_go_module_identity(name), version.lstrip("vV"))], True
         return [], False
     if kind == "go_mod":
         if re.match(r"^(?:module|go|toolchain)\s+\S+", stripped):
@@ -3036,10 +3084,14 @@ def _parse_manifest_line(
             return [], True
         match = _GO_REQUIRE_RE.match(stripped)
         if match:
-            return [(match.group(1).lower(), match.group(2).lstrip("vV"))], True
+            return [
+                (_go_module_identity(match.group(1)), match.group(2).lstrip("vV"))
+            ], True
         match = re.match(r"^(\S+)\s+(v\d\S*?)(?:\s+//.*)?$", stripped)
         if match:
-            return [(match.group(1).lower(), match.group(2).lstrip("vV"))], True
+            return [
+                (_go_module_identity(match.group(1)), match.group(2).lstrip("vV"))
+            ], True
         match = _REPLACE_RE.match(stripped)
         if match:
             pairs = []
@@ -3048,7 +3100,9 @@ def _parse_manifest_line(
                 if len(toks) == 1:
                     continue
                 if len(toks) == 2 and toks[1].startswith("v"):
-                    pairs.append((toks[0].lower(), toks[1].lstrip("vV")))
+                    pairs.append(
+                        (_go_module_identity(toks[0]), toks[1].lstrip("vV"))
+                    )
                     continue
                 return [], False
             return pairs, True
@@ -3116,7 +3170,9 @@ def _parse_manifest_line(
         if key in _METADATA_KEYS:
             if kind == "cargo" and cargo_dep_map:
                 pass
-            elif kind == "npm" and _looks_like_dependency_range(value):
+            elif kind == "npm" and (
+                npm_dep_context or _looks_like_dependency_range(value)
+            ):
                 pass
             else:
                 return [], True
@@ -3247,7 +3303,11 @@ def _lock_diff_pairs_for_lines(lines, kind: str):
                     r"""^["']?([^"':=]*?)["']?\s*[:=]\s*[\{\[]\s*,?$""", stripped
                 )
                 key = match.group(1).strip() if match else ""
-                current = "" if key.lower() in structural or key == "" else key
+                current = (
+                    ""
+                    if key.lower() in structural or key == ""
+                    else _npm_lock_package_name(key)
+                )
                 continue
             match = _KEY_VALUE_RE.match(stripped)
             if match:
@@ -3255,7 +3315,9 @@ def _lock_diff_pairs_for_lines(lines, kind: str):
                 value = match.group(3).strip()
                 if value.startswith(("{", "[")):
                     current = (
-                        "" if key.lower() in structural or key == "" else key
+                        ""
+                        if key.lower() in structural or key == ""
+                        else _npm_lock_package_name(key)
                     )
                     continue
                 if key.lower() == "version":
@@ -3378,7 +3440,18 @@ def _manifest_pairs_for_lines(lines, kind: str):
     unparseable = False
     cargo_section = None
     cargo_dep_map = False
+    npm_dep_context = False
     for line in lines:
+        if kind == "npm":
+            context = _npm_line_dependency_context(line, npm_dep_context)
+            if context is not None:
+                npm_dep_context = context
+                stripped = line.strip()
+                if stripped.startswith(("}", "]")):
+                    continue
+                match = _KEY_VALUE_RE.match(stripped)
+                if match and match.group(3).strip() in ("{", "["):
+                    continue
         if kind == "cargo":
             stripped = line.strip()
             if _TOML_SECTION_RE.match(stripped):
@@ -3412,6 +3485,7 @@ def _manifest_pairs_for_lines(lines, kind: str):
             kind,
             cargo_section=cargo_section or None,
             cargo_dep_map=cargo_dep_map,
+            npm_dep_context=npm_dep_context,
         )
         if not ok:
             unparseable = True
@@ -3427,6 +3501,19 @@ _NPM_DEP_SECTIONS = (
     "devDependencies",
     "peerDependencies",
     "optionalDependencies",
+)
+_NPM_DEP_CONTEXT_KEYS = frozenset(_NPM_DEP_SECTIONS + ("overrides", "resolutions"))
+_NPM_METADATA_CONTAINER_KEYS = frozenset(
+    {
+        "scripts",
+        "engines",
+        "bin",
+        "directories",
+        "publishconfig",
+        "peerdependenciesmeta",
+        "dependenciesmeta",
+        "workspaces",
+    }
 )
 _NPM_DEP_LIST_SECTIONS = ("bundledDependencies", "bundleDependencies")
 _CARGO_DEP_TABLES = ("dependencies", "dev-dependencies", "build-dependencies")
@@ -3450,7 +3537,82 @@ _PNPM_TOP_KEYS = frozenset(
 )
 
 
-def _compare_dependency_maps(old_pairs, new_pairs):
+def _split_unbounded(version: str):
+    if version.endswith(_UNBOUNDED_MARKER):
+        return version[: -len(_UNBOUNDED_MARKER)], True
+    return version, False
+
+
+def _version_major_increases(old_version: str, new_version: str) -> bool:
+    old_base, old_unbounded = _split_unbounded(old_version)
+    new_base, new_unbounded = _split_unbounded(new_version)
+    if new_unbounded and not old_unbounded:
+        return True
+    if old_unbounded and not new_unbounded:
+        return False
+    old_major = _major_component(old_base)
+    new_major = _major_component(new_base)
+    return (
+        old_major is not None
+        and new_major is not None
+        and new_major > old_major
+    )
+
+
+def _versions_have_major_increase(old_versions, new_versions) -> bool:
+    if old_versions and not new_versions:
+        return True
+    if not old_versions or not new_versions:
+        return False
+    old_remaining = list(old_versions)
+    new_remaining = []
+    for version in new_versions:
+        if version in old_remaining:
+            old_remaining.remove(version)
+        else:
+            new_remaining.append(version)
+    if not new_remaining:
+        return False
+    old_sorted = sorted(old_remaining, key=_version_key)
+    new_sorted = sorted(new_remaining, key=_version_key)
+    if old_sorted:
+        for index, new_version in enumerate(new_sorted):
+            old_version = old_sorted[min(index, len(old_sorted) - 1)]
+            if _version_major_increases(old_version, new_version):
+                return True
+        return False
+    old_reference = max(old_versions, key=_version_key)
+    return any(
+        _version_major_increases(old_reference, new_version)
+        for new_version in new_sorted
+    )
+
+
+def _go_module_identity(name: str) -> str:
+    lowered = name.strip().lower()
+    match = re.match(r"^(.+)/v(\d+)$", lowered)
+    if match and int(match.group(2)) >= 2:
+        return match.group(1)
+    return lowered
+
+
+def _npm_lock_package_name(path: str) -> str:
+    text = path.strip().strip("/")
+    if not text:
+        return ""
+    marker = "node_modules/"
+    index = text.rfind(marker)
+    if index != -1:
+        text = text[index + len(marker) :]
+    segments = [segment for segment in text.strip("/").split("/") if segment]
+    if not segments:
+        return ""
+    if segments[0].startswith("@") and len(segments) >= 2:
+        return "/".join(segments[:2]).lower()
+    return segments[-1].lower()
+
+
+def _compare_dependency_maps(old_pairs, new_pairs, *, strict_identity: bool = False):
     """Compare name -> versions maps structurally; return (major, unparseable)."""
     major = False
     for dep_name, new_raw in new_pairs.items():
@@ -3459,22 +3621,7 @@ def _compare_dependency_maps(old_pairs, new_pairs):
             continue
         old_versions = [value for value in old_raw if value is not None]
         new_versions = [value for value in new_raw if value is not None]
-        if old_versions and not new_versions:
-            major = True
-            continue
-        if not old_versions or not new_versions:
-            continue
-        old_majors = [
-            value
-            for value in (_major_component(version) for version in old_versions)
-            if value is not None
-        ]
-        new_majors = [
-            value
-            for value in (_major_component(version) for version in new_versions)
-            if value is not None
-        ]
-        if old_majors and new_majors and max(new_majors) > min(old_majors):
+        if _versions_have_major_increase(old_versions, new_versions):
             major = True
     old_versioned = {
         name for name, values in old_pairs.items() if any(v is not None for v in values)
@@ -3485,6 +3632,11 @@ def _compare_dependency_maps(old_pairs, new_pairs):
     unparseable = bool(
         old_versioned and new_versioned and old_versioned.isdisjoint(new_versioned)
     )
+    if strict_identity:
+        old_only = old_versioned - new_versioned
+        new_only = new_versioned - old_versioned
+        if old_only and new_only:
+            unparseable = True
     return major, unparseable
 
 
@@ -3512,6 +3664,32 @@ def _parse_requirement_item(item: str):
     return [(name, None)], True
 
 
+def _npm_override_identity(raw_key: str) -> str:
+    text = raw_key.strip().lower()
+    if ">" in text:
+        text = text.rsplit(">", 1)[-1].strip()
+    if text.startswith("**/"):
+        text = text[3:]
+    if text.startswith("@"):
+        slash = text.find("/")
+        at = text.find("@", slash + 1 if slash != -1 else 1)
+        if at != -1:
+            text = text[:at]
+        return text.strip()
+    if "@" in text:
+        text = text.split("@", 1)[0]
+    if "/" in text:
+        text = text.rsplit("/", 1)[-1]
+    return text.strip()
+
+
+def _npm_dollar_reference(spec) -> bool:
+    return (
+        isinstance(spec, str)
+        and re.match(r"^\$[A-Za-z0-9_.@/\-]+$", spec.strip()) is not None
+    )
+
+
 def _parse_npm_content(text: str):
     try:
         doc = json.loads(text)
@@ -3521,6 +3699,48 @@ def _parse_npm_content(text: str):
         return {}, True
     pairs: dict[str, list[str | None]] = {}
     bad = False
+
+    def add_dep(name, spec):
+        nonlocal bad
+        if not isinstance(name, str) or not name.strip() or not isinstance(spec, str):
+            bad = True
+            return
+        ok, version = _version_from_spec(spec)
+        if not ok:
+            bad = True
+            return
+        pairs.setdefault(name.strip().lower(), []).append(version)
+
+    def add_overrides(table, parent=None):
+        nonlocal bad
+        if not isinstance(table, dict):
+            bad = True
+            return
+        for raw_key, value in table.items():
+            if not isinstance(raw_key, str):
+                bad = True
+                continue
+            key = raw_key.strip()
+            if key == ".":
+                if parent is not None and isinstance(value, str):
+                    add_dep(parent, value)
+                else:
+                    bad = True
+                continue
+            name = _npm_override_identity(key)
+            if not name:
+                bad = True
+                continue
+            if isinstance(value, str):
+                if _npm_dollar_reference(value):
+                    pairs.setdefault(name, []).append(None)
+                else:
+                    add_dep(name, value)
+            elif isinstance(value, dict):
+                add_overrides(value, parent=name)
+            else:
+                bad = True
+
     for section in _NPM_DEP_SECTIONS:
         if section not in doc:
             continue
@@ -3532,11 +3752,32 @@ def _parse_npm_content(text: str):
             if not isinstance(name, str) or not isinstance(spec, str):
                 bad = True
                 continue
-            ok, version = _version_from_spec(spec)
-            if not ok:
-                bad = True
-                continue
-            pairs.setdefault(name.lower(), []).append(version)
+            add_dep(name, spec)
+    if "overrides" in doc:
+        add_overrides(doc.get("overrides"))
+    if "resolutions" in doc:
+        table = doc.get("resolutions")
+        if not isinstance(table, dict):
+            bad = True
+        else:
+            for raw_key, value in table.items():
+                if not isinstance(raw_key, str) or not isinstance(value, str):
+                    bad = True
+                    continue
+                name = _npm_override_identity(raw_key)
+                if not name:
+                    bad = True
+                    continue
+                if _npm_dollar_reference(value):
+                    pairs.setdefault(name, []).append(None)
+                else:
+                    add_dep(name, value)
+    pnpm = doc.get("pnpm")
+    if pnpm is not None:
+        if not isinstance(pnpm, dict):
+            bad = True
+        elif "overrides" in pnpm:
+            add_overrides(pnpm.get("overrides"))
     for section in _NPM_DEP_LIST_SECTIONS:
         if section not in doc:
             continue
@@ -3568,6 +3809,10 @@ def _parse_npm_lock_content(text: str):
                 continue
             if path == "":
                 continue
+            name = _npm_lock_package_name(path)
+            if not name:
+                bad = True
+                continue
             if "version" not in entry:
                 continue
             version = entry.get("version")
@@ -3578,14 +3823,14 @@ def _parse_npm_lock_content(text: str):
             if not ok or parsed is None:
                 bad = True
                 continue
-            pairs.setdefault(path, []).append(parsed)
+            pairs.setdefault(name, []).append(parsed)
         return pairs, bad
     if "dependencies" in doc:
         root = doc.get("dependencies")
         if not isinstance(root, dict):
             return {}, True
 
-        def walk(node, prefix):
+        def walk(node):
             nonlocal bad
             if not isinstance(node, dict):
                 bad = True
@@ -3594,7 +3839,6 @@ def _parse_npm_lock_content(text: str):
                 if not isinstance(name, str) or not isinstance(entry, dict):
                     bad = True
                     continue
-                path = f"{prefix}node_modules/{name}" if prefix else f"node_modules/{name}"
                 if "version" in entry:
                     version = entry.get("version")
                     if not isinstance(version, str):
@@ -3604,11 +3848,11 @@ def _parse_npm_lock_content(text: str):
                     if not ok or parsed is None:
                         bad = True
                         continue
-                    pairs.setdefault(path, []).append(parsed)
+                    pairs.setdefault(name.lower(), []).append(parsed)
                 if "dependencies" in entry:
-                    walk(entry.get("dependencies"), path + "/")
+                    walk(entry.get("dependencies"))
 
-        walk(root, "")
+        walk(root)
         return pairs, bad
     if "lockfileVersion" in doc:
         return {}, False
@@ -3681,6 +3925,59 @@ def _parse_cargo_content(text: str):
                 for table_name in _CARGO_DEP_TABLES:
                     if table_name in section:
                         add_table(section.get(table_name))
+    patch = doc.get("patch")
+    if patch is not None:
+        if not isinstance(patch, dict):
+            bad = True
+        else:
+            for source in patch.values():
+                add_table(source)
+    replace = doc.get("replace")
+    if replace is not None:
+        if not isinstance(replace, dict):
+            bad = True
+        else:
+            for raw_key, spec in replace.items():
+                if not isinstance(raw_key, str) or not raw_key.strip():
+                    bad = True
+                    continue
+                key = raw_key.strip()
+                has_key_version = False
+                if ":" in key:
+                    name, version_text = key.rsplit(":", 1)
+                    name = name.strip().lower()
+                    version_text = version_text.strip()
+                    ok, version = _version_from_spec(version_text)
+                    if not name or not ok or version is None:
+                        bad = True
+                        continue
+                    pairs.setdefault(name, []).append(version)
+                    has_key_version = True
+                else:
+                    name = key.lower()
+                if isinstance(spec, str):
+                    ok, version = _version_from_spec(spec)
+                    if not ok:
+                        bad = True
+                        continue
+                    pairs.setdefault(name, []).append(version)
+                elif isinstance(spec, dict):
+                    if any(field not in _INLINE_DEP_KEYS for field in spec):
+                        bad = True
+                    if "version" in spec:
+                        version_spec = spec.get("version")
+                        if not isinstance(version_spec, str):
+                            bad = True
+                            continue
+                        ok, version = _version_from_spec(version_spec)
+                        if not ok:
+                            bad = True
+                            continue
+                        pairs.setdefault(name, []).append(version)
+                    elif not has_key_version:
+                        pairs.setdefault(name, []).append(None)
+                else:
+                    bad = True
     return pairs, bad
 
 
@@ -3833,54 +4130,72 @@ def _parse_pnpm_content(text: str):
     pairs: dict[str, list[str | None]] = {}
     bad = False
     saw_structure = False
-    current: list = [None, None]
+    current = None
+    package_indent = None
 
     def finish():
         nonlocal current, bad
-        if current[0] is not None:
-            if current[1] is None:
-                bad = True
-            else:
-                pairs.setdefault(current[0], []).append(current[1])
-        current = [None, None]
+        if current is not None:
+            name, version, _ = current
+            if name is not None:
+                if version is None:
+                    bad = True
+                else:
+                    pairs.setdefault(name, []).append(version)
+        current = None
 
     for raw_line in text.splitlines():
         stripped = raw_line.strip()
         if not stripped or stripped.startswith("#"):
             continue
+        indent = len(raw_line) - len(raw_line.lstrip(" \t"))
+        is_top = indent == 0
         if stripped.endswith(":"):
             key = stripped[:-1].strip()
             key_norm = key.strip("\"'").lower()
-            if not raw_line[0].isspace() and key_norm in _PNPM_TOP_KEYS:
+            if is_top and key_norm in _PNPM_TOP_KEYS:
                 finish()
                 saw_structure = True
+                package_indent = None
                 continue
             name, version, is_header = _pnpm_package_header(key)
             if is_header:
+                if package_indent is not None and indent > package_indent:
+                    continue
                 finish()
-                current = [name, version]
+                package_indent = indent
+                current = [name, version, indent]
                 saw_structure = True
                 continue
-            if not raw_line[0].isspace():
+            if is_top:
                 finish()
+                package_indent = None
             continue
         match = _KEY_VALUE_RE.match(stripped)
         if match:
             key = match.group(1).lower()
             value = match.group(3).strip()
-            if current[0] is not None and key == "version":
-                ok, version = _version_from_spec(value)
-                if not ok or version is None:
+            if key == "version":
+                if current is not None:
+                    header_indent = current[2]
+                    if indent == header_indent + 2:
+                        ok, version = _version_from_spec(value)
+                        if not ok or version is None:
+                            bad = True
+                        else:
+                            current[1] = version
+                    else:
+                        bad = True
+                elif not raw_line[0].isspace():
                     bad = True
-                else:
-                    current[1] = version
                 continue
-            if not raw_line[0].isspace():
+            if is_top:
                 finish()
+                package_indent = None
                 if key in _PNPM_TOP_KEYS:
                     saw_structure = True
             continue
-        if not raw_line[0].isspace():
+        if is_top:
             bad = True
     finish()
     if not saw_structure and not pairs:
@@ -3991,6 +4306,12 @@ def _parse_toml_content(text: str):
         else:
             for items in dep_groups.values():
                 add_list(items)
+    build_system = doc.get("build-system")
+    if build_system is not None:
+        if not isinstance(build_system, dict):
+            bad = True
+        elif "requires" in build_system:
+            add_list(build_system.get("requires"))
     tool = doc.get("tool")
     if tool is not None:
         if not isinstance(tool, dict):
@@ -4091,7 +4412,11 @@ def _analyse_manifest_content_pair(kind, old_text, new_text, old_error, new_erro
         else:
             new_pairs, parsed_bad = _parse_manifest_content(new_text, kind)
             bad = bad or parsed_bad
-    major, disjoint = _compare_dependency_maps(old_pairs, new_pairs)
+    major, disjoint = _compare_dependency_maps(
+        old_pairs,
+        new_pairs,
+        strict_identity=kind in ("go_mod", "go_sum", "npm_lock"),
+    )
     return major, bad or disjoint
 
 
@@ -4128,7 +4453,11 @@ def _analyse_manifests(paths, added, deleted, manifest_contents=None):
         new_pairs, new_bad = _manifest_pairs_for_lines(added_lines, kind)
         if old_bad or new_bad:
             unparseable = True
-        path_major, path_unparseable = _compare_dependency_maps(old_pairs, new_pairs)
+        path_major, path_unparseable = _compare_dependency_maps(
+            old_pairs,
+            new_pairs,
+            strict_identity=kind in ("go_mod", "go_sum", "npm_lock"),
+        )
         major = major or path_major
         unparseable = unparseable or path_unparseable
     return major, unparseable
@@ -4555,8 +4884,29 @@ def _run_checks_in_fresh_worktree(
 
 
 def _fetch_manifest_blob(repo: Path, sha: str, path: str):
+    spec = f"{sha}:{path}"
     try:
-        proc = _git(repo, ["show", f"{sha}:{path}"], code="ref_unreadable", timeout=60)
+        size_proc = _git(repo, ["cat-file", "-s", spec], code="ref_unreadable", timeout=60)
+    except FactError as exc:
+        return None, str(exc)
+    if size_proc.returncode != 0:
+        return None, "manifest blob unreadable"
+    size_out = size_proc.stdout or b""
+    if isinstance(size_out, bytes):
+        try:
+            size_text = size_out.decode("ascii").strip()
+        except UnicodeDecodeError:
+            return None, "manifest blob size unreadable"
+    else:
+        size_text = str(size_out).strip()
+    try:
+        size = int(size_text)
+    except ValueError:
+        return None, "manifest blob size unreadable"
+    if size < 0 or size > _MAX_MANIFEST_BLOB_BYTES:
+        return None, "manifest blob exceeds size cap"
+    try:
+        proc = _git(repo, ["show", spec], code="ref_unreadable", timeout=60)
     except FactError as exc:
         return None, str(exc)
     if proc.returncode != 0:
@@ -4958,7 +5308,7 @@ def cmd_job(ctx: Context, args):
                 ["motion_disabled"],
                 {"detail": f"motion {record['motion']!r} is not enabled by policy"},
             )
-        if parked_unanswered(args.item, ledger):
+        if existing is None and parked_unanswered(args.item, ledger):
             raise DenyError(["parked_skip"], {"item_key": args.item})
         existing_opens_pr = bool(existing.get("opens_pr")) if existing is not None else False
         existing_pr = existing.get("pr") if existing is not None else None

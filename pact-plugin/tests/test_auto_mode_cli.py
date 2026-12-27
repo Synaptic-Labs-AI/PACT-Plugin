@@ -903,6 +903,65 @@ class TestSelectionFlows:
         assert payload["item"]["motion"] == "backlog"
         assert payload["item"]["owner_answer"]["text"] == "retry now"
 
+    def _park_answered_dependency_pr(self, tmp_path, policy):
+        repo, base_sha, head_sha = _feat_repo(
+            tmp_path,
+            files={"requirements.txt": "requests==2.31.0\n"},
+            policy_text=policy,
+        )
+        state = _pr_state(base_sha, head_sha)
+        state["pr_list"] = [_open_pr_entry(12, head_sha, base_sha)]
+        state["api"]["repos/owner/repo/pulls/12/files?per_page=100&page=1"] = [
+            {"filename": "requirements.txt"}
+        ]
+        h = Harness(tmp_path, repo, state)
+        token, _ = _begin(h)
+        proc, created = h.run(
+            "job", "--token", token, "--item", "pr:12", "--motion", "stack",
+            "--title", "PR 12", "--pr", 12, "--stage", "planned",
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        proc, payload = h.run(
+            "park", "--token", token, "--item", "pr:12", "--needs", "owner",
+            "--tried", "checked", "--recommendation", "retry",
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        proc, payload = h.run(
+            "job-end", "--token", token, "--job", created["job_id"],
+            "--outcome", "parked",
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        proc, payload = h.run("answer", "--item", "pr:12", "--text", "retry now")
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert not any(
+            "/pulls/12/files" in " ".join(entry) for entry in h.gh_log()
+        )
+        return h
+
+    def test_parked_answered_dependency_pr_stack_policy_fetches_files(self, tmp_path):
+        h = self._park_answered_dependency_pr(
+            tmp_path, _policy_text(motions='["stack"]')
+        )
+        proc, payload = h.run("select")
+        assert proc.returncode == 0, proc.stderr
+        assert payload["action"] == "start"
+        assert payload["item"]["item_key"] == "pr:12"
+        assert payload["item"]["motion"] == "stack"
+        file_calls = [
+            entry
+            for entry in h.gh_log()
+            if any("/pulls/12/files" in token for token in entry)
+        ]
+        assert len(file_calls) == 1
+
+    def test_parked_answered_dependency_pr_default_policy_picks_stack(self, tmp_path):
+        h = self._park_answered_dependency_pr(tmp_path, _policy_text())
+        proc, payload = h.run("select")
+        assert proc.returncode == 0, proc.stderr
+        assert payload["action"] == "start"
+        assert payload["item"]["item_key"] == "pr:12"
+        assert payload["item"]["motion"] == "stack"
+
 
 # ---------------------------------------------------------------------------
 # Check, review and gate
@@ -2460,6 +2519,31 @@ class TestJobStageUpdateAndParkedRefusal:
             "job", "--token", token, "--item", "issue:5", "--motion", "bugs", "--title", "T"
         )
         assert proc.returncode == 0, (proc.stdout, proc.stderr)
+
+    def test_open_job_stage_update_after_park_and_resume_succeeds(self, tmp_path):
+        repo, main_sha = _setup_repo(tmp_path)
+        h = Harness(tmp_path, repo, _state(main_sha))
+        token, _ = _begin(h)
+        proc, payload = h.run(
+            "job", "--token", token, "--item", "issue:5", "--motion", "bugs",
+            "--title", "T",
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        proc, _ = h.run(
+            "park", "--token", token, "--item", "issue:5", "--needs", "owner",
+            "--tried", "t", "--recommendation", "r",
+        )
+        assert proc.returncode == 0, proc.stderr
+        proc, payload = h.run("select")
+        assert proc.returncode == 0, proc.stderr
+        assert payload["action"] == "resume"
+        assert payload["job"]["item_key"] == "issue:5"
+        assert payload["job"]["stage"] == "planned"
+        proc, payload = h.run(
+            "job", "--token", token, "--item", "issue:5", "--stage", "implemented"
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert payload["stage"] == "implemented"
 
 
 class TestAlertsSecuritySourceCli:
