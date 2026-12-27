@@ -3476,6 +3476,44 @@ class TestBoundaryHardeningMatrix:
             )
             assert "ci_scripts_instructions" not in self._classify(facts), path
 
+    def test_round16_bench_harness_conftests_and_gitattributes_boundary(self):
+        for path in (
+            "bench/tasks/conftest.py",
+            "bench/tests/conftest.py",
+            "bench/tests/unit/conftest.py",
+            "bench/tasks/job-queue-retries/hidden_tests/conftest.py",
+            "bench/tasks/notes-api-crud/hidden_tests/conftest.py",
+            "bench/tasks/oauth-pkce-flow/hidden_tests/conftest.py",
+            "bench/tasks/x/hidden_tests/nested/conftest.py",
+            "bench/tasks/pytest.py",
+            "bench/tests/pytest.py",
+            "bench/tasks/x/hidden_tests/pytest.py",
+            ".gitattributes",
+            "sub/.gitattributes",
+        ):
+            facts = _facts(
+                files=[_file(path, status="A", old_mode="000000", new_mode="100644")],
+                paths=[path],
+                numstat={path: {"added": 1, "deleted": 0, "binary": False}},
+                added_lines={path: ["x"]},
+            )
+            assert "ci_scripts_instructions" in self._classify(facts), path
+        for path in (
+            "bench/tasks/discount-strategy-refactor/fixture/conftest.py",
+            "bench/tasks/jwt-auth/fixture/conftest.py",
+            "bench/tasks/notes-api-crud/fixture/tests/conftest.py",
+            "bench/tasks/oauth-pkce-flow/fixture/conftest.py",
+            "bench/tasks/x/fixture/conftest.py",
+            "bench/tasks/x/fixture/pytest.py",
+        ):
+            facts = _facts(
+                files=[_file(path, status="A", old_mode="000000", new_mode="100644")],
+                paths=[path],
+                numstat={path: {"added": 1, "deleted": 0, "binary": False}},
+                added_lines={path: ["x"]},
+            )
+            assert "ci_scripts_instructions" not in self._classify(facts), path
+
     def test_added_or_deleted_key_drift_fails_closed_as_unclassified(self):
         drifted = _facts(
             files=[_file("tests/my test.py")],
@@ -4142,6 +4180,24 @@ class TestSelectNextSkippedSurfaces:
         )
         assert unknown["action"] == "start"
         assert unknown["item"]["item_key"] == "issue:5"
+
+    def test_round16_latest_job_end_outcome_clears_merge_ready(self):
+        policy = _policy(motions=["bugs"])
+        issues = [{"number": 5, "title": "Bug", "labels": ["bug"]}]
+        ledger = [
+            _job(job_id="j1", item_key="issue:5", pr=9),
+            _row("job-end", job_id="j1", outcome="merge-ready"),
+        ]
+        assert auto_mode.merge_ready_prs_by_item(ledger) == {"issue:5": [9]}
+        ledger.append(_row("job-end", job_id="j1", outcome="parked"))
+        assert auto_mode.merge_ready_prs_by_item(ledger) == {}
+        result = auto_mode.select_next(
+            policy, _main_health(), "tip1", issues, [], [], {}, ledger
+        )
+        assert result["action"] == "start"
+        assert result["item"]["item_key"] == "issue:5"
+        ledger.append(_row("job-end", job_id="j1", outcome="merge-ready"))
+        assert auto_mode.merge_ready_prs_by_item(ledger) == {"issue:5": [9]}
 
     def test_alerts_sort_by_source_then_id_and_skip_missing_ids(self):
         policy = _policy(motions=["security"], security_source="alerts")
@@ -7193,6 +7249,7 @@ snapshots:
             '{"lockfileVersion": 3, "packages": {'
             '"node_modules/a": {"resolved": "https://registry/a.tgz", '
             '"integrity": "sha512-a", "version": "4.0.0"}, '
+            '"node_modules/@scope/a": {"resolved": "packages/a", "link": true}, '
             '"packages/a": {"name": "@scope/a", "version": "5.0.0"}}}'
         )
         swapped_new = (
@@ -7205,8 +7262,9 @@ snapshots:
         )
         assert "major_updates" in classes and "unclassified" not in classes
         named_old = (
-            '{"lockfileVersion": 3, "packages": {"node_modules/alias": '
-            '{"name": "real-pkg", "version": "1.0.0", '
+            '{"lockfileVersion": 3, "packages": {'
+            '"": {"dependencies": {"alias": "npm:real-pkg@^1.2.0"}}, '
+            '"node_modules/alias": {"name": "real-pkg", "version": "1.0.0", '
             '"resolved": "x", "integrity": "y"}}}'
         )
         pairs, bad = auto_mode._parse_npm_lock_content(named_old)
@@ -7264,6 +7322,498 @@ snapshots:
             policy,
         )
         assert motions == ["stack"]
+
+
+    def test_round16_exclusive_upper_prerelease_bounds_not_collapsed(self):
+        old = '{"dependencies":{"widget":"^1.0.0"}}'
+        for spec in (
+            ">=1.0.0 <2.0.0-alpha",
+            ">=1.0.0 <2.0.0-beta",
+            ">=1.0.0 <2.0.0-rc.1",
+            ">=1.0.0 <2.0.0-beta.1+build",
+        ):
+            new = '{"dependencies":{"widget":"%s"}}' % spec
+            classes = self._classify(
+                self._content_facts("package.json", old, new)
+            )
+            assert "major_updates" in classes, spec
+            assert "unclassified" not in classes, spec
+        assert auto_mode._adjust_exclusive_upper_bounds("<2.0.0") == "<1.0.0"
+        assert (
+            auto_mode._adjust_exclusive_upper_bounds("<2.0.0+build")
+            == "<1.0.0+build"
+        )
+        assert (
+            auto_mode._adjust_exclusive_upper_bounds("<2.0.0-beta")
+            == "<2.0.0-beta"
+        )
+        bounded = '{"dependencies":{"widget":">=1.0.0 <2.0.0"}}'
+        assert (
+            "major_updates"
+            not in self._classify(self._content_facts("package.json", old, bounded))
+        )
+        build_bounded = '{"dependencies":{"widget":">=1.0.0 <2.0.0+build"}}'
+        assert (
+            "major_updates"
+            not in self._classify(
+                self._content_facts("package.json", old, build_bounded)
+            )
+        )
+        ordinary = '{"dependencies":{"widget":"1.0.0 - 1.5.0"}}'
+        assert self._classify(self._content_facts("package.json", old, ordinary)) == []
+
+    def test_round16_poetry_uv_sources_and_empty_schema_fail_closed(self):
+        old_poetry = '[[package]]\nname = "django"\nversion = "4.2"\n'
+        for bad_doc in ("", "foo = 1\n", "version = 1\n"):
+            pairs, bad = auto_mode._parse_poetry_lock_content(bad_doc)
+            assert bad is True, bad_doc
+            classes = self._classify(
+                self._content_facts("poetry.lock", old_poetry, bad_doc)
+            )
+            assert "unclassified" in classes, bad_doc
+        assert auto_mode._parse_poetry_lock_content(old_poetry) == (
+            {"django": ["4.2"]},
+            False,
+        )
+        assert auto_mode._parse_poetry_lock_content(
+            '[metadata]\nlock-version = "2.0"\n'
+        ) == ({}, False)
+        metadata_only = '[metadata]\nlock-version = "2.0"\n'
+        classes = self._classify(
+            self._content_facts("poetry.lock", old_poetry, metadata_only)
+        )
+        assert classes != []
+        assert auto_mode._parse_poetry_lock_content("package = []\n") == ({}, False)
+        assert auto_mode._parse_poetry_lock_content("package = []\n", uv=True)[1] is True
+        assert auto_mode._parse_poetry_lock_content(
+            "version = 1\npackage = []\n", uv=True
+        ) == ({}, False)
+        old_uv = 'version = 1\n[[package]]\nname = "django"\nversion = "4.2"\n'
+        assert auto_mode._parse_poetry_lock_content(old_uv, uv=True) == (
+            {"django": ["4.2"]},
+            False,
+        )
+
+        mixed_source = (
+            "version = 1\n[[package]]\nname = \"django\"\nversion = \"5.0\"\n"
+            "source = { registry = \"https://pypi.org/simple\", editable = false }\n"
+        )
+        pairs, bad = auto_mode._parse_poetry_lock_content(mixed_source, uv=True)
+        assert bad is True and pairs.get("django") == ["5.0"]
+        classes = self._classify(
+            self._content_facts("uv.lock", old_uv, mixed_source)
+        )
+        assert "major_updates" in classes and "unclassified" in classes
+
+        for source in (
+            'source = { editable = "." }\n',
+            'source = { virtual = "." }\n',
+            'source = { directory = "../pkg" }\n',
+        ):
+            new_uv = (
+                "version = 1\n[[package]]\nname = \"django\"\nversion = \"5.0\"\n"
+                + source
+            )
+            pairs, bad = auto_mode._parse_poetry_lock_content(new_uv, uv=True)
+            assert bad is False and pairs == {"django": [None]}, source
+            classes = self._classify(
+                self._content_facts("uv.lock", old_uv, new_uv)
+            )
+            assert "major_updates" in classes, source
+            assert "unclassified" not in classes, source
+
+        virtual_false = (
+            "version = 1\n[[package]]\nname = \"django\"\nversion = \"5.0\"\n"
+            'source = { virtual = false }\n'
+        )
+        pairs, bad = auto_mode._parse_poetry_lock_content(virtual_false, uv=True)
+        assert bad is True and pairs.get("django") == ["5.0"]
+        classes = self._classify(
+            self._content_facts("uv.lock", old_uv, virtual_false)
+        )
+        assert "major_updates" in classes and "unclassified" in classes
+
+        registry_source = (
+            "version = 1\n[[package]]\nname = \"django\"\nversion = \"5.0\"\n"
+            'source = { registry = "https://pypi.org/simple" }\n'
+        )
+        assert auto_mode._parse_poetry_lock_content(registry_source, uv=True) == (
+            {"django": ["5.0"]},
+            False,
+        )
+        git_source = (
+            "version = 1\n[[package]]\nname = \"django\"\nversion = \"5.0\"\n"
+            'source = { git = "https://example.com/django.git", subdirectory = "pkg" }\n'
+        )
+        assert auto_mode._parse_poetry_lock_content(git_source, uv=True) == (
+            {"django": ["5.0"]},
+            False,
+        )
+
+        old_local = (
+            '[[package]]\nname = "pkg"\nversion = "0.1.0"\ndevelop = true\n'
+        )
+        new_local = (
+            '[[package]]\nname = "pkg"\nversion = "1.0.0"\ndevelop = true\n'
+        )
+        assert auto_mode._parse_poetry_lock_content(old_local) == (
+            {"pkg": [None]},
+            False,
+        )
+        assert auto_mode._parse_poetry_lock_content(new_local) == (
+            {"pkg": [None]},
+            False,
+        )
+        assert self._classify(
+            self._content_facts("poetry.lock", old_local, new_local)
+        ) == []
+        old_directory = (
+            '[[package]]\nname = "pkg"\nversion = "0.1.0"\n'
+            'source = { type = "directory", url = "../pkg" }\n'
+        )
+        new_directory = (
+            '[[package]]\nname = "pkg"\nversion = "1.0.0"\n'
+            'source = { type = "directory", url = "../pkg" }\n'
+        )
+        assert auto_mode._parse_poetry_lock_content(old_directory) == (
+            {"pkg": [None]},
+            False,
+        )
+        assert auto_mode._parse_poetry_lock_content(new_directory) == (
+            {"pkg": [None]},
+            False,
+        )
+        assert self._classify(
+            self._content_facts("poetry.lock", old_directory, new_directory)
+        ) == []
+        for bad_source in (
+            'source = { type = "mystery", url = "../x" }\n',
+            'source = { type = "directory", editable = "." }\n',
+        ):
+            doc = (
+                '[[package]]\nname = "pkg"\nversion = "1.0.0"\n' + bad_source
+            )
+            assert auto_mode._parse_poetry_lock_content(doc)[1] is True, bad_source
+        legacy = (
+            '[[package]]\nname = "django"\nversion = "5.0"\n'
+            'source = { type = "legacy", url = "https://pypi.org/simple" }\n'
+        )
+        assert auto_mode._parse_poetry_lock_content(legacy) == (
+            {"django": ["5.0"]},
+            False,
+        )
+        classes = self._classify(
+            self._content_facts("poetry.lock", old_poetry, legacy)
+        )
+        assert "major_updates" in classes and "unclassified" not in classes
+
+    def test_round16_npm_workspace_link_alias_and_nested_packages(self):
+        for root in ("packages", "projects", "apps", "libs"):
+            lock = json.dumps(
+                {
+                    "lockfileVersion": 3,
+                    "packages": {
+                        "": {"name": "root", "version": "1.0.0",
+                             "workspaces": [f"{root}/*"]},
+                        "node_modules/@scope/a": {"resolved": f"{root}/a", "link": True},
+                        f"{root}/a": {"name": "@scope/a", "version": "1.0.0"},
+                    },
+                }
+            )
+            bump = lock.replace('"version": "1.0.0"', '"version": "2.0.0"')
+            pairs, bad = auto_mode._parse_npm_lock_content(lock)
+            assert pairs == {} and bad is False, root
+            assert self._classify(
+                self._content_facts("package-lock.json", lock, lock)
+            ) == [], root
+            assert self._classify(
+                self._content_facts("package-lock.json", lock, bump)
+            ) == [], root
+
+        nested_old = json.dumps(
+            {
+                "lockfileVersion": 3,
+                "packages": {
+                    "": {"name": "root", "version": "1.0.0",
+                         "workspaces": ["packages/*"]},
+                    "node_modules/a": {"resolved": "packages/a", "link": True},
+                    "packages/a": {"name": "a", "version": "1.0.0"},
+                    "packages/a/node_modules/lodash": {
+                        "name": "lodash", "version": "4.17.21"
+                    },
+                },
+            }
+        )
+        nested_new = nested_old.replace('"4.17.21"', '"5.0.0"')
+        pairs, bad = auto_mode._parse_npm_lock_content(nested_old)
+        assert bad is False and pairs == {"lodash": ["4.17.21"]}
+        classes = self._classify(
+            self._content_facts("package-lock.json", nested_old, nested_new)
+        )
+        assert "major_updates" in classes and "unclassified" not in classes
+
+        forged_old = json.dumps(
+            {
+                "lockfileVersion": 3,
+                "packages": {
+                    "": {"name": "root", "version": "1.0.0"},
+                    "node_modules/foo": {"version": "1.0.0", "resolved": "x",
+                                          "integrity": "y"},
+                    "node_modules/bar": {"version": "2.0.0", "resolved": "x",
+                                          "integrity": "y"},
+                },
+            }
+        )
+        forged_new = json.dumps(
+            {
+                "lockfileVersion": 3,
+                "packages": {
+                    "": {"name": "root", "version": "1.0.0"},
+                    "node_modules/foo": {"name": "bar", "version": "2.0.0",
+                                          "resolved": "x", "integrity": "y"},
+                    "node_modules/bar": {"version": "2.0.0", "resolved": "x",
+                                          "integrity": "y"},
+                },
+            }
+        )
+        pairs, bad = auto_mode._parse_npm_lock_content(forged_new)
+        assert bad is True
+        classes = self._classify(
+            self._content_facts("package-lock.json", forged_old, forged_new)
+        )
+        assert classes != [] and "unclassified" in classes
+
+        alias_lock = json.dumps(
+            {
+                "lockfileVersion": 3,
+                "packages": {
+                    "": {"dependencies": {"alias": "npm:real-pkg@^1.2.0"}},
+                    "node_modules/alias": {
+                        "name": "real-pkg", "version": "1.0.0",
+                        "resolved": "x", "integrity": "y",
+                    },
+                },
+            }
+        )
+        pairs, bad = auto_mode._parse_npm_lock_content(alias_lock)
+        assert bad is False and pairs == {"real-pkg": ["1.0.0"]}
+        alias_bump = alias_lock.replace('"version": "1.0.0"', '"version": "2.0.0"')
+        classes = self._classify(
+            self._content_facts("package-lock.json", alias_lock, alias_bump)
+        )
+        assert "major_updates" in classes and "unclassified" not in classes
+        alias_no_evidence = json.dumps(
+            {
+                "lockfileVersion": 3,
+                "packages": {
+                    "": {"name": "root", "version": "1.0.0"},
+                    "node_modules/alias": {
+                        "name": "real-pkg", "version": "1.0.0",
+                        "resolved": "x", "integrity": "y",
+                    },
+                },
+            }
+        )
+        assert auto_mode._parse_npm_lock_content(alias_no_evidence)[1] is True
+
+        parent_alias = json.dumps(
+            {
+                "lockfileVersion": 3,
+                "packages": {
+                    "": {"name": "root", "version": "1.0.0"},
+                    "node_modules/parent": {
+                        "version": "1.0.0", "resolved": "x", "integrity": "y",
+                        "dependencies": {"alias": "npm:real@^1.0.0"},
+                    },
+                    "node_modules/parent/node_modules/alias": {
+                        "name": "real", "version": "1.0.0",
+                        "resolved": "x", "integrity": "y",
+                    },
+                },
+            }
+        )
+        pairs, bad = auto_mode._parse_npm_lock_content(parent_alias)
+        assert bad is False and pairs.get("real") == ["1.0.0"]
+
+    def test_round16_pep503_and_cargo_name_normalization(self):
+        classes = self._classify(
+            self._content_facts(
+                "requirements.txt",
+                "flask==2.0.0\nfoo_bar==1.0.0\n",
+                "flask==2.0.0\nfoo-bar==2.0.0\n",
+            )
+        )
+        assert "major_updates" in classes and "unclassified" not in classes
+        old_py = (
+            '[project]\nname = "x"\n'
+            'dependencies = ["flask==2.0.0", "foo_bar==1.0.0"]\n'
+        )
+        new_py = (
+            '[project]\nname = "x"\n'
+            'dependencies = ["flask==2.0.0", "foo-bar==2.0.0"]\n'
+        )
+        classes = self._classify(
+            self._content_facts("app/pyproject.toml", old_py, new_py)
+        )
+        assert "major_updates" in classes and "unclassified" not in classes
+        classes = self._classify(
+            self._content_facts(
+                "Cargo.toml",
+                '[dependencies]\nserde_json = "1.0"\n',
+                '[dependencies]\nserde-json = "2.0"\n',
+            )
+        )
+        assert "major_updates" in classes and "unclassified" not in classes
+        old_cargo_lock = (
+            '[[package]]\nname = "serde_json"\nversion = "1.0.0"\n'
+        )
+        new_cargo_lock = (
+            '[[package]]\nname = "serde-json"\nversion = "2.0.0"\n'
+        )
+        classes = self._classify(
+            self._content_facts("Cargo.lock", old_cargo_lock, new_cargo_lock)
+        )
+        assert "major_updates" in classes and "unclassified" not in classes
+        assert auto_mode._parse_pipfile_content(
+            '[packages]\nfoo_bar = "==1.0"\n'
+        )[0] == {"foo-bar": ["1.0"]}
+        assert auto_mode._parse_pipfile_lock_content(
+            '{"default": {"foo_bar": {"version": "==1.0"}}, "develop": {}}'
+        )[0] == {"foo-bar": ["1.0"]}
+        assert auto_mode._parse_poetry_lock_content(
+            '[[package]]\nname = "foo_bar"\nversion = "1.0"\n'
+        )[0] == {"foo-bar": ["1.0"]}
+        assert auto_mode._parse_toml_content(
+            '[project]\nname = "x"\ndependencies = ["foo_bar==1.0"]\n'
+        )[0] == {"foo-bar": ["1.0"]}
+        assert auto_mode._parse_cargo_content(
+            '[dependencies]\nfoo_bar = "1.0"\n'
+        )[0] == {"foo-bar": ["1.0"]}
+        # unchanged names and companion controls stay clean
+        assert self._classify(
+            self._content_facts(
+                "requirements.txt",
+                "flask==2.0.0\nfoo_bar==1.0.0\n",
+                "flask==2.0.0\nfoo_bar==1.0.0\n",
+            )
+        ) == []
+        assert self._classify(
+            self._content_facts(
+                "requirements.txt",
+                "flask==2.0.0\nfoo_bar==1.0.0\n",
+                "flask==2.0.1\nfoo-bar==1.0.0\n",
+            )
+        ) == []
+
+    def test_round16_requirements_urls_editable_and_includes(self):
+        for line, name in (
+            ("https://example.com/evil-5.0-py3-none-any.whl", "evil"),
+            ("https://example.com/evil_pkg-5.0-1-py3-none-any.whl", "evil-pkg"),
+            ("https://example.com/evil.tar.gz", "evil"),
+            ("https://example.com/evil.zip", "evil"),
+            ("https://example.com/evil.tgz", "evil"),
+            ("git+https://github.com/evil/requests.git#egg=requests", "requests"),
+            (
+                "git+https://github.com/evil/requests.git#egg=requests[extra]==2.0",
+                "requests",
+            ),
+            ("-e git+https://github.com/evil/requests.git#egg=requests", "requests"),
+            ("--editable git+https://github.com/evil/requests.git#egg=requests", "requests"),
+        ):
+            pairs, ok = auto_mode._parse_manifest_line(line, "requirements")
+            assert ok is True and pairs == [(name, None)], line
+            if not line.startswith(("-e", "--editable")):
+                pairs, ok = auto_mode._parse_requirement_item(line)
+                assert ok is True and pairs == [(name, None)], line
+        for bad_line in (
+            "https://example.com/",
+            "https://example.com",
+            "-e .",
+            "--editable=..",
+        ):
+            assert auto_mode._parse_manifest_line(
+                bad_line, "requirements"
+            ) == ([], False), bad_line
+        classes = self._classify(
+            self._content_facts(
+                "requirements.txt",
+                "django==4.2\n",
+                "https://example.com/evil-5.0-py3-none-any.whl\n",
+            )
+        )
+        assert classes != []
+        for new_line in (
+            "flask==2.0.0\ngit+https://github.com/evil/requests.git#egg=requests\n",
+            "flask==2.0.0\n-e git+https://github.com/evil/requests.git#egg=requests\n",
+        ):
+            classes = self._classify(
+                self._content_facts(
+                    "requirements.txt",
+                    "requests==2.31.0\nflask==2.0.0\n",
+                    new_line,
+                )
+            )
+            assert "major_updates" in classes, new_line
+            assert "unclassified" not in classes, new_line
+
+        for line in (
+            "-r base.txt",
+            "-c base.txt",
+            "--requirement base.txt",
+            "--requirement=base.txt",
+            "--constraint base.txt",
+            "--constraint=base.txt",
+            "-rbase.txt",
+            "-cbase.txt",
+        ):
+            assert auto_mode._parse_manifest_line(
+                line, "requirements", path="requirements.txt"
+            ) == ([], False), line
+            classes = self._classify(
+                self._content_facts(
+                    "requirements.txt", "django==4.2\n",
+                    "django==4.2\n" + line + "\n",
+                )
+            )
+            assert "unclassified" in classes, line
+        for line in (
+            "-r requirements.txt",
+            "-rrequirements.txt",
+            "--requirement requirements.txt",
+            "--requirement=requirements.txt",
+            "--constraint constraints.txt",
+            "--constraint=constraints.txt",
+        ):
+            assert auto_mode._parse_manifest_line(
+                line, "requirements", path="requirements.txt"
+            ) == ([], True), line
+        assert auto_mode._parse_manifest_line(
+            "-r ../requirements.txt", "requirements", path="app/requirements.txt"
+        ) == ([], True)
+        assert auto_mode._parse_manifest_line(
+            "-r ../base.txt", "requirements", path="app/requirements.txt"
+        ) == ([], False)
+
+    def test_round16_docstring_and_manifest_comment_match_behavior(self):
+        doc = auto_mode.__doc__ or ""
+        select_doc = doc[doc.index("Select outcomes") : doc.index("Exit-3 error codes")]
+        assert "settled" not in select_doc
+        assert "non_default_base, parked_skip" in select_doc
+        source_text = Path(auto_mode.__file__).read_text(encoding="utf-8")
+        index = source_text.index("MAJOR_UPDATE_EXACT_PATHS =")
+        comment = source_text[max(0, index - 700) : index]
+        assert "_is_major_update_manifest" in comment
+        assert "*requirements*.txt" in comment
+        assert "constraints*.txt" in comment
+        assert "requirementsy.txt" in comment
+        assert "bench" in comment.lower()
+        assert auto_mode._is_major_update_manifest("requirementsy.txt") is True
+        assert (
+            auto_mode._is_major_update_manifest(
+                "bench/tasks/x/fixture/requirements.txt"
+            )
+            is False
+        )
 
 
 class TestCollectDiffFactsFailClosed:

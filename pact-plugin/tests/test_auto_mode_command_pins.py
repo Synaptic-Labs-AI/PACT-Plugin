@@ -1344,8 +1344,8 @@ def _quoted_path_violations(text: str) -> list[str]:
     for token in UNQUOTED_PATH_FORMS:
         if token in text:
             problems.append(f"unquoted path placeholder present: {token!r}")
-    if text.count('--review-doc "<path>"') != 8:
-        problems.append("--review-doc quoted placeholder count is not 8")
+    if text.count('--review-doc "<path>"') != 11:
+        problems.append("--review-doc quoted placeholder count is not 11")
     if text.count('--worktree "<abs path>"') != 2:
         problems.append("--worktree quoted placeholder count is not 2")
     if text.count('--stage planned --plan-path "<path>"') != 3:
@@ -1828,4 +1828,53 @@ class TestRound9CommandPins:
             "old CHANGELOG instruction-tests check claim present"
             in _round9_changelog_violations(old_claim)
         )
+
+
+ROUND16_RECORDED_BASE_STEP8_LITERALS = (
+    "`check --pr` exit 1 with `moved_base` — the resolved recorded reviewed base differs from the live base tip, and no receipt is written: mirror the moved-base recovery — capture the new base tip as `<reviewed-base>`, re-run peer-review against the new base tip, record the job again with `--stage reviewed --pr <n> --head <reviewed-head> --base <reviewed-base> --review-doc \"<path>\"`, then re-run `check` and `review`.",
+    "`check --pr` exit 1 with `missing_recorded_base` — the PR has job rows but no unambiguous valid 40-hex recorded base: capture the base branch's live tip as `<reviewed-base>` and record the job with `--stage reviewed --pr <n> --head <reviewed-head> --base <reviewed-base> --review-doc \"<path>\"` using the reviewed head from the last review, then re-run `check` and `review`; when no review has run yet, capture the base tip, run peer-review at the live PR head, then record the job and re-run `check` and `review`; when no valid base can be recorded (for example conflicting recorded bases across open jobs), park the item with `--needs owner` (see the park branch below).",
+    "`review --head` exit 1 with `missing_recorded_base` — no receipt is written: record the reviewed base on the job — capture the base branch's live tip as `<reviewed-base>` and record the job with `--stage reviewed --pr <n> --head <reviewed-head> --base <reviewed-base> --review-doc \"<path>\"` using the reviewed head from the last review (when no review has run yet, capture the base tip, run peer-review at the live PR head, then record) — then re-run `check` and `review`; when no valid base can be recorded (for example conflicting recorded bases across open jobs), park the item with `--needs owner` (see the park branch below).",
+)
+ROUND16_RECORDED_BASE_OUTPUT_LITERALS = (
+    "A `moved_base` or `missing_recorded_base` exit 1 writes no receipt: recover as in step 8 — capture or record the reviewed base on the job and re-run `check` and `review`, parking with `--needs owner` when no valid base can be recorded.",
+    "A `missing_recorded_base` exit 1 writes no receipt too: record the reviewed base on the job and re-run `check` and `review` as in step 8.",
+)
+ROUND16_RECORDED_BASE_LITERALS = (
+    *ROUND16_RECORDED_BASE_STEP8_LITERALS,
+    *ROUND16_RECORDED_BASE_OUTPUT_LITERALS,
+)
+
+
+def _round16_recorded_base_violations(text: str) -> list[str]:
+    problems: list[str] = []
+    step8 = _numbered_step(text, 8)
+    for literal in ROUND16_RECORDED_BASE_STEP8_LITERALS:
+        if literal not in step8:
+            problems.append(literal)
+    check_output_line = _line_containing(
+        text, "`check --pr` exit 1 with `check_failed` continues"
+    )
+    if ROUND16_RECORDED_BASE_OUTPUT_LITERALS[0] not in check_output_line:
+        problems.append(ROUND16_RECORDED_BASE_OUTPUT_LITERALS[0])
+    review_output_line = _line_containing(
+        text, "`review --head` exit 1 with `moved_head`"
+    )
+    if ROUND16_RECORDED_BASE_OUTPUT_LITERALS[1] not in review_output_line:
+        problems.append(ROUND16_RECORDED_BASE_OUTPUT_LITERALS[1])
+    return problems
+
+
+class TestRound16CommandPins:
+    def test_recorded_base_recovery_wording_is_pinned(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        for literal in ROUND16_RECORDED_BASE_LITERALS:
+            assert text.count(literal) == 1, literal
+        assert _round16_recorded_base_violations(text) == []
+
+    @pytest.mark.parametrize("literal", ROUND16_RECORDED_BASE_LITERALS)
+    def test_deleting_recorded_base_recovery_literal_reds(self, literal):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace(literal, "", 1)
+        assert mutated != text
+        assert literal in _round16_recorded_base_violations(mutated)
 

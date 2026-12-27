@@ -1226,6 +1226,51 @@ class TestMergeReadyIssueSettlement:
         assert payload["action"] == "start"
         assert payload["item"]["item_key"] == "issue:5"
 
+    def test_reended_job_latest_outcome_clears_merge_ready(self, tmp_path):
+        policy = _policy_text(motions='["bugs"]')
+        repo, main_sha = _setup_repo(tmp_path, policy)
+        issue = {"number": 5, "title": "Bug", "labels": [{"name": "bug"}]}
+        at = "2026-12-26T00:00:00Z"
+        rows = [
+            {
+                "v": 1,
+                "event": "job",
+                "at": at,
+                "job_id": "j1",
+                "run_id": "r1",
+                "item_key": "issue:5",
+                "motion": "bugs",
+                "title": "Bug",
+                "opens_pr": True,
+                "stage": "reviewed",
+                "branch": None,
+                "worktree": None,
+                "plan_path": None,
+                "pr": 9,
+                "head_sha": "a" * 40,
+                "base_sha": "b" * 40,
+                "review_doc": None,
+            },
+        ]
+        h = Harness(tmp_path, repo, _state(main_sha, issue_list=[issue], pr_list=[]))
+        h.state_dir.mkdir(parents=True, exist_ok=True)
+        (h.state_dir / "ledger.jsonl").write_text(
+            "".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8"
+        )
+        token, _ = _begin(h)
+        proc, payload = h.run(
+            "job-end", "--token", token, "--job", "j1", "--outcome", "merge-ready"
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        proc, payload = h.run(
+            "job-end", "--token", token, "--job", "j1", "--outcome", "parked"
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        proc, payload = h.run("select")
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert payload["action"] == "start"
+        assert payload["item"]["item_key"] == "issue:5"
+
 
 class TestCheckReviewGate:
     def test_ae1_allow_then_moved_head_and_moved_base(self, tmp_path):

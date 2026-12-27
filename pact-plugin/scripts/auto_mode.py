@@ -43,7 +43,7 @@ Select outcomes (exit 0): action none carries reason nothing_actionable,
 parked_skip, or cap_reached (parked_skip and cap_reached are also exit-1
 reasons when cmd_job refuses);
 skipped entries carry reasons such as non_default_base, parked_skip,
-untrusted_author, settled. Stale merge-ready entries carry moved_head,
+untrusted_author. Stale merge-ready entries in status/digest carry moved_head,
 moved_base, non_default_base, policy_changed, gate_denied.
 
 Exit-3 error codes: policy_unreadable, gh_unreadable, main_health_unreadable,
@@ -68,6 +68,7 @@ import getpass
 import hashlib
 import json
 import os
+import posixpath
 import re
 import secrets
 import shutil
@@ -205,8 +206,11 @@ RELEASE_PATHS = frozenset(
     }
 )
 
-# Non-root requirements files match by basename for stack classification, but
-# only these exact paths are parsed as major-update manifests.
+# _is_major_update_manifest parses any *requirements*.txt/.in or
+# constraints*.txt/.in basename anywhere except bench task fixture paths
+# (bench/tasks/*/fixture/**); the broad *requirements*.txt match, including
+# names like requirementsy.txt, is accepted breadth. These exact paths remain
+# explicit allowlist entries.
 MAJOR_UPDATE_EXACT_PATHS = frozenset(
     {"bench/constraints.txt", "pact-plugin/telegram/requirements.txt"}
 )
@@ -277,6 +281,14 @@ CI_SCRIPT_JUDGE_GLOBS = (
     "tests/conftest.py",
     "tests/**/conftest.py",
     "tests/**/pytest.py",
+    "bench/tasks/conftest.py",
+    "bench/tasks/pytest.py",
+    "bench/tests/**/conftest.py",
+    "bench/tests/**/pytest.py",
+    "bench/tasks/*/hidden_tests/**/conftest.py",
+    "bench/tasks/*/hidden_tests/**/pytest.py",
+    ".gitattributes",
+    "**/.gitattributes",
     "pytest.ini",
     "pytest.toml",
     ".pytest.toml",
@@ -798,20 +810,28 @@ def _is_bench_task_fixture(path: str) -> bool:
     return path.startswith("bench/tasks/") and "/fixture/" in path
 
 
+def _is_requirements_manifest_basename(name: str) -> bool:
+    return (
+        fnmatch.fnmatchcase(name, "*requirements*.txt")
+        or fnmatch.fnmatchcase(name, "*requirements*.in")
+        or fnmatch.fnmatchcase(name, "constraints*.txt")
+        or fnmatch.fnmatchcase(name, "constraints*.in")
+    )
+
+
+def _is_major_update_manifest_basename(name: str) -> bool:
+    if _is_requirements_manifest_basename(name):
+        return True
+    return name in MAJOR_UPDATE_BASENAMES
+
+
 def _is_major_update_manifest(path: str) -> bool:
     if _is_bench_task_fixture(path):
         return False
     if path in MAJOR_UPDATE_EXACT_PATHS:
         return True
     name = path.rsplit("/", 1)[-1]
-    if (
-        fnmatch.fnmatchcase(name, "*requirements*.txt")
-        or fnmatch.fnmatchcase(name, "*requirements*.in")
-        or fnmatch.fnmatchcase(name, "constraints*.txt")
-        or fnmatch.fnmatchcase(name, "constraints*.in")
-    ):
-        return True
-    return name in MAJOR_UPDATE_BASENAMES
+    return _is_major_update_manifest_basename(name)
 
 
 # ---------------------------------------------------------------------------
@@ -1376,22 +1396,30 @@ def all_job_item_keys(ledger: list[dict]) -> set[str]:
 
 def merge_ready_prs_by_item(ledger: list[dict]) -> dict[str, list[int]]:
     jobs = latest_jobs(ledger)
+    latest_outcome: dict[str, object] = {}
+    for row in ledger:
+        if row.get("event") == "job-end" and isinstance(row.get("job_id"), str):
+            latest_outcome[row["job_id"]] = row.get("outcome")
     out: dict[str, list[int]] = {}
     for row in ledger:
-        if row.get("event") == "job-end" and row.get("outcome") == "merge-ready":
-            job = jobs.get(row.get("job_id"))
-            if not job or not isinstance(job.get("item_key"), str):
-                continue
-            item_key = job["item_key"]
-            prs = out.setdefault(item_key, [])
-            pr = job.get("pr")
-            if (
-                isinstance(pr, int)
-                and not isinstance(pr, bool)
-                and pr > 0
-                and pr not in prs
-            ):
-                prs.append(pr)
+        if row.get("event") != "job-end" or row.get("outcome") != "merge-ready":
+            continue
+        job_id = row.get("job_id")
+        if not isinstance(job_id, str) or latest_outcome.get(job_id) != "merge-ready":
+            continue
+        job = jobs.get(job_id)
+        if not job or not isinstance(job.get("item_key"), str):
+            continue
+        item_key = job["item_key"]
+        prs = out.setdefault(item_key, [])
+        pr = job.get("pr")
+        if (
+            isinstance(pr, int)
+            and not isinstance(pr, bool)
+            and pr > 0
+            and pr not in prs
+        ):
+            prs.append(pr)
     return out
 
 
@@ -3026,17 +3054,28 @@ def _major_component(version: str):
 
 
 def _adjust_exclusive_upper_bounds(text: str) -> str:
-    """Make an exclusive upper bound's highest admitted major explicit."""
+    """Make an exclusive upper bound's highest admitted major explicit.
+
+    A ``-prerelease`` upper bound is left untouched: ``<2.0.0-beta`` admits
+    2.0.0 prereleases under npm semver and therefore still reaches major 2.
+    ``+build`` metadata is precedence-neutral and stays normalizable.
+    """
     def replace(match):
+        if match.group(3):
+            return match.group(0)
         major = int(match.group(1))
         numbers = [int(part) for part in re.findall(r"\d+", match.group(2) or "")]
         minor = numbers[0] if numbers else 0
         patch = numbers[1] if len(numbers) > 1 else 0
         if minor == 0 and patch == 0:
-            return f"<{max(major - 1, 0)}.0.0"
+            return f"<{max(major - 1, 0)}.0.0{match.group(4) or ''}"
         return match.group(0)
 
-    return re.sub(r"<\s*(?!=)\s*v?(\d+)((?:\.\d+)*)", replace, text)
+    return re.sub(
+        r"<\s*(?!=)\s*v?(\d+)((?:\.\d+)*)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?",
+        replace,
+        text,
+    )
 
 
 def _version_key(version: str):
@@ -3197,8 +3236,10 @@ def _manifest_kind(path: str) -> str:
         return "yarn"
     if base == "pnpm-lock.yaml":
         return "pnpm"
-    if base in ("poetry.lock", "uv.lock"):
+    if base == "poetry.lock":
         return "poetry_lock"
+    if base == "uv.lock":
+        return "uv_lock"
     if base == "Pipfile.lock":
         return "pipfile_lock"
     if base == "Pipfile":
@@ -3301,7 +3342,90 @@ def _is_direct_url_payload(payload: str) -> bool:
     return "/" in payload or payload.startswith(".")
 
 
-def _parse_manifest_line(line: str, kind: str):
+def _python_dist_name(name: str) -> str:
+    """PEP 503 distribution identity: lowercase, runs of . _ - collapsed to -."""
+    return re.sub(r"[-_.]+", "-", name.strip().lower())
+
+
+def _cargo_dep_name(name: str) -> str:
+    """Cargo crate identity: lowercase with underscores normalized to hyphens."""
+    return name.strip().lower().replace("_", "-")
+
+
+def _validated_requirement_name(raw: str) -> str | None:
+    name = raw.strip()
+    if not name or name in (".", ".."):
+        return None
+    if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name) is None:
+        return None
+    return _python_dist_name(name)
+
+
+def _derive_requirement_name(target: str) -> str | None:
+    """Derive a distribution name from a #egg= fragment or URL/wheel basename."""
+    text = target.strip()
+    if len(text) >= 2 and text[0] in ("'", '"') and text[-1] == text[0]:
+        text = text[1:-1].strip()
+    if not text:
+        return None
+    if "#egg=" in text:
+        egg = unquote(text.split("#egg=", 1)[1].split("&", 1)[0])
+        egg = re.sub(r"\[[^\]]*\]", "", egg)
+        egg = egg.split("==", 1)[0].strip()
+        return _validated_requirement_name(egg)
+    parsed = urlsplit(text)
+    if parsed.scheme or parsed.netloc:
+        path = parsed.path
+    else:
+        path = text.split("#", 1)[0].split("?", 1)[0]
+    path = unquote(path).rstrip("/")
+    base = path.rsplit("/", 1)[-1] if path else ""
+    if not base:
+        return None
+    lower = base.lower()
+    if lower.endswith(".whl"):
+        raw = base[:-4].split("-", 1)[0]
+    else:
+        raw = base
+        for suffix in (".tar.gz", ".tgz", ".zip"):
+            if lower.endswith(suffix):
+                raw = base[: -len(suffix)]
+                break
+    return _validated_requirement_name(raw)
+
+
+def _take_requirement_include_target(rest: str) -> str:
+    rest = rest.strip()
+    if not rest:
+        return ""
+    if rest[0] in ("'", '"'):
+        quote = rest[0]
+        end = rest.find(quote, 1)
+        return rest[1:end].strip() if end != -1 else rest[1:].strip()
+    return rest.split()[0].strip()
+
+
+def _parse_requirement_include_line(text: str) -> str | None:
+    """Return the include target for -r/-c/--requirement/--constraint, else None."""
+    for option in ("--requirement", "--constraint"):
+        if text == option:
+            return ""
+        if text.startswith(option + "="):
+            return _take_requirement_include_target(text[len(option) + 1 :])
+        if text.startswith(option + " ") or text.startswith(option + "\t"):
+            return _take_requirement_include_target(text[len(option) :])
+    for option in ("-r", "-c"):
+        if text == option:
+            return ""
+        if text.startswith(option):
+            rest = text[len(option) :]
+            if rest.startswith("="):
+                rest = rest[1:]
+            return _take_requirement_include_target(rest)
+    return None
+
+
+def _parse_manifest_line(line: str, kind: str, path: str | None = None):
     """(pairs, ok) for one go.mod/go.sum/requirements line.
 
     ok=False is the fail-closed case: the line is neither an unambiguous
@@ -3355,30 +3479,58 @@ def _parse_manifest_line(line: str, kind: str):
         return [], False
     if kind != "requirements":
         return [], False
-    if stripped.startswith("-"):
-        if re.match(r"^-{1,2}[A-Za-z]", stripped):
-            return [], True
-        return [], False
     text = stripped.rstrip("\\").strip()
     text = _strip_requirement_comment(text)
     if not text:
         return [], True
+    include_target = _parse_requirement_include_line(text)
+    if include_target is not None:
+        if not include_target:
+            return [], False
+        target = include_target.replace("\\", "/")
+        if path and not target.startswith("/"):
+            resolved = posixpath.normpath(
+                posixpath.join(posixpath.dirname(path), target)
+            )
+        else:
+            resolved = posixpath.normpath(target)
+        basename = resolved.rstrip("/").rsplit("/", 1)[-1]
+        if not basename or not _is_requirements_manifest_basename(basename):
+            return [], False
+        return [], True
+    editable = _parse_editable_requirement(text)
+    if editable is not None:
+        return editable
+    if text in ("-e", "--editable"):
+        return [], False
+    if text.startswith("-"):
+        if re.match(r"^-{1,2}[A-Za-z]", text):
+            return [], True
+        return [], False
     if ";" in text:
         text = text.split(";", 1)[0].strip()
     match = _REQ_URL_RE.match(text)
     if match:
+        name = _python_dist_name(match.group(1))
         if _is_direct_url_payload(match.group("payload")):
-            return [(match.group(1).lower(), None)], True
+            return [(name, None)], True
         return [], False
-    if text.startswith(("git+", "http://", "https://", "file:")):
-        return [], True
+    scheme_match = re.match(r"^([A-Za-z][A-Za-z0-9+.\-]*):", text)
+    if scheme_match and (
+        scheme_match.group(1).lower() in _REQ_DIRECT_URL_SCHEMES
+        or scheme_match.group(1).lower() in ("git", "hg", "svn", "bzr")
+    ):
+        name = _derive_requirement_name(text)
+        if name is None:
+            return [], False
+        return [(name, None)], True
     match = _REQ_SPEC_RE.match(text)
     if match:
-        name = match.group(1)
+        name = _python_dist_name(match.group(1))
         ok, version = _requirement_spec_version(match.group(2))
         if not ok:
             return [], False
-        return [(name.lower(), version)], True
+        return [(name, version)], True
     return [], False
 
 
@@ -3393,7 +3545,7 @@ def _is_effective_line(line: str) -> bool:
     return True
 
 
-def _manifest_pairs_for_lines(lines, kind: str):
+def _manifest_pairs_for_lines(lines, kind: str, path: str | None = None):
     if kind not in _LINE_MANIFEST_KINDS:
         return {}, True
     pairs: dict[str, list[str | None]] = {}
@@ -3426,7 +3578,7 @@ def _manifest_pairs_for_lines(lines, kind: str):
             if match:
                 go_block = match.group(1)
                 continue
-        parsed, ok = _parse_manifest_line(line, kind)
+        parsed, ok = _parse_manifest_line(line, kind, path=path)
         if not ok:
             unparseable = True
             continue
@@ -3689,21 +3841,9 @@ def _parse_editable_requirement(text: str):
     if match is None:
         return None
     target = match.group(1).strip()
-    if len(target) >= 2 and target[0] in ("'", '"') and target[-1] == target[0]:
-        target = target[1:-1].strip()
-    if "egg=" in target:
-        name = target.split("egg=", 1)[1].split("&", 1)[0]
-    else:
-        cleaned = target.split("#", 1)[0].split("?", 1)[0].rstrip("/")
-        if cleaned.startswith("@") and ":" not in cleaned:
-            name = cleaned
-        else:
-            name = cleaned.rsplit("/", 1)[-1]
-        name = name.split("[", 1)[0]
-        name = re.split(r"[\s<>=!~;]", name, maxsplit=1)[0]
-    name = name.strip().lower()
-    if not name or name in (".", ".."):
-        return [], True
+    name = _derive_requirement_name(target)
+    if name is None:
+        return [], False
     return [(name, None)], True
 
 
@@ -3724,13 +3864,23 @@ def _parse_requirement_item(item: str):
         return editable
     match = _REQ_URL_RE.match(text)
     if match:
+        name = _python_dist_name(match.group(1))
         if _is_direct_url_payload(match.group("payload")):
-            return [(match.group(1).lower(), None)], True
+            return [(name, None)], True
         return [], False
+    scheme_match = re.match(r"^([A-Za-z][A-Za-z0-9+.\-]*):", text)
+    if scheme_match and (
+        scheme_match.group(1).lower() in _REQ_DIRECT_URL_SCHEMES
+        or scheme_match.group(1).lower() in ("git", "hg", "svn", "bzr")
+    ):
+        name = _derive_requirement_name(text)
+        if name is None:
+            return [], False
+        return [(name, None)], True
     match = _REQ_SPEC_RE.match(text)
     if match is None:
         return [], False
-    name = match.group(1).lower()
+    name = _python_dist_name(match.group(1))
     ok, version = _requirement_spec_version(match.group(2))
     if not ok:
         return [], False
@@ -3866,6 +4016,60 @@ def _parse_npm_content(text: str):
     return pairs, bad
 
 
+def _npm_lock_path_key(value: str) -> str:
+    text = value.strip().replace("\\", "/")
+    while text.startswith("./"):
+        text = text[2:]
+    return text.strip("/")
+
+
+def _npm_alias_target(spec) -> str | None:
+    if not isinstance(spec, str):
+        return None
+    text = spec.strip()
+    if not text.lower().startswith("npm:"):
+        return None
+    rest = text[4:].strip()
+    if not rest:
+        return None
+    if rest.startswith("@"):
+        slash = rest.find("/")
+        if slash == -1:
+            return None
+        at = rest.find("@", slash + 1)
+        name = rest if at == -1 else rest[:at]
+    else:
+        at = rest.find("@")
+        name = rest if at == -1 else rest[:at]
+    name = name.strip().lower()
+    return name or None
+
+
+def _npm_dep_alias_map(entry) -> dict[str, str]:
+    out: dict[str, str] = {}
+    if not isinstance(entry, dict):
+        return out
+    for section in _NPM_DEP_SECTIONS:
+        table = entry.get(section)
+        if not isinstance(table, dict):
+            continue
+        for key, spec in table.items():
+            if not isinstance(key, str) or not key.strip():
+                continue
+            target = _npm_alias_target(spec)
+            if target is not None:
+                out[key.strip().lower()] = target
+    return out
+
+
+def _npm_parent_path(path_key: str) -> str:
+    if "/node_modules/" in path_key:
+        return path_key.rsplit("/node_modules/", 1)[0]
+    if path_key.startswith("node_modules/"):
+        return ""
+    return ""
+
+
 def _parse_npm_lock_content(text: str):
     try:
         doc = json.loads(text)
@@ -3879,29 +4083,55 @@ def _parse_npm_lock_content(text: str):
         table = doc.get("packages")
         if not isinstance(table, dict):
             return {}, True
+        link_targets: set[str] = set()
+        for path, entry in table.items():
+            if not isinstance(path, str) or not isinstance(entry, dict):
+                continue
+            if entry.get("link") is True and isinstance(entry.get("resolved"), str):
+                target = _npm_lock_path_key(entry["resolved"])
+                if target:
+                    link_targets.add(target)
+        root_alias_map = _npm_dep_alias_map(table.get(""))
         for path, entry in table.items():
             if not isinstance(path, str) or not isinstance(entry, dict):
                 bad = True
                 continue
             if path == "":
                 continue
-            path_text = path.strip("/")
-            entry_name = entry.get("name")
-            if (
-                path_text.startswith("packages/")
-                and isinstance(entry_name, str)
-                and entry_name.strip()
-                and "resolved" not in entry
-                and "integrity" not in entry
-            ):
+            path_key = _npm_lock_path_key(path)
+            path_segments = path_key.split("/") if path_key else []
+            if path_key in link_targets and "node_modules" not in path_segments:
                 continue
-            if isinstance(entry_name, str) and entry_name.strip():
-                name = entry_name.strip().lower()
-            else:
-                name = _npm_lock_package_name(path)
-            if not name:
+            path_name = _npm_lock_package_name(path)
+            if not path_name:
                 bad = True
                 continue
+            entry_name = entry.get("name")
+            if "name" in entry and (
+                not isinstance(entry_name, str) or not entry_name.strip()
+            ):
+                bad = True
+                entry_name = None
+            if isinstance(entry_name, str) and entry_name.strip():
+                entry_name_norm = entry_name.strip().lower()
+                if entry_name_norm == path_name:
+                    name = path_name
+                else:
+                    parent_path = _npm_parent_path(path_key)
+                    alias_map = (
+                        _npm_dep_alias_map(table.get(parent_path))
+                        if parent_path
+                        else root_alias_map
+                    )
+                    if not alias_map:
+                        alias_map = root_alias_map
+                    if alias_map.get(path_name) == entry_name_norm:
+                        name = entry_name_norm
+                    else:
+                        bad = True
+                        name = path_name
+            else:
+                name = path_name
             if "version" not in entry:
                 continue
             version = entry.get("version")
@@ -3966,7 +4196,7 @@ def _parse_cargo_content(text: str):
             bad = True
             return
         for name, spec in table.items():
-            key = str(name).lower()
+            key = _cargo_dep_name(str(name))
             if isinstance(spec, str):
                 ok, version = _version_from_spec(spec)
                 if not ok:
@@ -4034,7 +4264,7 @@ def _parse_cargo_content(text: str):
                 has_key_version = False
                 if ":" in key:
                     name, version_text = key.rsplit(":", 1)
-                    name = name.strip().lower()
+                    name = _cargo_dep_name(name)
                     version_text = version_text.strip()
                     ok, version = _version_from_spec(version_text)
                     if not name or not ok or version is None:
@@ -4043,7 +4273,7 @@ def _parse_cargo_content(text: str):
                     pairs.setdefault(name, []).append(version)
                     has_key_version = True
                 else:
-                    name = key.lower()
+                    name = _cargo_dep_name(key)
                 if isinstance(spec, str):
                     ok, version = _version_from_spec(spec)
                     if not ok:
@@ -4099,7 +4329,7 @@ def _parse_cargo_lock_content(text: str):
         if not ok or parsed is None:
             bad = True
             continue
-        pairs.setdefault(name.strip().lower(), []).append(parsed)
+        pairs.setdefault(_cargo_dep_name(name), []).append(parsed)
     return pairs, bad
 
 
@@ -5036,7 +5266,7 @@ def _parse_toml_content(text: str):
             if not ok:
                 bad = True
                 return
-            pairs.setdefault(name.lower(), []).append(version)
+            pairs.setdefault(_python_dist_name(name), []).append(version)
         elif isinstance(value, dict):
             if any(field not in _INLINE_DEP_KEYS for field in value):
                 bad = True
@@ -5049,9 +5279,9 @@ def _parse_toml_content(text: str):
                 if not ok:
                     bad = True
                     return
-                pairs.setdefault(name.lower(), []).append(version)
+                pairs.setdefault(_python_dist_name(name), []).append(version)
             else:
-                pairs.setdefault(name.lower(), []).append(None)
+                pairs.setdefault(_python_dist_name(name), []).append(None)
         else:
             bad = True
 
@@ -5210,30 +5440,112 @@ def _parse_toml_content(text: str):
     return pairs, bad
 
 
-def _parse_poetry_lock_content(text: str):
+_UV_SOURCE_KEYS = frozenset({"registry", "git", "url", "path"})
+_UV_LOCAL_SOURCE_KEYS = frozenset({"editable", "virtual", "directory"})
+_POETRY_KNOWN_SOURCE_TYPES = frozenset({"legacy", "git", "url"})
+_POETRY_LOCAL_SOURCE_TYPES = frozenset({"directory", "file"})
+_POETRY_SOURCE_COMPANION_KEYS = frozenset(
+    {"url", "reference", "resolved_reference", "subdirectory"}
+)
+
+
+def _classify_lock_source(source) -> tuple[bool, bool]:
+    """Return (is_local, is_valid) for a poetry/uv lock package source dict."""
+    if not isinstance(source, dict):
+        return False, False
+    keys = set(source.keys())
+    if "type" in keys:
+        source_type = source.get("type")
+        if not isinstance(source_type, str):
+            return False, False
+        if (keys - {"type"}) - _POETRY_SOURCE_COMPANION_KEYS:
+            return False, False
+        if source_type in _POETRY_LOCAL_SOURCE_TYPES:
+            return True, True
+        if source_type in _POETRY_KNOWN_SOURCE_TYPES:
+            return False, True
+        return False, False
+    if keys in ({"editable"}, {"virtual"}, {"directory"}):
+        value = source[next(iter(keys))]
+        if isinstance(value, str) and value.strip():
+            return True, True
+        return False, False
+    for primary in _UV_SOURCE_KEYS:
+        if keys == {primary} or keys == {primary, "subdirectory"}:
+            if not isinstance(source.get(primary), str):
+                return False, False
+            if "subdirectory" in keys and not isinstance(
+                source.get("subdirectory"), str
+            ):
+                return False, False
+            return False, True
+    return False, False
+
+
+def _parse_poetry_lock_content(text: str, *, uv: bool = False):
     try:
         doc = tomllib.loads(text)
     except (tomllib.TOMLDecodeError, ValueError, RecursionError):
         return {}, True
     if not isinstance(doc, dict):
         return {}, True
+    package_present = "package" in doc
     packages = doc.get("package", [])
     if not isinstance(packages, list):
         return {}, True
     pairs: dict[str, list[str | None]] = {}
     bad = False
+    if uv:
+        if not package_present or "version" not in doc:
+            bad = True
+    else:
+        metadata = doc.get("metadata")
+        if metadata is not None and not isinstance(metadata, dict):
+            bad = True
+        lock_version = (
+            metadata.get("lock-version") if isinstance(metadata, dict) else None
+        )
+        if (
+            isinstance(metadata, dict)
+            and "lock-version" in metadata
+            and not isinstance(lock_version, str)
+        ):
+            bad = True
+        has_poetry_evidence = (
+            package_present
+            or (
+                isinstance(lock_version, str)
+                and bool(lock_version.strip())
+            )
+        )
+        if not packages and not has_poetry_evidence:
+            bad = True
     for entry in packages:
         if not isinstance(entry, dict):
             bad = True
             continue
-        source = entry.get("source")
-        if isinstance(source, dict) and ("editable" in source or "virtual" in source):
-            continue
         name = entry.get("name")
-        version = entry.get("version")
         if not isinstance(name, str) or not name.strip():
             bad = True
             continue
+        key = _python_dist_name(name)
+        source = entry.get("source")
+        is_local = False
+        if source is not None:
+            source_local, source_valid = _classify_lock_source(source)
+            is_local = source_local
+            if not source_valid:
+                bad = True
+        if "develop" in entry:
+            develop = entry.get("develop")
+            if develop is True:
+                is_local = True
+            elif develop is not False:
+                bad = True
+        if is_local:
+            pairs.setdefault(key, []).append(None)
+            continue
+        version = entry.get("version")
         if not isinstance(version, str):
             bad = True
             continue
@@ -5241,7 +5553,7 @@ def _parse_poetry_lock_content(text: str):
         if not ok or parsed is None:
             bad = True
             continue
-        pairs.setdefault(name.strip().lower(), []).append(parsed)
+        pairs.setdefault(key, []).append(parsed)
     return pairs, bad
 
 
@@ -5267,7 +5579,7 @@ def _parse_pipfile_lock_content(text: str):
             if not isinstance(name, str) or not name.strip() or not isinstance(spec, dict):
                 bad = True
                 continue
-            key = name.strip().lower()
+            key = _python_dist_name(name)
             if "version" not in spec:
                 pairs.setdefault(key, []).append(None)
                 continue
@@ -5307,7 +5619,7 @@ def _parse_pipfile_content(text: str):
             if not isinstance(name, str) or not name.strip():
                 bad = True
                 continue
-            key = name.strip().lower()
+            key = _python_dist_name(name)
             if isinstance(spec, str):
                 ok, parsed = _version_from_spec(spec)
                 if not ok:
@@ -5334,7 +5646,7 @@ def _parse_pipfile_content(text: str):
     return pairs, bad
 
 
-def _parse_manifest_content(text: str, kind: str):
+def _parse_manifest_content(text: str, kind: str, path: str | None = None):
     if kind == "npm":
         return _parse_npm_content(text)
     if kind == "npm_lock":
@@ -5347,8 +5659,8 @@ def _parse_manifest_content(text: str, kind: str):
         return _parse_yarn_content(text)
     if kind == "pnpm":
         return _parse_pnpm_content(text)
-    if kind == "poetry_lock":
-        return _parse_poetry_lock_content(text)
+    if kind in ("poetry_lock", "uv_lock"):
+        return _parse_poetry_lock_content(text, uv=(kind == "uv_lock"))
     if kind == "pipfile_lock":
         return _parse_pipfile_lock_content(text)
     if kind == "pipfile":
@@ -5356,11 +5668,13 @@ def _parse_manifest_content(text: str, kind: str):
     if kind == "toml":
         return _parse_toml_content(text)
     if kind in _LINE_MANIFEST_KINDS:
-        return _manifest_pairs_for_lines(text.splitlines(), kind)
+        return _manifest_pairs_for_lines(text.splitlines(), kind, path)
     return {}, True
 
 
-def _analyse_manifest_content_pair(kind, old_text, new_text, old_error, new_error):
+def _analyse_manifest_content_pair(
+    kind, old_text, new_text, old_error, new_error, path: str | None = None
+):
     if old_error or new_error:
         return False, True
     old_pairs: dict[str, list[str | None]] = {}
@@ -5370,19 +5684,21 @@ def _analyse_manifest_content_pair(kind, old_text, new_text, old_error, new_erro
         if not isinstance(old_text, str):
             bad = True
         else:
-            old_pairs, parsed_bad = _parse_manifest_content(old_text, kind)
+            old_pairs, parsed_bad = _parse_manifest_content(old_text, kind, path)
             bad = bad or parsed_bad
     if new_text is not None:
         if not isinstance(new_text, str):
             bad = True
         else:
-            new_pairs, parsed_bad = _parse_manifest_content(new_text, kind)
+            new_pairs, parsed_bad = _parse_manifest_content(new_text, kind, path)
             bad = bad or parsed_bad
     major, disjoint = _compare_dependency_maps(
         old_pairs,
         new_pairs,
         strict_identity=kind in ("go_mod", "go_sum", "npm_lock"),
     )
+    if kind in ("poetry_lock", "uv_lock") and old_pairs and not new_pairs:
+        bad = True
     return major, bad or disjoint
 
 
@@ -5407,6 +5723,7 @@ def _analyse_manifests(paths, added, deleted, manifest_contents=None):
                 content.get("new"),
                 content.get("old_error"),
                 content.get("new_error"),
+                path,
             )
             major = major or path_major
             unparseable = unparseable or path_unparseable
@@ -5418,8 +5735,8 @@ def _analyse_manifests(paths, added, deleted, manifest_contents=None):
         deleted_lines = deleted.get(path) or []
         if not added_lines and not deleted_lines:
             continue
-        old_pairs, old_bad = _manifest_pairs_for_lines(deleted_lines, kind)
-        new_pairs, new_bad = _manifest_pairs_for_lines(added_lines, kind)
+        old_pairs, old_bad = _manifest_pairs_for_lines(deleted_lines, kind, path)
+        new_pairs, new_bad = _manifest_pairs_for_lines(added_lines, kind, path)
         if old_bad or new_bad:
             unparseable = True
         path_major, path_unparseable = _compare_dependency_maps(
