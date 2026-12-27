@@ -68,6 +68,7 @@ import getpass
 import hashlib
 import json
 import os
+import posixpath
 import re
 import secrets
 import shutil
@@ -91,6 +92,7 @@ from shared.paths import get_auto_mode_dir  # noqa: E402
 CANONICAL_MOTIONS = ("main-red", "bugs", "security", "backlog", "stack", "climb", "create")
 LEASE_TTL_SECONDS = 3 * 60 * 60
 LEASE_TTL = timedelta(seconds=LEASE_TTL_SECONDS)
+CHECK_TIMEOUT_HEADROOM_SECONDS = 30
 
 STAGES = ("planned", "implemented", "reviewed")
 JOB_OUTCOMES = ("merge-ready", "parked", "denied", "abandoned")
@@ -206,7 +208,8 @@ RELEASE_PATHS = frozenset(
 )
 
 # _is_major_update_manifest parses any *requirements*.txt/.in or
-# constraints*.txt/.in basename anywhere except bench task fixture paths
+# constraints*.txt/.in basename anywhere, or any .txt/.in file under a
+# requirements/ directory segment, except bench task fixture paths
 # (bench/tasks/*/fixture/**); the broad *requirements*.txt match, including
 # names like requirementsy.txt, is accepted breadth. These exact paths remain
 # explicit allowlist entries.
@@ -470,6 +473,9 @@ _REQ_DIRECT_URL_SCHEMES = frozenset(
     }
 )
 _YARN_VERSION_RE = re.compile(r"""^version\s+["']?([^\s"']+)["']?\s*$""")
+_YARN_RESOLVED_RE = re.compile(
+    r"""^resolved(?:\s+|:\s*)["']?([^\s"']+)["']?\s*$"""
+)
 _GO_REQUIRE_RE = re.compile(r"^require\s+(\S+)\s+(v\d\S*?)(?:\s+//.*)?$")
 _GO_EXCLUDE_RE = re.compile(r"^exclude\s+(\S+)\s+(v\d\S*?)(?:\s+//.*)?$")
 _GO_EXCLUDE_ENTRY_RE = re.compile(r"^\S+\s+v\d\S*?(?:\s+//.*)?$")
@@ -798,6 +804,7 @@ def _is_stack_dependency_path(path: str) -> bool:
         or fnmatch.fnmatchcase(name, "*requirements*.in")
         or fnmatch.fnmatchcase(name, "constraints*.txt")
         or fnmatch.fnmatchcase(name, "constraints*.in")
+        or _is_requirements_directory_manifest(path)
         or name
         in {
             "package.json",
@@ -831,6 +838,18 @@ def _is_requirements_manifest_basename(name: str) -> bool:
     )
 
 
+def _is_requirements_directory_manifest(path: str) -> bool:
+    if not isinstance(path, str):
+        return False
+    segments = path.split("/")
+    if len(segments) < 2 or "requirements" not in segments[:-1]:
+        return False
+    name = segments[-1]
+    if not name or not name.lower().endswith((".txt", ".in")):
+        return False
+    return bool(name[:-4].strip())
+
+
 def _is_major_update_manifest_basename(name: str) -> bool:
     if _is_requirements_manifest_basename(name):
         return True
@@ -841,6 +860,8 @@ def _is_major_update_manifest(path: str) -> bool:
     if _is_bench_task_fixture(path):
         return False
     if path in MAJOR_UPDATE_EXACT_PATHS:
+        return True
+    if _is_requirements_directory_manifest(path):
         return True
     name = path.rsplit("/", 1)[-1]
     return _is_major_update_manifest_basename(name)
@@ -938,10 +959,12 @@ def validate_policy(doc) -> tuple[dict | None, str | None]:
         timeout_seconds = raw.get("timeout_seconds", 1800)
         if not _is_int(timeout_seconds) or timeout_seconds <= 0:
             return None, f"checks[{index}].timeout_seconds must be a positive integer"
-        if timeout_seconds > LEASE_TTL_SECONDS:
+        if timeout_seconds > LEASE_TTL_SECONDS - CHECK_TIMEOUT_HEADROOM_SECONDS:
             return None, (
                 f"checks[{index}].timeout_seconds must not exceed "
-                f"{LEASE_TTL_SECONDS} (the lease TTL)"
+                f"{LEASE_TTL_SECONDS - CHECK_TIMEOUT_HEADROOM_SECONDS} "
+                f"(leave {CHECK_TIMEOUT_HEADROOM_SECONDS}s headroom below the "
+                f"{LEASE_TTL_SECONDS}s lease TTL)"
             )
         checks.append(
             {
@@ -3889,27 +3912,36 @@ def _npm_lock_package_name(path: str) -> str:
 
 
 class _DependencyPairs(dict):
-    """Dependency pair map with lockfile source provenance in `sources`.
+    """Dependency pair map with per-version provenance and pnpm edge records.
 
-    dict equality ignores `sources`, so existing callers comparing a parsed
-    pair map to a plain dict are unaffected; provenance is compared separately.
+    dict equality ignores `provenance` and `edges`, so existing callers
+    comparing a parsed pair map to a plain dict are unaffected; provenance and
+    edges are compared separately.
     """
 
     def __init__(self, values=None):
         super().__init__(values or {})
-        self.sources: dict[str, list[str]] = {}
+        self.provenance: dict[str, dict[object, list[str]]] = {}
+        self.edges: dict[str, dict[str, str]] = {}
 
-    def record_source(self, name: str, source: str | None) -> None:
+    def record_source(self, name: str, version, source: str | None) -> None:
         if not source:
             return
-        bucket = self.sources.setdefault(name, [])
+        per_name = self.provenance.setdefault(name, {})
+        bucket = per_name.setdefault(version, [])
         if source not in bucket:
             bucket.append(source)
 
     def copy_sources(self, other) -> None:
-        for name, values in getattr(other, "sources", {}).items():
-            for source in values:
-                self.record_source(name, source)
+        for name, versions in getattr(other, "provenance", {}).items():
+            for version, values in versions.items():
+                for source in values:
+                    self.record_source(name, version, source)
+
+    def record_edge(self, snapshot_key: str | None, dependency: str, version: str) -> None:
+        if not snapshot_key or not dependency or not version:
+            return
+        self.edges.setdefault(snapshot_key, {})[dependency] = version
 
 
 def _canonical_lock_source_text(text: str) -> str:
@@ -3958,11 +3990,166 @@ def _canonical_lock_source(source) -> str | None:
     return None
 
 
+def _file_source_parts(source):
+    """(is_absolute, normalized_path) for a file: URL, else None."""
+    if not isinstance(source, str):
+        return None
+    text = source.strip()
+    if text[:5].lower() != "file:":
+        return None
+    path = text[5:].strip()
+    if not path:
+        return None
+    normalized = posixpath.normpath(path)
+    if normalized in ("", "."):
+        return None
+    return (normalized.startswith("/"), normalized.lstrip("/"))
+
+
+def _lock_source_matches(left: str, right: str) -> bool:
+    if left == right:
+        return True
+    left_file = _file_source_parts(left)
+    right_file = _file_source_parts(right)
+    if left_file is None or right_file is None:
+        return False
+    left_abs, left_path = left_file
+    right_abs, right_path = right_file
+    if left_abs == right_abs:
+        return left_path == right_path
+    abs_path = left_path if left_abs else right_path
+    rel_path = right_path if left_abs else left_path
+    rel_tail = rel_path
+    while rel_tail.startswith("./"):
+        rel_tail = rel_tail[2:]
+    while rel_tail.startswith("../"):
+        rel_tail = rel_tail[3:]
+    rel_tail = rel_tail.strip("/")
+    if not rel_tail:
+        return False
+    return abs_path == rel_tail or abs_path.endswith("/" + rel_tail)
+
+
+def _source_sets_match(left, right) -> bool:
+    left_set = set(left or ())
+    right_set = set(right or ())
+    if left_set == right_set:
+        return True
+    if not left_set or not right_set:
+        return False
+    return all(
+        any(_lock_source_matches(item, other) for other in right_set)
+        for item in left_set
+    ) and all(
+        any(_lock_source_matches(item, other) for other in left_set)
+        for item in right_set
+    )
+
+
+def _provenance_maps_match(old_map, new_map) -> bool:
+    for key in set(old_map) | set(new_map):
+        left = old_map.get(key, ())
+        right = new_map.get(key, ())
+        if key is None and (not left or not right):
+            # A versionless manifest form without a URL/git source on one
+            # side is not a source switch; URL-to-relative-path acceptances
+            # stay clean while two protocol/alias sources still compare.
+            continue
+        if not _source_sets_match(left, right):
+            return False
+    return True
+
+
+_MANIFEST_URL_SOURCE_PREFIXES = (
+    "git+",
+    "git:",
+    "github:",
+    "gitlab:",
+    "bitbucket:",
+    "http://",
+    "https://",
+    "file:",
+)
+
+
+def _manifest_url_source(spec) -> str | None:
+    if not isinstance(spec, str):
+        return None
+    text = spec.strip()
+    if text.lower().startswith(_MANIFEST_URL_SOURCE_PREFIXES):
+        return _canonical_lock_source(text)
+    return None
+
+
+def _inline_dep_source(spec):
+    """(canonical_source, bad) for a manifest inline dependency table."""
+    if not isinstance(spec, dict):
+        return None, False
+    fields = {}
+    bad = False
+    for key in ("git", "url", "branch", "tag", "rev", "subdirectory"):
+        if key in spec:
+            value = spec[key]
+            if not isinstance(value, str) or not value.strip():
+                bad = True
+                continue
+            fields[key] = value
+    if "git" not in fields and "url" not in fields:
+        return None, bad
+    return _canonical_lock_source(fields), bad
+
+
+def _direct_url_payload_source(payload: str) -> str | None:
+    text = payload.strip().strip("'\"")
+    scheme_match = re.match(r"^([A-Za-z][A-Za-z0-9+.\-]*):", text)
+    if not scheme_match:
+        return None
+    scheme = scheme_match.group(1).lower()
+    if scheme in _REQ_DIRECT_URL_SCHEMES or scheme in ("git", "hg", "svn", "bzr"):
+        return _canonical_lock_source(text)
+    return None
+
+
+def _python_spec_source(spec_text) -> str | None:
+    if not isinstance(spec_text, str):
+        return None
+    source = _manifest_url_source(spec_text)
+    if source:
+        return source
+    match = _REQ_URL_RE.match(spec_text.strip())
+    if match:
+        return _direct_url_payload_source(match.group("payload"))
+    return None
+
+
+def _requirement_item_source(item) -> str | None:
+    if not isinstance(item, str):
+        return None
+    text = _strip_requirement_comment(item.strip())
+    if not text:
+        return None
+    text = text.split(";", 1)[0].strip()
+    if not text or text.startswith("-"):
+        return None
+    match = _REQ_URL_RE.match(text)
+    if match:
+        return _direct_url_payload_source(match.group("payload"))
+    scheme_match = re.match(r"^([A-Za-z][A-Za-z0-9+.\-]*):", text)
+    if scheme_match and (
+        scheme_match.group(1).lower() in _REQ_DIRECT_URL_SCHEMES
+        or scheme_match.group(1).lower() in ("git", "hg", "svn", "bzr")
+    ):
+        return _canonical_lock_source(text)
+    return None
+
+
 def _compare_dependency_maps(old_pairs, new_pairs, *, strict_identity: bool = False):
     """Compare name -> versions maps structurally; return (major, unparseable)."""
     major = False
-    old_sources = getattr(old_pairs, "sources", None) or {}
-    new_sources = getattr(new_pairs, "sources", None) or {}
+    old_sources = getattr(old_pairs, "provenance", None) or {}
+    new_sources = getattr(new_pairs, "provenance", None) or {}
+    old_edges = getattr(old_pairs, "edges", None) or {}
+    new_edges = getattr(new_pairs, "edges", None) or {}
     for dep_name, new_raw in new_pairs.items():
         old_raw = old_pairs.get(dep_name)
         if old_raw is None:
@@ -3978,15 +4165,28 @@ def _compare_dependency_maps(old_pairs, new_pairs, *, strict_identity: bool = Fa
             major = True
         elif _versions_have_major_increase(old_versions, new_versions):
             major = True
-        if set(old_versions) == set(new_versions):
-            # Only matching versions are a source-switch comparison: a
-            # resolved URL or wheel path can embed the version, so an
-            # ordinary version bump must not read as a source change. A
-            # source present on only one side also counts as a switch.
-            old_provenance = set(old_sources.get(dep_name, ()))
-            new_provenance = set(new_sources.get(dep_name, ()))
-            if old_provenance != new_provenance:
+        old_set = set(old_versions)
+        new_set = set(new_versions)
+        old_dep_sources = old_sources.get(dep_name, {})
+        new_dep_sources = new_sources.get(dep_name, {})
+        if old_set == new_set:
+            # Matching version sets compare every provenance key (including
+            # versionless protocol entries). A resolved URL or wheel path can
+            # embed the version, so an ordinary version bump must not read as
+            # a source change.
+            if not _provenance_maps_match(old_dep_sources, new_dep_sources):
                 major = True
+        else:
+            # When a duplicate version entry changes the version set, shared
+            # versions still carry comparable provenance; a source switch on
+            # a shared version cannot be masked by the added duplicate.
+            for shared_version in old_set & new_set:
+                if not _source_sets_match(
+                    old_dep_sources.get(shared_version, ()),
+                    new_dep_sources.get(shared_version, ()),
+                ):
+                    major = True
+                    break
     old_versioned = {
         name for name, values in old_pairs.items() if any(v is not None for v in values)
     }
@@ -4006,6 +4206,9 @@ def _compare_dependency_maps(old_pairs, new_pairs, *, strict_identity: bool = Fa
         and (new_versionless_only - set(old_pairs))
     ):
         unparseable = True
+    for snapshot_key in set(old_edges) & set(new_edges):
+        if old_edges[snapshot_key] != new_edges[snapshot_key]:
+            unparseable = True
     if strict_identity:
         old_only = old_versioned - new_versioned
         new_only = new_versioned - old_versioned
@@ -4123,7 +4326,7 @@ def _parse_npm_content(text: str):
         return {}, True
     if not isinstance(doc, dict):
         return {}, True
-    pairs: dict[str, list[str | None]] = {}
+    pairs = _DependencyPairs()
     bad = False
 
     def add_dep(name, spec):
@@ -4137,6 +4340,13 @@ def _parse_npm_content(text: str):
             return
         real_name = _npm_alias_target(spec) or name.strip().lower()
         pairs.setdefault(real_name, []).append(version)
+        source = _manifest_url_source(spec)
+        if source:
+            pairs.record_source(real_name, version, source)
+        elif version is None and _npm_alias_target(spec) is not None:
+            pairs.record_source(
+                real_name, None, _canonical_lock_source(spec)
+            )
 
     def add_overrides(table, parent=None):
         nonlocal bad
@@ -4230,31 +4440,39 @@ def _npm_lock_path_key(value: str) -> str:
 def _npm_lock_path_is_canonical(value: str) -> bool:
     """True when a package-lock path key is a canonical posix path.
 
-    Rejects ``.``/``..``/empty segments, backslashes, leading or trailing
-    slashes, non-lowercase ``node_modules`` markers and uppercase package
-    names under ``node_modules``.
+    Rejects ``.``/empty segments, backslashes, leading or trailing slashes,
+    non-normalized parent segments, non-lowercase ``node_modules`` markers and
+    uppercase package names under every ``node_modules`` segment. Leading
+    parent-relative ``..`` segments are data-only lock paths and allowed.
     """
     if not isinstance(value, str):
         return False
     text = value.strip()
     if not text or "\\" in text or text.startswith("/") or text.endswith("/"):
         return False
+    if text != posixpath.normpath(text):
+        return False
     segments = text.split("/")
-    if any(segment in ("", ".", "..") for segment in segments):
+    if any(segment in ("", ".") for segment in segments):
+        return False
+    if all(segment == ".." for segment in segments):
         return False
     for segment in segments:
         if segment.lower() == "node_modules" and segment != "node_modules":
             return False
-    node_modules_index = max(
-        (index for index, segment in enumerate(segments) if segment == "node_modules"),
-        default=-1,
-    )
-    if node_modules_index == len(segments) - 1:
-        return False
-    if node_modules_index != -1:
-        remainder = segments[node_modules_index + 1 :]
-        name_segments = remainder[:2] if remainder[0].startswith("@") else remainder[:1]
-        if any(segment != segment.lower() for segment in name_segments):
+    for index, segment in enumerate(segments):
+        if segment != "node_modules":
+            continue
+        remainder = segments[index + 1 :]
+        if not remainder:
+            return False
+        if remainder[0].startswith("@"):
+            if len(remainder) < 2:
+                return False
+            name_segments = remainder[:2]
+        else:
+            name_segments = remainder[:1]
+        if any(part != part.lower() for part in name_segments):
             return False
     return True
 
@@ -4518,7 +4736,7 @@ def _parse_npm_lock_content(text: str, *, prior=None):
                 bad = True
             elif isinstance(resolved, str):
                 packages_pairs.record_source(
-                    name, _canonical_lock_source(resolved)
+                    name, parsed, _canonical_lock_source(resolved)
                 )
     elif prior is not None and len(prior) >= 3:
         prior_link_entries = prior[2]
@@ -4571,6 +4789,7 @@ def _parse_npm_lock_content(text: str, *, prior=None):
                             elif isinstance(resolved, str):
                                 dependencies_pairs.record_source(
                                     pair_name,
+                                    parsed,
                                     _canonical_lock_source(resolved),
                                 )
                             if parsed is None and version.strip().lower().startswith(
@@ -4584,7 +4803,15 @@ def _parse_npm_lock_content(text: str, *, prior=None):
                                     if protocol_source not in bucket:
                                         bucket.append(protocol_source)
                                     dependencies_pairs.record_source(
-                                        pair_name, protocol_source
+                                        pair_name, None, protocol_source
+                                    )
+                            elif parsed is None and _npm_alias_target(
+                                version
+                            ) is not None:
+                                alias_source = _canonical_lock_source(version)
+                                if alias_source:
+                                    dependencies_pairs.record_source(
+                                        pair_name, None, alias_source
                                     )
                 if "dependencies" in entry:
                     walk(entry.get("dependencies"))
@@ -4597,6 +4824,7 @@ def _parse_npm_lock_content(text: str, *, prior=None):
         merged.copy_sources(packages_pairs)
         for name, values in dependencies_pairs.items():
             legacy_protocol = dependencies_protocol_sources.get(name, [])
+            suppress_protocol_none = False
             if name in packages_pairs:
                 legacy_versions = [
                     value for value in values if value is not None
@@ -4606,14 +4834,24 @@ def _parse_npm_lock_content(text: str, *, prior=None):
                 ):
                     bad = True
                 existing = merged.setdefault(name, [])
-                package_sources = set(packages_pairs.sources.get(name, ()))
+                package_sources = [
+                    source
+                    for source_values in packages_pairs.provenance.get(
+                        name, {}
+                    ).values()
+                    for source in source_values
+                ]
                 # The v2 legacy protocol entry duplicates the packages
                 # entry's provenance; drop its None sentinel only when the
-                # canonical sources are equal, so a v2-v3 regeneration stays
+                # canonical sources match, so a v2-v3 regeneration stays
                 # clean while a genuine protocol switch still flags.
-                suppress_protocol_none = bool(legacy_protocol) and set(
-                    legacy_protocol
-                ) <= package_sources
+                suppress_protocol_none = bool(legacy_protocol) and all(
+                    any(
+                        _lock_source_matches(source, package_source)
+                        for package_source in package_sources
+                    )
+                    for source in legacy_protocol
+                )
                 for version in values:
                     if version is None and suppress_protocol_none:
                         continue
@@ -4621,10 +4859,13 @@ def _parse_npm_lock_content(text: str, *, prior=None):
                         existing.append(version)
             else:
                 merged[name] = list(values)
-            for source in dependencies_pairs.sources.get(name, ()):
-                merged.record_source(name, source)
-            for source in legacy_protocol:
-                merged.record_source(name, source)
+            for version_key, source_values in dependencies_pairs.provenance.get(
+                name, {}
+            ).items():
+                if version_key is None and suppress_protocol_none:
+                    continue
+                for source in source_values:
+                    merged.record_source(name, version_key, source)
         pairs = merged
     elif has_packages:
         pairs = packages_pairs
@@ -4644,7 +4885,7 @@ def _parse_cargo_content(text: str):
         return {}, True
     if not isinstance(doc, dict):
         return {}, True
-    pairs: dict[str, list[str | None]] = {}
+    pairs = _DependencyPairs()
     bad = False
 
     def add_table(table):
@@ -4665,6 +4906,9 @@ def _parse_cargo_content(text: str):
             elif isinstance(spec, dict):
                 if any(field not in _INLINE_DEP_KEYS for field in spec):
                     bad = True
+                source, source_bad = _inline_dep_source(spec)
+                if source_bad:
+                    bad = True
                 if "package" in spec:
                     package_name = spec.get("package")
                     if not isinstance(package_name, str) or not package_name.strip():
@@ -4681,8 +4925,10 @@ def _parse_cargo_content(text: str):
                         bad = True
                         continue
                     pairs.setdefault(key, []).append(version)
+                    pairs.record_source(key, version, source)
                 else:
                     pairs.setdefault(key, []).append(None)
+                    pairs.record_source(key, None, source)
             else:
                 bad = True
 
@@ -4727,6 +4973,7 @@ def _parse_cargo_content(text: str):
                     continue
                 key = raw_key.strip()
                 has_key_version = False
+                key_version = None
                 if ":" in key:
                     name, version_text = key.rsplit(":", 1)
                     name = _cargo_dep_name(name)
@@ -4736,6 +4983,7 @@ def _parse_cargo_content(text: str):
                         bad = True
                         continue
                     pairs.setdefault(name, []).append(version)
+                    key_version = version
                     has_key_version = True
                 else:
                     name = _cargo_dep_name(key)
@@ -4748,6 +4996,9 @@ def _parse_cargo_content(text: str):
                 elif isinstance(spec, dict):
                     if any(field not in _INLINE_DEP_KEYS for field in spec):
                         bad = True
+                    source, source_bad = _inline_dep_source(spec)
+                    if source_bad:
+                        bad = True
                     if "version" in spec:
                         version_spec = spec.get("version")
                         if not isinstance(version_spec, str):
@@ -4758,8 +5009,12 @@ def _parse_cargo_content(text: str):
                             bad = True
                             continue
                         pairs.setdefault(name, []).append(version)
+                        pairs.record_source(name, version, source)
                     elif not has_key_version:
                         pairs.setdefault(name, []).append(None)
+                        pairs.record_source(name, None, source)
+                    elif source:
+                        pairs.record_source(name, key_version, source)
                 else:
                     bad = True
     return pairs, bad
@@ -4800,7 +5055,7 @@ def _parse_cargo_lock_content(text: str):
         if source is not None and not isinstance(source, str):
             bad = True
         elif isinstance(source, str):
-            pairs.record_source(dep_key, _canonical_lock_source(source))
+            pairs.record_source(dep_key, parsed, _canonical_lock_source(source))
     return pairs, bad
 
 
@@ -4823,9 +5078,16 @@ def _lock_header_name(selector: str) -> str | None:
 
 
 def _parse_yarn_content(text: str):
-    pairs: dict[str, list[str | None]] = {}
+    pairs = _DependencyPairs()
     bad = False
-    state = {"name": None, "version": None, "saw_version": False, "indent": 0}
+    state = {
+        "name": None,
+        "version": None,
+        "saw_version": False,
+        "resolved": None,
+        "saw_resolved": False,
+        "indent": 0,
+    }
     header_indent = None
     metadata_indent = None
 
@@ -4836,9 +5098,17 @@ def _parse_yarn_content(text: str):
                 bad = True
             else:
                 pairs.setdefault(state["name"], []).append(state["version"])
+                if state["resolved"]:
+                    pairs.record_source(
+                        state["name"],
+                        state["version"],
+                        _canonical_lock_source(state["resolved"]),
+                    )
         state["name"] = None
         state["version"] = None
         state["saw_version"] = False
+        state["resolved"] = None
+        state["saw_resolved"] = False
 
     for raw_line in text.splitlines():
         if not raw_line.strip() or raw_line.lstrip().startswith("#"):
@@ -4880,6 +5150,18 @@ def _parse_yarn_content(text: str):
             bad = True
             continue
         if indent != state["indent"] + 2:
+            continue
+        resolved_match = _YARN_RESOLVED_RE.match(stripped)
+        if resolved_match:
+            if state["saw_resolved"]:
+                bad = True
+            else:
+                value = resolved_match.group(1).strip()
+                if not value:
+                    bad = True
+                else:
+                    state["resolved"] = value
+                state["saw_resolved"] = True
             continue
         match = _YARN_VERSION_RE.match(stripped)
         if match is None:
@@ -5071,11 +5353,29 @@ def _pnpm_package_header(key: str):
     return name, version, True, False
 
 
+def _pnpm_resolution_source(value: str) -> str | None:
+    text = value.strip()
+    if not text.startswith("{") or not text.endswith("}"):
+        return None
+    fields = {}
+    for part in _pnpm_split_inline_list(text[1:-1]):
+        if ":" not in part:
+            continue
+        key, _, raw = part.partition(":")
+        source_key = _strip_pnpm_quotes(key.strip()).lower()
+        fields[source_key] = _strip_pnpm_quotes(raw.strip())
+    if not fields:
+        return None
+    return _canonical_lock_source(fields)
+
+
 def _parse_pnpm_content(text: str):
-    pairs: dict[str, list[str | None]] = {}
+    pairs = _DependencyPairs()
     bad = False
     section = None
     current = None
+    current_key = None
+    current_sources = []
     package_indent = None
     importer_indent = None
     deps_section_indent = None
@@ -5101,16 +5401,23 @@ def _parse_pnpm_content(text: str):
     top_level_seen = False
 
     def finish_package():
-        nonlocal current, bad, package_block_indent, package_block_list
+        nonlocal current, current_key, current_sources
+        nonlocal bad, package_block_indent, package_block_list
         nonlocal package_block_key
         if current is not None:
             name, version, _indent, provided = current
+            if current_key:
+                pairs.edges.setdefault(current_key, {})
             if name is not None:
                 if version is None and not provided:
                     bad = True
                 else:
                     pairs.setdefault(name, []).append(version)
+                    for source in current_sources:
+                        pairs.record_source(name, version, source)
         current = None
+        current_key = None
+        current_sources = []
         package_block_indent = None
         package_block_list = False
         package_block_key = None
@@ -5639,6 +5946,7 @@ def _parse_pnpm_content(text: str):
                 finish_package()
                 package_indent = indent
                 current = [name, version, indent, descriptor_provided]
+                current_key = key
                 if malformed:
                     bad = True
                 continue
@@ -5660,6 +5968,7 @@ def _parse_pnpm_content(text: str):
                     finish_package()
                     package_indent = indent
                     current = [name, version, indent, True]
+                    current_key = _strip_pnpm_quotes(inline_empty.group("key"))
                     continue
             match = _KEY_VALUE_RE.match(stripped)
             if match:
@@ -5674,6 +5983,7 @@ def _parse_pnpm_content(text: str):
                             finish_package()
                             package_indent = indent
                             current = [name, version, indent, True]
+                            current_key = _strip_pnpm_quotes(match.group(1))
                             continue
                     bad = True
                     continue
@@ -5687,6 +5997,16 @@ def _parse_pnpm_content(text: str):
                     bad = True
                     continue
                 if direct_package_field:
+                    if key == "resolution":
+                        resolution_source = _pnpm_resolution_source(value)
+                        if resolution_source:
+                            current_sources.append(resolution_source)
+                    elif key == "tarball":
+                        tarball_source = _canonical_lock_source(
+                            _strip_pnpm_quotes(value)
+                        )
+                        if tarball_source:
+                            current_sources.append(tarball_source)
                     package_block_indent = None
                     package_block_list = False
                     package_block_key = None
@@ -5711,6 +6031,29 @@ def _parse_pnpm_content(text: str):
                     and (not key or value.startswith(("{", "[")))
                 ):
                     bad = True
+                    continue
+                if (
+                    package_block_key in _PNPM_PACKAGE_DEP_FIELDS
+                    and package_block_indent is not None
+                    and indent == package_block_indent + 2
+                    and key != "version"
+                ):
+                    clean_edge = _pnpm_strip_peer_suffix(value)
+                    if not key or not clean_edge:
+                        bad = True
+                    else:
+                        pairs.record_edge(current_key, key, clean_edge)
+                    continue
+                if (
+                    package_block_key == "resolution"
+                    and package_block_indent is not None
+                    and indent == package_block_indent + 2
+                ):
+                    resolution_value = _strip_pnpm_quotes(value)
+                    if resolution_value:
+                        current_sources.append(
+                            _canonical_lock_source({key: resolution_value})
+                        )
                     continue
                 if key == "version":
                     header_indent = current[2]
@@ -5760,7 +6103,7 @@ def _parse_toml_content(text: str):
         return {}, True
     if not isinstance(doc, dict):
         return {}, True
-    pairs: dict[str, list[str | None]] = {}
+    pairs = _DependencyPairs()
     bad = False
 
     def add_spec(name, value):
@@ -5773,10 +6116,18 @@ def _parse_toml_content(text: str):
             if not ok:
                 bad = True
                 return
-            pairs.setdefault(_python_dist_name(name), []).append(version)
+            dist_name = _python_dist_name(name)
+            pairs.setdefault(dist_name, []).append(version)
+            pairs.record_source(
+                dist_name, version, _python_spec_source(value)
+            )
         elif isinstance(value, dict):
             if any(field not in _INLINE_DEP_KEYS for field in value):
                 bad = True
+            source, source_bad = _inline_dep_source(value)
+            if source_bad:
+                bad = True
+            dist_name = _python_dist_name(name)
             if "version" in value:
                 version_spec = value.get("version")
                 if not isinstance(version_spec, str):
@@ -5786,9 +6137,11 @@ def _parse_toml_content(text: str):
                 if not ok:
                     bad = True
                     return
-                pairs.setdefault(_python_dist_name(name), []).append(version)
+                pairs.setdefault(dist_name, []).append(version)
+                pairs.record_source(dist_name, version, source)
             else:
-                pairs.setdefault(_python_dist_name(name), []).append(None)
+                pairs.setdefault(dist_name, []).append(None)
+                pairs.record_source(dist_name, None, source)
         else:
             bad = True
 
@@ -5803,8 +6156,10 @@ def _parse_toml_content(text: str):
                 if not ok:
                     bad = True
                     continue
+                source = _requirement_item_source(item)
                 for name, version in parsed:
                     pairs.setdefault(name, []).append(version)
+                    pairs.record_source(name, version, source)
             elif isinstance(item, dict):
                 if set(item.keys()) <= {"include-group"} and isinstance(
                     item.get("include-group"), str
@@ -6069,7 +6424,7 @@ def _parse_poetry_lock_content(text: str, *, uv: bool = False):
                 bad = True
         if is_local:
             pairs.setdefault(key, []).append(None)
-            pairs.record_source(key, source_identity)
+            pairs.record_source(key, None, source_identity)
             continue
         version = entry.get("version")
         if not isinstance(version, str):
@@ -6080,7 +6435,7 @@ def _parse_poetry_lock_content(text: str, *, uv: bool = False):
             bad = True
             continue
         pairs.setdefault(key, []).append(parsed)
-        pairs.record_source(key, source_identity)
+        pairs.record_source(key, parsed, source_identity)
     return pairs, bad
 
 

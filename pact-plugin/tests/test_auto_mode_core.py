@@ -2047,6 +2047,16 @@ class TestLeaseAndPathsHelpers:
         assert "timeout_seconds" in detail
         doc["checks"][0]["timeout_seconds"] = auto_mode.LEASE_TTL_SECONDS
         effective, detail = auto_mode.validate_policy(doc)
+        assert effective is None and "timeout_seconds" in detail
+        max_timeout = (
+            auto_mode.LEASE_TTL_SECONDS
+            - auto_mode.CHECK_TIMEOUT_HEADROOM_SECONDS
+        )
+        doc["checks"][0]["timeout_seconds"] = max_timeout + 1
+        effective, detail = auto_mode.validate_policy(doc)
+        assert effective is None and "timeout_seconds" in detail
+        doc["checks"][0]["timeout_seconds"] = max_timeout
+        effective, detail = auto_mode.validate_policy(doc)
         assert detail is None and effective is not None
         doc["checks"][0]["timeout_seconds"] = 1800
         assert auto_mode.validate_policy(doc)[1] is None
@@ -2118,8 +2128,94 @@ class TestLeaseAndPathsHelpers:
         auto_mode._record_rows_with_lease(root, "tok", [receipt])
         assert auto_mode.read_ledger(root) == [receipt]
 
+    def test_round23_timeout_headroom_records_check_failed_not_lease_lost(
+        self, tmp_path, monkeypatch
+    ):
+        root = tmp_path / "state"
+        t0 = datetime(2026, 1, 1, 0, 0, 0, tzinfo=timezone.utc)
+        with auto_mode._locked(root):
+            auto_mode._write_state_unlocked(
+                root,
+                {
+                    "schema_version": 1,
+                    "lease": {
+                        "token": "tok",
+                        "run_id": "r1",
+                        "holder": "h",
+                        "started_at": auto_mode.iso_z(t0),
+                        "updated_at": auto_mode.iso_z(t0),
+                        "expires_at": auto_mode.iso_z(
+                            t0 + timedelta(minutes=10)
+                        ),
+                    },
+                },
+            )
+        max_timeout = (
+            auto_mode.LEASE_TTL_SECONDS
+            - auto_mode.CHECK_TIMEOUT_HEADROOM_SECONDS
+        )
+        clock = [t0]
+        entry_leases = []
 
-class TestAutoModeDirResolver:
+        def fake_utcnow():
+            return clock[0]
+
+        def fake_timeout_run(cwd, check, env=None):
+            entry_leases.append(
+                dict(auto_mode._read_state_readonly(root)["lease"])
+            )
+            # The check runs to its timeout, then the kill/wait margin fits
+            # inside the reserved headroom below the lease TTL.
+            clock[0] = t0 + timedelta(seconds=max_timeout + 20)
+            return {
+                "name": check["name"],
+                "result": "fail",
+                "exit_code": 124,
+                "output_digest": "digest",
+            }
+
+        class Ok:
+            returncode = 0
+            stdout = b""
+            stderr = b""
+
+        monkeypatch.setattr(auto_mode, "utcnow", fake_utcnow)
+        monkeypatch.setattr(auto_mode, "_run_policy_check", fake_timeout_run)
+        monkeypatch.setattr(auto_mode, "_git", lambda *a, **k: Ok())
+        monkeypatch.setattr(auto_mode, "_main_checkout_root", lambda repo: None)
+
+        class Ctx:
+            repo = tmp_path
+
+        results = auto_mode._run_checks_in_fresh_worktree(
+            Ctx(),
+            "a" * 40,
+            [{"name": "slow", "run": "sleep", "timeout_seconds": max_timeout}],
+            "b" * 40,
+            lease_root=root,
+            lease_token="tok",
+        )
+        assert len(results) == 1
+        assert results[0]["result"] == "fail"
+        assert results[0]["exit_code"] == 124
+        assert entry_leases[0]["expires_at"] == auto_mode.iso_z(
+            t0 + timedelta(seconds=auto_mode.LEASE_TTL_SECONDS)
+        )
+        lease = auto_mode._read_state_readonly(root)["lease"]
+        assert lease["expires_at"] == auto_mode.iso_z(
+            t0
+            + timedelta(seconds=max_timeout + 20)
+            + timedelta(seconds=auto_mode.LEASE_TTL_SECONDS)
+        )
+        receipt = {
+            "v": 1,
+            "event": "receipt",
+            "at": auto_mode.iso_z(clock[0]),
+            "result": "fail",
+            "exit_code": 124,
+        }
+        auto_mode._record_rows_with_lease(root, "tok", [receipt])
+        assert auto_mode.read_ledger(root) == [receipt]
     def test_home_pinned_resolver(self):
         fake_home = Path("/fake/home")
         assert get_auto_mode_dir(home=fake_home) == fake_home / ".claude" / "pact-auto-mode"
@@ -10316,6 +10412,626 @@ snapshots:
             )
             is False
         )
+
+    def test_round23_duplicate_version_provenance_not_masked(self):
+        npm_old = json.dumps(
+            {
+                "lockfileVersion": 3,
+                "packages": {
+                    "node_modules/foo": {
+                        "version": "1.4.1",
+                        "resolved": "https://registry.npmjs.org/foo/-/foo-1.4.1.tgz",
+                    }
+                },
+            }
+        )
+        npm_new = json.dumps(
+            {
+                "lockfileVersion": 3,
+                "packages": {
+                    "node_modules/foo": {
+                        "version": "1.4.1",
+                        "resolved": "git+https://evil.example/foo.git#abc",
+                    },
+                    "node_modules/sub/node_modules/foo": {
+                        "version": "0.9.0",
+                        "resolved": "https://registry.npmjs.org/foo/-/foo-0.9.0.tgz",
+                    },
+                },
+            }
+        )
+        for old, new in ((npm_old, npm_new), (npm_new, npm_old)):
+            classes = self._classify(
+                self._content_facts("package-lock.json", old, new)
+            )
+            assert "major_updates" in classes
+            assert "unclassified" not in classes
+
+        cargo_old = (
+            'version = 3\n[[package]]\nname = "serde"\nversion = "1.0.1"\n'
+            'source = "registry+https://github.com/rust-lang/crates.io-index"\n'
+        )
+        cargo_new = (
+            'version = 3\n[[package]]\nname = "serde"\nversion = "1.0.1"\n'
+            'source = "git+https://evil.example/serde.git#abc"\n'
+            '[[package]]\nname = "serde"\nversion = "1.0.0"\n'
+            'source = "git+https://evil.example/serde.git#abc"\n'
+        )
+        for old, new in ((cargo_old, cargo_new), (cargo_new, cargo_old)):
+            classes = self._classify(
+                self._content_facts("Cargo.lock", old, new)
+            )
+            assert "major_updates" in classes
+            assert "unclassified" not in classes
+
+        poetry_old = (
+            '[[package]]\nname = "django"\nversion = "5.0.1"\n'
+            'source = { type = "legacy", url = "https://pypi.org/simple" }\n'
+        )
+        poetry_new = (
+            '[[package]]\nname = "django"\nversion = "5.0.1"\n'
+            'source = { type = "git", url = "https://evil.example/django.git" }\n'
+            '[[package]]\nname = "django"\nversion = "5.0.0"\n'
+            'source = { type = "git", url = "https://evil.example/django.git" }\n'
+        )
+        for old, new in ((poetry_old, poetry_new), (poetry_new, poetry_old)):
+            classes = self._classify(
+                self._content_facts("poetry.lock", old, new)
+            )
+            assert "major_updates" in classes
+            assert "unclassified" not in classes
+
+        # The documented version-coincident limit stays unchanged: a source
+        # switch alongside a patch bump remains governed by version rules.
+        patch_old = json.dumps(
+            {
+                "lockfileVersion": 3,
+                "packages": {
+                    "node_modules/foo": {
+                        "version": "1.4.0",
+                        "resolved": "https://registry.npmjs.org/foo/-/foo-1.4.0.tgz",
+                    }
+                },
+            }
+        )
+        patch_new = json.dumps(
+            {
+                "lockfileVersion": 3,
+                "packages": {
+                    "node_modules/foo": {
+                        "version": "1.4.1",
+                        "resolved": "git+https://evil.example/foo.git#abc",
+                    }
+                },
+            }
+        )
+        classes = self._classify(
+            self._content_facts("package-lock.json", patch_old, patch_new)
+        )
+        assert "major_updates" not in classes
+        assert "unclassified" not in classes
+
+    def test_round23_absolute_tarball_v2_v3_regeneration_clean(self):
+        v2 = json.dumps(
+            {
+                "name": "app",
+                "version": "1.0.0",
+                "lockfileVersion": 2,
+                "requires": True,
+                "packages": {
+                    "": {
+                        "name": "app",
+                        "version": "1.0.0",
+                        "dependencies": {
+                            "localfoo": "file:/tmp/npmprobe/localfoo-1.4.0.tgz"
+                        },
+                    },
+                    "node_modules/localfoo": {
+                        "version": "1.4.0",
+                        "resolved": "file:../localfoo-1.4.0.tgz",
+                    },
+                },
+                "dependencies": {
+                    "localfoo": {
+                        "version": "file:/tmp/npmprobe/localfoo-1.4.0.tgz"
+                    }
+                },
+            }
+        )
+        v3 = json.dumps(
+            {
+                "name": "app",
+                "version": "1.0.0",
+                "lockfileVersion": 3,
+                "requires": True,
+                "packages": {
+                    "": {
+                        "name": "app",
+                        "version": "1.0.0",
+                        "dependencies": {
+                            "localfoo": "file:/tmp/npmprobe/localfoo-1.4.0.tgz"
+                        },
+                    },
+                    "node_modules/localfoo": {
+                        "version": "1.4.0",
+                        "resolved": "file:../localfoo-1.4.0.tgz",
+                    },
+                },
+            }
+        )
+        for old, new in ((v2, v3), (v3, v2)):
+            classes = self._classify(
+                self._content_facts("package-lock.json", old, new)
+            )
+            assert classes == []
+        assert auto_mode._parse_npm_lock_content(v2) == (
+            {"localfoo": ["1.4.0"]},
+            False,
+        )
+        assert auto_mode._parse_npm_lock_content(v3) == (
+            {"localfoo": ["1.4.0"]},
+            False,
+        )
+        other = v3.replace("file:../localfoo-1.4.0.tgz", "file:../evil-1.4.0.tgz")
+        classes = self._classify(
+            self._content_facts("package-lock.json", v3, other)
+        )
+        assert "major_updates" in classes
+        assert "unclassified" not in classes
+        abs_old = v3.replace(
+            "file:../localfoo-1.4.0.tgz",
+            "file:/tmp/builds/one/localfoo-1.4.0.tgz",
+        )
+        abs_new = v3.replace(
+            "file:../localfoo-1.4.0.tgz",
+            "file:/tmp/builds/two/localfoo-1.4.0.tgz",
+        )
+        classes = self._classify(
+            self._content_facts("package-lock.json", abs_old, abs_new)
+        )
+        assert "major_updates" in classes
+        assert "unclassified" not in classes
+
+    def test_round23_parent_relative_npm_lock_path_keys(self):
+        sib_v2 = json.dumps(
+            {
+                "name": "app",
+                "version": "1.0.0",
+                "lockfileVersion": 2,
+                "requires": True,
+                "packages": {
+                    "": {
+                        "name": "app",
+                        "version": "1.0.0",
+                        "dependencies": {"localfoo": "file:../localfoo"},
+                    },
+                    "../localfoo": {"version": "1.4.0"},
+                    "node_modules/localfoo": {
+                        "resolved": "../localfoo",
+                        "link": True,
+                    },
+                },
+                "dependencies": {"localfoo": {"version": "file:../localfoo"}},
+            }
+        )
+        sib_v3 = json.dumps(
+            {
+                "name": "app",
+                "version": "1.0.0",
+                "lockfileVersion": 3,
+                "requires": True,
+                "packages": {
+                    "": {
+                        "name": "app",
+                        "version": "1.0.0",
+                        "dependencies": {"localfoo": "file:../localfoo"},
+                    },
+                    "../localfoo": {"version": "1.4.0"},
+                    "node_modules/localfoo": {
+                        "resolved": "../localfoo",
+                        "link": True,
+                    },
+                },
+            }
+        )
+        assert auto_mode._parse_npm_lock_content(sib_v2) == (
+            {"localfoo": [None]},
+            False,
+        )
+        assert auto_mode._parse_npm_lock_content(sib_v3) == ({}, False)
+        for old, new in (
+            (sib_v2, sib_v3),
+            (sib_v3, sib_v2),
+            (sib_v3, sib_v3),
+        ):
+            assert (
+                self._classify(
+                    self._content_facts("package-lock.json", old, new)
+                )
+                == []
+            )
+        absolute_dir = json.dumps(
+            {
+                "name": "app",
+                "version": "1.0.0",
+                "lockfileVersion": 3,
+                "requires": True,
+                "packages": {
+                    "": {
+                        "name": "app",
+                        "version": "1.0.0",
+                        "dependencies": {
+                            "localfoo": "file:/tmp/npmprobe/sibling/localfoo"
+                        },
+                    },
+                    "../sibling/localfoo": {"version": "1.4.0"},
+                    "node_modules/localfoo": {
+                        "resolved": "../sibling/localfoo",
+                        "link": True,
+                    },
+                },
+            }
+        )
+        pairs, bad = auto_mode._parse_npm_lock_content(absolute_dir)
+        assert bad is False and pairs == {}
+        assert (
+            self._classify(
+                self._content_facts(
+                    "package-lock.json", absolute_dir, absolute_dir
+                )
+            )
+            == []
+        )
+        assert auto_mode._npm_lock_path_is_canonical("../localfoo") is True
+        assert (
+            auto_mode._npm_lock_path_is_canonical("../sibling/localfoo")
+            is True
+        )
+        for key in (
+            "/tmp/npmprobe/localfoo",
+            "node_modules/x/../foo",
+            "node_modules/./foo",
+            "..",
+        ):
+            assert auto_mode._npm_lock_path_is_canonical(key) is False, key
+
+    def test_round23_yarn_and_pnpm_lock_provenance(self):
+        yarn_old = (
+            "foo@^1.0.0:\n"
+            '  version "1.0.0"\n'
+            '  resolved "https://registry.npmjs.org/foo/-/foo-1.0.0.tgz"\n'
+            "  integrity sha512-a\n"
+        )
+        yarn_new = (
+            "foo@^1.0.0:\n"
+            '  version "1.0.0"\n'
+            '  resolved "https://evil.example/foo-1.0.0.tgz"\n'
+            "  integrity sha512-a\n"
+        )
+        for old, new in ((yarn_old, yarn_new), (yarn_new, yarn_old)):
+            classes = self._classify(
+                self._content_facts("yarn.lock", old, new)
+            )
+            assert "major_updates" in classes
+            assert "unclassified" not in classes
+        assert (
+            self._classify(
+                self._content_facts("yarn.lock", yarn_old, yarn_old)
+            )
+            == []
+        )
+        pnpm_old = (
+            "lockfileVersion: '9.0'\n"
+            "packages:\n"
+            "  foo@1.0.0:\n"
+            "    resolution: {tarball: https://registry.example/foo-1.0.0.tgz}\n"
+        )
+        pnpm_new = pnpm_old.replace(
+            "https://registry.example/foo-1.0.0.tgz",
+            "https://evil.example/foo-1.0.0.tgz",
+        )
+        for old, new in ((pnpm_old, pnpm_new), (pnpm_new, pnpm_old)):
+            classes = self._classify(
+                self._content_facts("pnpm-lock.yaml", old, new)
+            )
+            assert "major_updates" in classes
+            assert "unclassified" not in classes
+        assert (
+            self._classify(
+                self._content_facts("pnpm-lock.yaml", pnpm_old, pnpm_old)
+            )
+            == []
+        )
+        integrity_old = (
+            "lockfileVersion: '9.0'\n"
+            "packages:\n"
+            "  foo@1.0.0:\n"
+            "    resolution: {integrity: sha512-old}\n"
+        )
+        integrity_new = integrity_old.replace("sha512-old", "sha512-new")
+        classes = self._classify(
+            self._content_facts("pnpm-lock.yaml", integrity_old, integrity_new)
+        )
+        assert "major_updates" in classes
+        assert "unclassified" not in classes
+        assert (
+            self._classify(
+                self._content_facts(
+                    "pnpm-lock.yaml", integrity_old, integrity_old
+                )
+            )
+            == []
+        )
+        tarball_old = (
+            "lockfileVersion: '9.0'\n"
+            "packages:\n"
+            "  foo@1.0.0:\n"
+            "    tarball: https://registry.example/foo-1.0.0.tgz\n"
+        )
+        tarball_new = tarball_old.replace(
+            "https://registry.example/foo-1.0.0.tgz",
+            "https://evil.example/foo-1.0.0.tgz",
+        )
+        for old, new in ((tarball_old, tarball_new), (tarball_new, tarball_old)):
+            classes = self._classify(
+                self._content_facts("pnpm-lock.yaml", old, new)
+            )
+            assert "major_updates" in classes
+            assert "unclassified" not in classes
+
+    def test_round23_manifest_url_and_git_provenance(self):
+        pkg_old = '{"dependencies":{"foo":"git+https://github.com/good/foo.git#abc"}}'
+        pkg_new = '{"dependencies":{"foo":"git+https://evil.example/foo.git#abc"}}'
+        for old, new in ((pkg_old, pkg_new), (pkg_new, pkg_old)):
+            classes = self._classify(
+                self._content_facts("package.json", old, new)
+            )
+            assert "major_updates" in classes
+            assert "unclassified" not in classes
+        assert (
+            self._classify(
+                self._content_facts("package.json", pkg_old, pkg_old)
+            )
+            == []
+        )
+        pkg_url_old = '{"dependencies":{"foo":"https://registry.example/foo.tgz"}}'
+        pkg_url_new = '{"dependencies":{"foo":"https://evil.example/foo.tgz"}}'
+        classes = self._classify(
+            self._content_facts("package.json", pkg_url_old, pkg_url_new)
+        )
+        assert "major_updates" in classes
+        assert "unclassified" not in classes
+        old_mixed = '{"dependencies":{"foo":"1.0.0","bar":"npm:foo"}}'
+        new_mixed = (
+            '{"dependencies":{"foo":"file:../foo","bar":"npm:foo@1.0.0"}}'
+        )
+        classes = self._classify(
+            self._content_facts("package.json", old_mixed, new_mixed)
+        )
+        assert "major_updates" in classes
+        assert "unclassified" not in classes
+
+        cargo_old = (
+            "[dependencies]\n"
+            'foo = { git = "https://github.com/good/foo.git", rev = "abc" }\n'
+        )
+        cargo_host = cargo_old.replace(
+            "https://github.com/good/foo.git",
+            "https://evil.example/foo.git",
+        )
+        cargo_rev = cargo_old.replace('rev = "abc"', 'rev = "def"')
+        for new in (cargo_host, cargo_rev):
+            classes = self._classify(
+                self._content_facts("Cargo.toml", cargo_old, new)
+            )
+            assert "major_updates" in classes
+            assert "unclassified" not in classes
+        assert (
+            self._classify(
+                self._content_facts("Cargo.toml", cargo_old, cargo_old)
+            )
+            == []
+        )
+        cargo_url_old = (
+            "[dependencies]\n"
+            'foo = { url = "https://registry.example/foo-1.0.0.crate" }\n'
+        )
+        cargo_url_new = cargo_url_old.replace(
+            "https://registry.example/foo-1.0.0.crate",
+            "https://evil.example/foo-1.0.0.crate",
+        )
+        classes = self._classify(
+            self._content_facts("Cargo.toml", cargo_url_old, cargo_url_new)
+        )
+        assert "major_updates" in classes
+        assert "unclassified" not in classes
+
+        py_old = (
+            '[project]\nname = "x"\n'
+            'dependencies = ["foo @ https://good.example/foo.whl"]\n'
+        )
+        py_new = py_old.replace("good.example", "evil.example")
+        for old, new in ((py_old, py_new), (py_new, py_old)):
+            classes = self._classify(
+                self._content_facts("app/pyproject.toml", old, new)
+            )
+            assert "major_updates" in classes
+            assert "unclassified" not in classes
+        assert (
+            self._classify(
+                self._content_facts("app/pyproject.toml", py_old, py_old)
+            )
+            == []
+        )
+        poetry_old = (
+            "[tool.poetry.dependencies]\n"
+            'foo = { git = "https://github.com/good/foo.git" }\n'
+        )
+        poetry_new = poetry_old.replace(
+            "https://github.com/good/foo.git",
+            "https://evil.example/foo.git",
+        )
+        for old, new in ((poetry_old, poetry_new), (poetry_new, poetry_old)):
+            classes = self._classify(
+                self._content_facts("app/pyproject.toml", old, new)
+            )
+            assert "major_updates" in classes
+            assert "unclassified" not in classes
+        poetry_url_old = (
+            "[tool.poetry.dependencies]\n"
+            'foo = { url = "https://registry.example/foo-1.0.0.whl" }\n'
+        )
+        poetry_url_new = poetry_url_old.replace(
+            "https://registry.example/foo-1.0.0.whl",
+            "https://evil.example/foo-1.0.0.whl",
+        )
+        classes = self._classify(
+            self._content_facts(
+                "app/pyproject.toml", poetry_url_old, poetry_url_new
+            )
+        )
+        assert "major_updates" in classes
+        assert "unclassified" not in classes
+
+    def test_round23_requirements_directory_manifests(self):
+        for path in (
+            "requirements/base.txt",
+            "requirements/prod.in",
+            "requirements/constraints.txt",
+            "requirements/dev/base.in",
+        ):
+            assert auto_mode._is_major_update_manifest(path) is True, path
+            assert auto_mode._is_stack_dependency_path(path) is True, path
+            assert auto_mode._manifest_kind(path) == "requirements", path
+        assert auto_mode._is_major_update_manifest("requirements/README.md") is False
+        assert (
+            auto_mode._is_major_update_manifest(
+                "bench/tasks/x/fixture/requirements/base.txt"
+            )
+            is False
+        )
+        old = "django==4.2\n"
+        new = "django==5.0\n"
+        classes = self._classify(
+            self._content_facts("requirements/base.txt", old, new)
+        )
+        assert "major_updates" in classes
+        assert "unclassified" not in classes
+        assert (
+            self._classify(
+                self._content_facts("requirements/base.txt", old, old)
+            )
+            == []
+        )
+        policy = _policy(motions=["backlog", "stack"])
+        candidate = {
+            "kind": "pr",
+            "author": "michael-wojcik",
+            "owned": False,
+            "files": ["requirements/base.txt"],
+        }
+        assert "stack" in auto_mode.classify_motion(candidate, policy)
+
+    def test_round23_npm_lock_uppercase_every_node_modules_segment(self):
+        for key in (
+            "node_modules/Foo/node_modules/bar",
+            "node_modules/@Scope/p/node_modules/bar",
+            "node_modules/foo/node_modules/Bar",
+            "node_modules/@scope/P",
+        ):
+            assert auto_mode._npm_lock_path_is_canonical(key) is False, key
+        for key in (
+            "node_modules/foo/node_modules/bar",
+            "node_modules/sub/node_modules/foo",
+            "node_modules/@scope/pkg",
+        ):
+            assert auto_mode._npm_lock_path_is_canonical(key) is True, key
+        old = json.dumps(
+            {
+                "lockfileVersion": 3,
+                "packages": {"node_modules/foo": {"version": "1.0.0"}},
+            }
+        )
+        for key in (
+            "node_modules/Foo/node_modules/bar",
+            "node_modules/@Scope/p/node_modules/bar",
+            "node_modules/foo/node_modules/Bar",
+        ):
+            new = json.dumps(
+                {
+                    "lockfileVersion": 3,
+                    "packages": {
+                        "node_modules/foo": {"version": "1.0.0"},
+                        key: {"version": "1.0.0"},
+                    },
+                }
+            )
+            _, bad = auto_mode._parse_npm_lock_content(new)
+            assert bad is True, key
+            classes = self._classify(
+                self._content_facts("package-lock.json", old, new)
+            )
+            assert "unclassified" in classes, key
+
+    def test_round23_pnpm_block_snapshot_edges_fail_closed(self):
+        edge_old = (
+            "lockfileVersion: '9.0'\n"
+            "snapshots:\n"
+            "  foo@1.0.0:\n"
+            "    dependencies:\n"
+            "      bar: 1.0.0\n"
+        )
+        edge_new = edge_old.replace("bar: 1.0.0", "bar: 2.0.0")
+        pairs_old, bad_old = auto_mode._parse_pnpm_content(edge_old)
+        pairs_new, bad_new = auto_mode._parse_pnpm_content(edge_new)
+        assert bad_old is False and pairs_old == {"foo": ["1.0.0"]}
+        assert bad_new is False and pairs_new == {"foo": ["1.0.0"]}
+        classes = self._classify(
+            self._content_facts("pnpm-lock.yaml", edge_old, edge_new)
+        )
+        assert "unclassified" in classes
+        assert (
+            self._classify(
+                self._content_facts("pnpm-lock.yaml", edge_old, edge_old)
+            )
+            == []
+        )
+        header_bump = edge_old.replace("foo@1.0.0", "foo@2.0.0")
+        classes = self._classify(
+            self._content_facts("pnpm-lock.yaml", edge_old, header_bump)
+        )
+        assert "major_updates" in classes
+        assert "unclassified" not in classes
+        no_edges = (
+            "lockfileVersion: '9.0'\n"
+            "snapshots:\n"
+            "  foo@1.0.0: {}\n"
+        )
+        with_edge = (
+            "lockfileVersion: '9.0'\n"
+            "snapshots:\n"
+            "  foo@1.0.0:\n"
+            "    dependencies:\n"
+            "      bar: 2.0.0\n"
+        )
+        classes = self._classify(
+            self._content_facts("pnpm-lock.yaml", no_edges, with_edge)
+        )
+        assert "unclassified" in classes
+        packages_edge_old = (
+            "lockfileVersion: '6.0'\n"
+            "packages:\n"
+            "  /foo@1.0.0:\n"
+            "    dependencies:\n"
+            "      bar: 1.0.0\n"
+        )
+        packages_edge_new = packages_edge_old.replace("bar: 1.0.0", "bar: 2.0.0")
+        classes = self._classify(
+            self._content_facts(
+                "pnpm-lock.yaml", packages_edge_old, packages_edge_new
+            )
+        )
+        assert "unclassified" in classes
 
 
 class TestCollectDiffFactsFailClosed:
