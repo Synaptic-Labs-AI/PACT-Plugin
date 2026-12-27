@@ -246,7 +246,9 @@ CI_SCRIPT_JUDGE_GLOBS = (
     ".github/**",
     ".claude/**",
     ".cursor/**",
+    ".venv",
     ".venv/**",
+    "**/.venv",
     "scripts/**",
     "pact-plugin/scripts/**",
     "pact-plugin/hooks/**",
@@ -388,7 +390,7 @@ _METADATA_KEYS = frozenset(
         "main",
         "module",
         "types",
-        "packageManager",
+        "packagemanager",
         "title",
         "edition",
         "build-backend",
@@ -3061,28 +3063,45 @@ def _major_component(version: str):
     return int(match.group(1))
 
 
-def _adjust_exclusive_upper_bounds(text: str) -> str:
+def _adjust_exclusive_upper_bounds(text: str, *, pep440: bool = False) -> str:
     """Make an exclusive upper bound's highest admitted major explicit.
 
-    A bare ``-0`` prerelease upper admits no release of that major (node
-    semver) and normalizes like a release upper; other prerelease upper
-    bounds are left untouched because they admit prereleases of the major
-    (``<2.0.0-beta``). ``+build`` metadata is precedence-neutral.
+    Only a full version token that truly excludes the whole next major is
+    collapsed. Semver bare ``-0`` (optionally with ``+build``) admits no
+    release of that major and normalizes; semver prereleases otherwise admit
+    prereleases of the major and stay untouched. PEP 440 suffixes (``.postN``,
+    ``.devN``, pre-releases, local versions and legacy ``-N`` posts) admit
+    next-major versions and are never collapsed. ``+build`` is
+    precedence-neutral for semver.
     """
     def replace(match):
-        prerelease = match.group(3) or ""
-        if prerelease and prerelease != "-0":
+        token = match.group("token")
+        parts = re.fullmatch(r"v?(\d+)((?:\.\d+)*)(.*)", token)
+        if parts is None:
             return match.group(0)
-        major = int(match.group(1))
-        numbers = [int(part) for part in re.findall(r"\d+", match.group(2) or "")]
-        minor = numbers[0] if numbers else 0
-        patch = numbers[1] if len(numbers) > 1 else 0
-        if minor == 0 and patch == 0:
-            return f"<{max(major - 1, 0)}.0.0{match.group(4) or ''}"
-        return match.group(0)
+        major = int(parts.group(1))
+        release_rest = [
+            int(part) for part in re.findall(r"\d+", parts.group(2) or "")
+        ]
+        suffix = parts.group(3)
+        if any(part != 0 for part in release_rest):
+            return match.group(0)
+        if pep440:
+            if suffix:
+                return match.group(0)
+            return f"<{max(major - 1, 0)}.0.0"
+        if suffix and suffix != "-0":
+            if re.fullmatch(r"\+(?:[0-9A-Za-z.-]+)", suffix) is None and (
+                re.fullmatch(r"-0\+(?:[0-9A-Za-z.-]+)", suffix) is None
+            ):
+                return match.group(0)
+        build_match = re.search(r"(\+[0-9A-Za-z.-]+)$", suffix or "")
+        build = build_match.group(1) if build_match else ""
+        return f"<{max(major - 1, 0)}.0.0{build}"
 
     return re.sub(
-        r"<\s*(?!=)\s*v?(\d+)((?:\.\d+)*)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?",
+        r"<\s*(?!=)\s*(?P<token>v?\d+(?:\.\d+)*(?:[A-Za-z0-9_.+-]*))"
+        r"(?![A-Za-z0-9_.+-])",
         replace,
         text,
     )
@@ -3186,7 +3205,7 @@ def _version_from_patch_spec(text: str):
     return _version_from_spec(version_spec)
 
 
-def _version_from_spec(spec: str):
+def _version_from_spec(spec: str, *, pep440: bool = False):
     """(ok, version) for a dependency version spec; version may be None.
 
     Range specs yield the highest admitted/major-visible version token so a
@@ -3210,7 +3229,7 @@ def _version_from_spec(spec: str):
         rest = _strip_peer_parentheticals(text[4:])
         if "@" in rest:
             rest = rest.rsplit("@", 1)[1]
-        return _version_from_spec(rest)
+        return _version_from_spec(rest, pep440=pep440)
     if lowered.startswith(_SPEC_PROTOCOL_PREFIXES):
         return True, None
     if _is_not_equal_only_spec(text):
@@ -3219,7 +3238,9 @@ def _version_from_spec(spec: str):
             return True, None
         version = max(tokens, key=_version_key)
         return True, version + _UNBOUNDED_MARKER
-    tokens = _VERSION_TOKEN_RE.findall(_adjust_exclusive_upper_bounds(text))
+    tokens = _VERSION_TOKEN_RE.findall(
+        _adjust_exclusive_upper_bounds(text, pep440=pep440)
+    )
     if not tokens:
         return False, None
     version = max(tokens, key=_version_key)
@@ -3338,7 +3359,7 @@ def _requirement_spec_version(raw_spec: str):
     stripped = _strip_requirement_parens(text)
     if not stripped or not _valid_requirement_spec(stripped):
         return False, None
-    return _version_from_spec(stripped)
+    return _version_from_spec(stripped, pep440=True)
 
 
 def _is_direct_url_payload(payload: str) -> bool:
@@ -3469,17 +3490,19 @@ def _parse_manifest_line(line: str, kind: str, path: str | None = None):
             return [], True
         if re.match(r"^(?:module|go|toolchain|godebug|tool)\s+\S+", stripped):
             return [], True
-        if stripped.startswith("replace "):
-            return _parse_go_replace_pairs(stripped[len("replace") :])
-        if stripped.startswith("retract "):
-            return [], _go_retract_entry_ok(stripped[len("retract") :])
+        replace_match = re.match(r"^replace\s+(.*)$", stripped)
+        if replace_match:
+            return _parse_go_replace_pairs(replace_match.group(1))
+        retract_match = re.match(r"^retract\s+(.*)$", stripped)
+        if retract_match:
+            return [], _go_retract_entry_ok(retract_match.group(1))
         if "=>" in stripped:
             return _parse_go_replace_pairs(stripped)
         if stripped.startswith("[") and stripped.endswith("]"):
             return [], _go_retract_entry_ok(stripped)
         if _GO_RETRACT_VERSION_RE.match(stripped):
             return [], True
-        if stripped.startswith("exclude "):
+        if re.match(r"^exclude\s+", stripped):
             return [], _GO_EXCLUDE_RE.match(stripped) is not None
         match = _GO_REQUIRE_RE.match(stripped)
         if match:
@@ -3881,6 +3904,12 @@ def _parse_requirement_item(item: str):
     editable = _parse_editable_requirement(text)
     if editable is not None:
         return editable
+    if text in ("-e", "--editable"):
+        return [], False
+    if text.startswith("-"):
+        if re.match(r"^-{1,2}[A-Za-z]", text):
+            return [], True
+        return [], False
     match = _REQ_URL_RE.match(text)
     if match:
         name = _python_dist_name(match.group(1))
@@ -3951,7 +3980,8 @@ def _parse_npm_content(text: str):
         if not ok:
             bad = True
             return
-        pairs.setdefault(name.strip().lower(), []).append(version)
+        real_name = _npm_alias_target(spec) or name.strip().lower()
+        pairs.setdefault(real_name, []).append(version)
 
     def add_overrides(table, parent=None):
         nonlocal bad
@@ -4048,8 +4078,10 @@ def _npm_alias_target(spec) -> str | None:
     text = spec.strip()
     if not text.lower().startswith("npm:"):
         return None
-    rest = text[4:].strip()
+    rest = _strip_peer_parentheticals(text[4:]).strip()
     if not rest:
+        return None
+    if re.fullmatch(r"\d+(?:\.\d+)*(?:[-+][0-9A-Za-z.-]+)?", rest):
         return None
     if rest.startswith("@"):
         slash = rest.find("/")
@@ -4097,28 +4129,55 @@ def _npm_dep_alias_maps(table: dict) -> dict[str, dict[str, str]]:
     return maps
 
 
-def _npm_link_targets(table: dict) -> set[str]:
-    targets: set[str] = set()
+def _npm_link_entries(table: dict) -> dict[str, str]:
+    entries: dict[str, str] = {}
     for path, entry in table.items():
         if not isinstance(path, str) or not isinstance(entry, dict):
             continue
-        if entry.get("link") is True and isinstance(entry.get("resolved"), str):
-            target = _npm_lock_path_key(entry["resolved"])
-            if target:
-                targets.add(target)
-    return targets
+        if entry.get("link") is True:
+            resolved = entry.get("resolved")
+            target = (
+                _npm_lock_path_key(resolved)
+                if isinstance(resolved, str)
+                else ""
+            )
+            entries[_npm_lock_path_key(path)] = target
+    return entries
+
+
+def _npm_link_targets(table: dict) -> set[str]:
+    return {target for target in _npm_link_entries(table).values() if target}
+
+
+def _npm_versioned_paths(table: dict) -> set[str]:
+    paths: set[str] = set()
+    for path, entry in table.items():
+        if not isinstance(path, str) or not path or not isinstance(entry, dict):
+            continue
+        if entry.get("link") is True:
+            continue
+        if isinstance(entry.get("version"), str):
+            paths.add(_npm_lock_path_key(path))
+    return paths
 
 
 def _npm_lock_prior_context(text):
-    """Alias maps and workspace link targets from an older package-lock."""
+    """Alias maps, link entries/targets and versioned paths from old lock."""
     try:
         doc = json.loads(text)
     except (json.JSONDecodeError, RecursionError, TypeError):
-        return {}, set()
+        return {}, set(), {}, set()
     if not isinstance(doc, dict) or not isinstance(doc.get("packages"), dict):
-        return {}, set()
+        return {}, set(), {}, set()
     table = doc["packages"]
-    return _npm_dep_alias_maps(table), _npm_link_targets(table)
+    link_entries = _npm_link_entries(table)
+    link_targets = {target for target in link_entries.values() if target}
+    return (
+        _npm_dep_alias_maps(table),
+        link_targets,
+        link_entries,
+        _npm_versioned_paths(table),
+    )
 
 
 def _parse_npm_lock_content(text: str, *, prior=None):
@@ -4130,19 +4189,52 @@ def _parse_npm_lock_content(text: str, *, prior=None):
         return {}, True
     pairs: dict[str, list[str | None]] = {}
     bad = False
-    if "packages" in doc:
+    lock_version = doc.get("lockfileVersion")
+    if lock_version is not None:
+        if (
+            not isinstance(lock_version, int)
+            or isinstance(lock_version, bool)
+            or lock_version not in (1, 2, 3)
+        ):
+            bad = True
+        else:
+            if lock_version == 1 and "packages" in doc:
+                bad = True
+            if lock_version == 2 and "packages" not in doc:
+                bad = True
+            if lock_version >= 3 and "dependencies" in doc:
+                bad = True
+    has_packages = "packages" in doc
+    has_dependencies = "dependencies" in doc
+    packages_pairs: dict[str, list[str | None]] = {}
+    dependencies_pairs: dict[str, list[str | None]] = {}
+    current_link_entries: dict[str, str] = {}
+    prior_link_entries: dict[str, str] = {}
+    if has_packages:
         table = doc.get("packages")
         if not isinstance(table, dict):
             return {}, True
-        current_link_targets = _npm_link_targets(table)
+        current_link_entries = _npm_link_entries(table)
+        current_link_targets = {
+            target for target in current_link_entries.values() if target
+        }
+        current_versioned_paths = _npm_versioned_paths(table)
         current_alias_maps = _npm_dep_alias_maps(table)
         if prior is None:
-            prior_alias_maps, prior_link_targets = (
-                current_alias_maps,
-                current_link_targets,
-            )
-        else:
+            prior_alias_maps = current_alias_maps
+            prior_link_targets = current_link_targets
+            prior_link_entries = current_link_entries
+            prior_versioned_paths = current_versioned_paths
+        elif len(prior) == 2:
             prior_alias_maps, prior_link_targets = prior
+            prior_versioned_paths = set()
+        else:
+            (
+                prior_alias_maps,
+                prior_link_targets,
+                prior_link_entries,
+                prior_versioned_paths,
+            ) = prior
         for path, entry in table.items():
             if not isinstance(path, str) or not isinstance(entry, dict):
                 bad = True
@@ -4159,6 +4251,12 @@ def _parse_npm_lock_content(text: str, *, prior=None):
                     else ""
                 )
                 if not target_key or target_key not in prior_link_targets:
+                    bad = True
+                if path_key in prior_link_entries:
+                    if prior_link_entries[path_key] != target_key:
+                        bad = True
+                elif path_key in prior_versioned_paths:
+                    # A newly added link entry replacing a versioned package.
                     bad = True
             if path_key in current_link_targets and "node_modules" not in path_segments:
                 if path_key in prior_link_targets:
@@ -4195,6 +4293,11 @@ def _parse_npm_lock_content(text: str, *, prior=None):
             else:
                 name = path_name
             if "version" not in entry:
+                if entry.get("link") is True:
+                    continue
+                if path_key in current_link_targets and "node_modules" not in path_segments:
+                    continue
+                bad = True
                 continue
             version = entry.get("version")
             if not isinstance(version, str):
@@ -4204,9 +4307,13 @@ def _parse_npm_lock_content(text: str, *, prior=None):
             if not ok or parsed is None:
                 bad = True
                 continue
-            pairs.setdefault(name, []).append(parsed)
-        return pairs, bad
-    if "dependencies" in doc:
+            packages_pairs.setdefault(name, []).append(parsed)
+    elif prior is not None and len(prior) >= 3:
+        prior_link_entries = prior[2]
+    for prior_path, prior_target in prior_link_entries.items():
+        if current_link_entries.get(prior_path) != prior_target:
+            bad = True
+    if has_dependencies:
         root = doc.get("dependencies")
         if not isinstance(root, dict):
             return {}, True
@@ -4220,24 +4327,48 @@ def _parse_npm_lock_content(text: str, *, prior=None):
                 if not isinstance(name, str) or not isinstance(entry, dict):
                     bad = True
                     continue
-                if "version" in entry:
+                if "version" not in entry:
+                    bad = True
+                else:
                     version = entry.get("version")
                     if not isinstance(version, str):
                         bad = True
-                        continue
-                    ok, parsed = _version_from_spec(version)
-                    if not ok or parsed is None:
-                        bad = True
-                        continue
-                    pairs.setdefault(name.lower(), []).append(parsed)
+                    else:
+                        ok, parsed = _version_from_spec(version)
+                        if not ok or parsed is None:
+                            bad = True
+                        else:
+                            dependencies_pairs.setdefault(
+                                name.lower(), []
+                            ).append(parsed)
                 if "dependencies" in entry:
                     walk(entry.get("dependencies"))
 
         walk(root)
-        return pairs, bad
-    if "lockfileVersion" in doc:
+    if has_packages and has_dependencies:
+        merged = {
+            name: list(values) for name, values in packages_pairs.items()
+        }
+        for name, values in dependencies_pairs.items():
+            if name in packages_pairs:
+                if set(packages_pairs[name]) != set(values):
+                    bad = True
+                existing = merged.setdefault(name, [])
+                for version in values:
+                    if version not in existing:
+                        existing.append(version)
+            else:
+                merged[name] = list(values)
+        pairs = merged
+    elif has_packages:
+        pairs = packages_pairs
+    elif has_dependencies:
+        pairs = dependencies_pairs
+    else:
+        if lock_version is None or bad:
+            return {}, True
         return {}, False
-    return {}, True
+    return pairs, bad
 
 
 def _parse_cargo_content(text: str):
@@ -4268,6 +4399,12 @@ def _parse_cargo_content(text: str):
             elif isinstance(spec, dict):
                 if any(field not in _INLINE_DEP_KEYS for field in spec):
                     bad = True
+                if "package" in spec:
+                    package_name = spec.get("package")
+                    if not isinstance(package_name, str) or not package_name.strip():
+                        bad = True
+                        continue
+                    key = _cargo_dep_name(package_name)
                 if "version" in spec:
                     version_spec = spec.get("version")
                     if not isinstance(version_spec, str):
@@ -4902,6 +5039,20 @@ def _parse_pnpm_content(text: str):
                 continue
             key = match.group(1).strip().lower()
             value = match.group(3).strip()
+            if re.fullmatch(r"\{\s*\}", value) and (
+                importer_indent is None or indent <= importer_indent
+            ):
+                if key in _PNPM_IMPORTER_DEP_SECTIONS or key in _PNPM_IMPORTER_OTHER_SECTIONS:
+                    bad = True
+                    continue
+                finish_dep()
+                finish_importer()
+                importer_indent = None
+                deps_section_indent = None
+                dep_entry_indent = None
+                importer_other_indent = None
+                importer_other_name = None
+                continue
             if importer_indent is None or indent <= importer_indent:
                 bad = True
                 continue
@@ -5324,7 +5475,7 @@ def _parse_toml_content(text: str):
             bad = True
             return
         if isinstance(value, str):
-            ok, version = _version_from_spec(value)
+            ok, version = _version_from_spec(value, pep440=True)
             if not ok:
                 bad = True
                 return
@@ -5337,7 +5488,7 @@ def _parse_toml_content(text: str):
                 if not isinstance(version_spec, str):
                     bad = True
                     return
-                ok, version = _version_from_spec(version_spec)
+                ok, version = _version_from_spec(version_spec, pep440=True)
                 if not ok:
                     bad = True
                     return
@@ -5563,6 +5714,7 @@ def _parse_poetry_lock_content(text: str, *, uv: bool = False):
             not package_present
             or not isinstance(uv_version, int)
             or isinstance(uv_version, bool)
+            or uv_version <= 0
         ):
             bad = True
     else:
@@ -5616,7 +5768,7 @@ def _parse_poetry_lock_content(text: str, *, uv: bool = False):
         if not isinstance(version, str):
             bad = True
             continue
-        ok, parsed = _version_from_spec(version)
+        ok, parsed = _version_from_spec(version, pep440=True)
         if not ok or parsed is None:
             bad = True
             continue
@@ -5654,7 +5806,7 @@ def _parse_pipfile_lock_content(text: str):
             if not isinstance(raw, str):
                 bad = True
                 continue
-            ok, parsed = _version_from_spec(raw)
+            ok, parsed = _version_from_spec(raw, pep440=True)
             if not ok:
                 bad = True
                 continue
@@ -5688,7 +5840,7 @@ def _parse_pipfile_content(text: str):
                 continue
             key = _python_dist_name(name)
             if isinstance(spec, str):
-                ok, parsed = _version_from_spec(spec)
+                ok, parsed = _version_from_spec(spec, pep440=True)
                 if not ok:
                     bad = True
                     continue
@@ -5699,7 +5851,7 @@ def _parse_pipfile_content(text: str):
                     if not isinstance(raw, str):
                         bad = True
                         continue
-                    ok, parsed = _version_from_spec(raw)
+                    ok, parsed = _version_from_spec(raw, pep440=True)
                     if not ok:
                         bad = True
                         continue
@@ -5752,7 +5904,7 @@ def _analyse_manifest_content_pair(
         npm_prior = (
             _npm_lock_prior_context(old_text)
             if isinstance(old_text, str)
-            else ({}, set())
+            else ({}, set(), {}, set())
         )
     if old_text is not None:
         if not isinstance(old_text, str):

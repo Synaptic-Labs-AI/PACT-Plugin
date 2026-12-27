@@ -3582,6 +3582,24 @@ class TestBoundaryHardeningMatrix:
             )
             assert "ci_scripts_instructions" not in self._classify(facts), path
 
+    def test_round18_exact_venv_boundary(self):
+        for path in (".venv", "sub/.venv", "deep/sub/.venv", "pact-plugin/.venv"):
+            facts = _facts(
+                files=[_file(path, status="A", old_mode="000000", new_mode="100644")],
+                paths=[path],
+                numstat={path: {"added": 1, "deleted": 0, "binary": False}},
+                added_lines={path: ["x"]},
+            )
+            assert "ci_scripts_instructions" in self._classify(facts), path
+        for path in (".venv-notes.txt", "src/venv.py", "src/.venv/readme"):
+            facts = _facts(
+                files=[_file(path, status="A", old_mode="000000", new_mode="100644")],
+                paths=[path],
+                numstat={path: {"added": 1, "deleted": 0, "binary": False}},
+                added_lines={path: ["x"]},
+            )
+            assert "ci_scripts_instructions" not in self._classify(facts), path
+
     def test_added_or_deleted_key_drift_fails_closed_as_unclassified(self):
         drifted = _facts(
             files=[_file("tests/my test.py")],
@@ -8314,6 +8332,370 @@ snapshots:
                 self._content_facts("uv.lock", old_uv, malformed)
             )
             assert "unclassified" in classes, malformed
+
+    def test_round18_pep440_exclusive_upper_bound_suffixes(self):
+        for suffix in (".post1", "b1", "rc1", ".dev1", "-0"):
+            old_req = "foo<2.0.0\n"
+            new_req = f"foo<2.0.0{suffix}\n"
+            classes = self._classify(
+                self._content_facts("requirements.txt", old_req, new_req)
+            )
+            assert "major_updates" in classes, suffix
+            assert "unclassified" not in classes, suffix
+            old_py = (
+                '[project]\nname = "x"\n'
+                'dependencies = ["foo<2.0.0"]\n'
+            )
+            new_py = (
+                '[project]\nname = "x"\n'
+                f'dependencies = ["foo<2.0.0{suffix}"]\n'
+            )
+            classes = self._classify(
+                self._content_facts("app/pyproject.toml", old_py, new_py)
+            )
+            assert "major_updates" in classes, suffix
+            assert "unclassified" not in classes, suffix
+        assert auto_mode._adjust_exclusive_upper_bounds("<2.0.0", pep440=True) == "<1.0.0"
+        assert auto_mode._adjust_exclusive_upper_bounds("<2.0.0.post1", pep440=True) == "<2.0.0.post1"
+        assert auto_mode._adjust_exclusive_upper_bounds("<2.0.0-0", pep440=True) == "<2.0.0-0"
+        assert auto_mode._adjust_exclusive_upper_bounds("<2.0.0-0") == "<1.0.0"
+        assert auto_mode._adjust_exclusive_upper_bounds("<2.0.0-0+build") == "<1.0.0+build"
+        old_pkg = '{"dependencies":{"widget":"^1.0.0"}}'
+        for spec in (">=1.0.0 <2.0.0", ">=1.0.0 <2.0.0-0", ">=1.0.0 <2.0.0-0+build"):
+            new_pkg = '{"dependencies":{"widget":"%s"}}' % spec
+            classes = self._classify(
+                self._content_facts("package.json", old_pkg, new_pkg)
+            )
+            assert "major_updates" not in classes, spec
+            assert "unclassified" not in classes, spec
+        for spec in (">=1.0.0 <2.0.0-beta", ">=1.0.0 <2.0.0-rc.1"):
+            new_pkg = '{"dependencies":{"widget":"%s"}}' % spec
+            classes = self._classify(
+                self._content_facts("package.json", old_pkg, new_pkg)
+            )
+            assert "major_updates" in classes, spec
+
+    def test_round18_npm_lock_sections_and_versionless_entries(self):
+        v1_old = (
+            '{"lockfileVersion":1,"dependencies":{"foo":{"version":"1.0.0"}}}'
+        )
+        v1_new = (
+            '{"lockfileVersion":1,"dependencies":{"foo":{"version":"2.0.0"}},'
+            '"packages":{}}'
+        )
+        classes = self._classify(
+            self._content_facts("package-lock.json", v1_old, v1_new)
+        )
+        assert classes != []
+        assert "major_updates" in classes or "unclassified" in classes
+        pairs, _bad = auto_mode._parse_npm_lock_content(v1_new)
+        assert pairs.get("foo") == ["2.0.0"]
+
+        v2_old = json.dumps(
+            {
+                "lockfileVersion": 2,
+                "dependencies": {"foo": {"version": "1.0.0"}},
+                "packages": {"node_modules/foo": {"version": "1.0.0"}},
+            }
+        )
+        v2_new = json.dumps(
+            {
+                "lockfileVersion": 2,
+                "dependencies": {"foo": {"version": "2.0.0"}},
+                "packages": {"node_modules/foo": {"version": "1.0.0"}},
+            }
+        )
+        classes = self._classify(
+            self._content_facts("package-lock.json", v2_old, v2_new)
+        )
+        assert classes != []
+        assert "major_updates" in classes or "unclassified" in classes
+        v2_consistent = json.dumps(
+            {
+                "lockfileVersion": 2,
+                "dependencies": {"foo": {"version": "2.0.0"}},
+                "packages": {"node_modules/foo": {"version": "2.0.0"}},
+            }
+        )
+        classes = self._classify(
+            self._content_facts("package-lock.json", v2_old, v2_consistent)
+        )
+        assert "major_updates" in classes and "unclassified" not in classes
+        assert auto_mode._parse_npm_lock_content(v2_consistent) == (
+            {"foo": ["2.0.0"]},
+            False,
+        )
+
+        versionless_old = (
+            '{"lockfileVersion":3,"packages":{"node_modules/foo":'
+            '{"version":"1.0.0"}}}'
+        )
+        versionless_new = (
+            '{"lockfileVersion":3,"packages":{"node_modules/foo":{}}}'
+        )
+        pairs, bad = auto_mode._parse_npm_lock_content(versionless_new)
+        assert bad is True and pairs == {}
+        classes = self._classify(
+            self._content_facts(
+                "package-lock.json", versionless_old, versionless_new
+            )
+        )
+        assert "unclassified" in classes
+
+    def test_round18_renamed_alias_dependency_identity(self):
+        cargo_old = '[dependencies]\nserde = "1.0"\ntokio = "1.0"\n'
+        cargo_new = (
+            '[dependencies]\n'
+            'serde_new = { package = "serde", version = "2.0" }\n'
+            'tokio = "1.0"\n'
+        )
+        classes = self._classify(
+            self._content_facts("Cargo.toml", cargo_old, cargo_new)
+        )
+        assert "major_updates" in classes
+        assert "unclassified" not in classes
+        cargo_same = (
+            '[dependencies]\n'
+            'serde_new = { package = "serde", version = "1.0" }\n'
+            'tokio = "1.0"\n'
+        )
+        classes = self._classify(
+            self._content_facts("Cargo.toml", cargo_old, cargo_same)
+        )
+        assert "major_updates" not in classes
+        assert "unclassified" not in classes
+        pairs, bad = auto_mode._parse_cargo_content(cargo_new)
+        assert bad is False and pairs["serde"] == ["2.0"]
+
+        npm_old = '{"dependencies":{"serde":"^1.0.0","tokio":"^1.0.0"}}'
+        npm_new = (
+            '{"dependencies":{"serde_new":"npm:serde@^2.0.0",'
+            '"tokio":"^1.0.0"}}'
+        )
+        classes = self._classify(
+            self._content_facts("package.json", npm_old, npm_new)
+        )
+        assert "major_updates" in classes
+        assert "unclassified" not in classes
+        pairs, bad = auto_mode._parse_npm_content(npm_new)
+        assert bad is False and pairs["serde"] == ["2.0.0"]
+        npm_same = (
+            '{"dependencies":{"serde_new":"npm:serde@^1.0.0",'
+            '"tokio":"^1.0.0"}}'
+        )
+        classes = self._classify(
+            self._content_facts("package.json", npm_old, npm_same)
+        )
+        assert "major_updates" not in classes
+        assert "unclassified" not in classes
+
+    def test_round18_pnpm_empty_inline_importer(self):
+        lock = (
+            "lockfileVersion: '9.0'\n"
+            "importers:\n"
+            "  .: {}\n"
+            "  packages/foo: {}\n"
+            "packages:\n"
+            "  foo@1.0.0: {}\n"
+        )
+        pairs, bad = auto_mode._parse_pnpm_content(lock)
+        assert bad is False and pairs == {"foo": ["1.0.0"]}
+        assert self._classify(
+            self._content_facts("pnpm-lock.yaml", lock, lock)
+        ) == []
+        after_mixed = (
+            "lockfileVersion: '9.0'\n"
+            "importers:\n"
+            "  .:\n"
+            "    dependencies: {}\n"
+            "  packages/foo: {}\n"
+            "packages:\n"
+            "  foo@2.0.0: {}\n"
+        )
+        pairs, bad = auto_mode._parse_pnpm_content(after_mixed)
+        assert bad is False and pairs == {"foo": ["2.0.0"]}
+        classes = self._classify(
+            self._content_facts("pnpm-lock.yaml", lock, after_mixed)
+        )
+        assert "major_updates" in classes
+        assert "unclassified" not in classes
+
+    def test_round18_package_manager_metadata_key(self):
+        old = 'packageManager = "pnpm@7"\n'
+        new = 'packageManager = "pnpm@8"\n'
+        pairs, bad = auto_mode._parse_toml_content(new)
+        assert bad is False and pairs == {}
+        classes = self._classify(
+            self._content_facts("app/pyproject.toml", old, new)
+        )
+        assert "major_updates" not in classes
+        assert "unclassified" not in classes
+        old_with_dep = (
+            'packageManager = "pnpm@7"\n'
+            '[project]\nname = "x"\ndependencies = ["foo==1.0"]\n'
+        )
+        new_with_dep = (
+            'packageManager = "pnpm@8"\n'
+            '[project]\nname = "x"\ndependencies = ["foo==2.0"]\n'
+        )
+        classes = self._classify(
+            self._content_facts(
+                "app/pyproject.toml", old_with_dep, new_with_dep
+            )
+        )
+        assert "major_updates" in classes
+
+    def test_round18_go_mod_tab_directives(self):
+        assert auto_mode._parse_manifest_line(
+            "exclude\texample.com/x v2.0.0", "go_mod"
+        ) == ([], True)
+        assert auto_mode._parse_manifest_line(
+            "retract\tv1.0.0", "go_mod"
+        ) == ([], True)
+        assert auto_mode._parse_manifest_line(
+            "retract\tv2.0.0", "go_mod"
+        ) == ([], True)
+        base = (
+            "module example.com/m\n\n"
+            "go 1.22\n\n"
+            "require\texample.com/x v1.2.0\n\n"
+            "exclude\texample.com/x v2.0.0\n\n"
+            "retract\tv1.0.0\n"
+        )
+        assert self._classify(self._content_facts("go.mod", base, base)) == []
+        retract_bump = base.replace("retract\tv1.0.0", "retract\tv2.0.0")
+        assert self._classify(
+            self._content_facts("go.mod", base, retract_bump)
+        ) == []
+        pairs, bad = auto_mode._manifest_pairs_for_lines(
+            base.splitlines(), "go_mod"
+        )
+        assert bad is False and pairs == {"example.com/x": ["1.2.0"]}
+        tab_block = (
+            "module example.com/m\n\n"
+            "exclude\t(\n"
+            "\texample.com/x v2.0.0\n"
+            ")\n\n"
+            "retract\t(\n"
+            "\tv1.0.0\n"
+            ")\n"
+        )
+        pairs, bad = auto_mode._manifest_pairs_for_lines(
+            tab_block.splitlines(), "go_mod"
+        )
+        assert bad is False and pairs == {}
+        tab_block_bump = tab_block.replace("\tv1.0.0", "\tv2.0.0")
+        assert self._classify(
+            self._content_facts("go.mod", tab_block, tab_block_bump)
+        ) == []
+
+    def test_round18_npm_link_entry_evidence(self):
+        def lock(packages):
+            return json.dumps({"lockfileVersion": 3, "packages": packages})
+
+        old_replace = lock(
+            {
+                "node_modules/a": {"resolved": "projects/a", "link": True},
+                "projects/a": {"name": "a", "version": "1.0.0"},
+                "node_modules/foo": {
+                    "version": "1.0.0",
+                    "resolved": "x",
+                    "integrity": "y",
+                },
+            }
+        )
+        new_replace = lock(
+            {
+                "node_modules/a": {"resolved": "projects/a", "link": True},
+                "projects/a": {"name": "a", "version": "1.0.0"},
+                "node_modules/foo": {"resolved": "projects/a", "link": True},
+            }
+        )
+        classes = self._classify(
+            self._content_facts(
+                "package-lock.json", old_replace, new_replace
+            )
+        )
+        assert "unclassified" in classes
+
+        old_removed = lock(
+            {
+                "node_modules/a": {"resolved": "packages/a", "link": True},
+                "packages/a": {"name": "a", "version": "1.0.0"},
+            }
+        )
+        new_removed = lock(
+            {"packages/a": {"name": "a", "version": "1.0.0"}}
+        )
+        classes = self._classify(
+            self._content_facts(
+                "package-lock.json", old_removed, new_removed
+            )
+        )
+        assert "unclassified" in classes
+
+        old_same = old_removed
+        new_same = lock(
+            {
+                "node_modules/a": {"resolved": "packages/a", "link": True},
+                "packages/a": {"name": "a", "version": "2.0.0"},
+            }
+        )
+        assert self._classify(
+            self._content_facts("package-lock.json", old_same, new_same)
+        ) == []
+
+        old_targets = lock(
+            {
+                "node_modules/a": {"resolved": "projects/a", "link": True},
+                "projects/a": {"name": "a", "version": "1.0.0"},
+                "node_modules/b": {"resolved": "projects/b", "link": True},
+                "projects/b": {"name": "b", "version": "1.0.0"},
+            }
+        )
+        new_targets = lock(
+            {
+                "node_modules/a": {"resolved": "projects/b", "link": True},
+                "projects/a": {"name": "a", "version": "1.0.0"},
+                "node_modules/b": {"resolved": "projects/b", "link": True},
+                "projects/b": {"name": "b", "version": "1.0.0"},
+            }
+        )
+        classes = self._classify(
+            self._content_facts(
+                "package-lock.json", old_targets, new_targets
+            )
+        )
+        assert "unclassified" in classes
+
+    def test_round18_option_requirement_items_and_positive_uv_version(self):
+        for text in ("--editable", "--editablefoo", "-x", "-foo", "-1", "-"):
+            assert auto_mode._parse_requirement_item(text) == (
+                auto_mode._parse_manifest_line(text, "requirements")
+            ), text
+        assert auto_mode._parse_requirement_item("--editablefoo")[0] == []
+        assert auto_mode._parse_requirement_item("--editable")[0] == []
+        assert auto_mode._parse_requirement_item(
+            "--editable=./requests"
+        ) == ([("requests", None)], True)
+        old_uv = 'version = 1\n[[package]]\nname = "django"\nversion = "4.2"\n'
+        assert auto_mode._parse_poetry_lock_content(old_uv, uv=True) == (
+            {"django": ["4.2"]},
+            False,
+        )
+        for literal in ("0", "-1"):
+            malformed = (
+                f"version = {literal}\n[[package]]\n"
+                'name = "django"\nversion = "4.2"\n'
+            )
+            pairs, bad = auto_mode._parse_poetry_lock_content(
+                malformed, uv=True
+            )
+            assert bad is True and pairs.get("django") == ["4.2"], literal
+            classes = self._classify(
+                self._content_facts("uv.lock", old_uv, malformed)
+            )
+            assert "unclassified" in classes, literal
 
     def test_round16_docstring_and_manifest_comment_match_behavior(self):
         doc = auto_mode.__doc__ or ""

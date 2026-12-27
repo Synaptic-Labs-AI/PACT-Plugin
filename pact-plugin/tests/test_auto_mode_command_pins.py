@@ -1926,3 +1926,33 @@ class TestRound17CommandPins:
         assert mutated != text
         assert literal in _round17_prose_violations(mutated)
 
+
+ROUND18_EQUAL_HEAD_LITERAL = (
+    "When the worktree HEAD equals the live PR head (`gh pr view <n> --json headRefOid`), there is nothing to push: skip the fork and write-access check and continue read-only to record `stage: reviewed`, then run `check`, `review` and `gate`."
+)
+ROUND18_DIFFERS_HEAD_LITERAL = r'''When the worktree HEAD differs from the live PR head (local commits made during review): read the PR head branch into a shell variable (`head_ref=$(gh pr view <n> --json headRefName --jq .headRefName)`) and validate it (`git check-ref-format --branch "$head_ref"`; when it fails, park the item with `--needs access` and end the job); read the PR's head repository (`head_repo=$(gh pr view <n> --json headRepositoryOwner,headRepository --jq '"\(.headRepositoryOwner.login)/\(.headRepository.name)"')`) and compare it with the current repository's slug (`repo_slug=$(gh repo view --json nameWithOwner --jq .nameWithOwner)`): when `$head_repo` equals `$repo_slug`, the PR is from this repository — push the new commit to that branch with a quoted refspec, for example `git push origin "HEAD:$head_ref"`; if the push fails, or the PR comes from a fork or you lack write access, park the item with `--needs access` (see the park branch below) and end the job.'''
+ROUND18_FORK_GATE_LITERALS = (
+    ROUND18_EQUAL_HEAD_LITERAL,
+    ROUND18_DIFFERS_HEAD_LITERAL,
+)
+
+
+def _round18_fork_gate_violations(text: str) -> list[str]:
+    step8 = _numbered_step(text, 8)
+    return [literal for literal in ROUND18_FORK_GATE_LITERALS if literal not in step8]
+
+
+class TestRound18CommandPins:
+    def test_equal_head_read_only_and_differs_gate_prose_is_pinned(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        for literal in ROUND18_FORK_GATE_LITERALS:
+            assert text.count(literal) == 1, literal
+        assert _round18_fork_gate_violations(text) == []
+
+    @pytest.mark.parametrize("literal", ROUND18_FORK_GATE_LITERALS)
+    def test_deleting_round18_fork_gate_literal_reds(self, literal):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace(literal, "", 1)
+        assert mutated != text
+        assert literal in _round18_fork_gate_violations(mutated)
+
