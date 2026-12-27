@@ -2096,7 +2096,13 @@ class TestRound21CommandPins:
         assert literal in _round21_prose_violations(mutated)
 
 
-ROUND22_EXIT1_LITERAL = "Any policy-reading subcommand can exit 1 with `reasons` containing `lease_lost` or `policy_malformed` (for example `select`, which then carries no `action`, `check --pr`, `review`, or `gate`): a `lease_lost` exit 1 stops the run (a stopping limit: report the detail and stop), and a `policy_malformed` exit 1 reports the detail and stops."
+ROUND22_EXIT1_POLICY_MALFORMED_LITERAL = "Any policy-reading subcommand can exit 1 with `reasons` containing `policy_malformed` (for example `select`, which then carries no `action`): report the detail and stop."
+ROUND22_EXIT1_LEASE_LOST_LITERAL = "Any token-holding subcommand can exit 1 with `reasons` containing `lease_lost` (`check --pr`, `review`, `gate`, and the lease-token commands `job`, `park`, `job-end`, `heartbeat`, `end`; `check --main` has its own bullet below): a `lease_lost` exit 1 stops the run (a stopping limit: report the detail and stop)."
+ROUND22_EXIT1_LITERALS = (
+    ROUND22_EXIT1_POLICY_MALFORMED_LITERAL,
+    ROUND22_EXIT1_LEASE_LOST_LITERAL,
+)
+ROUND22_OLD_EXIT1_LITERAL = "Any policy-reading subcommand can exit 1 with `reasons` containing `lease_lost` or `policy_malformed` (for example `select`, which then carries no `action`, `check --pr`, `review`, or `gate`): a `lease_lost` exit 1 stops the run (a stopping limit: report the detail and stop), and a `policy_malformed` exit 1 reports the detail and stops."
 ROUND22_JOB_WEDGE_LITERALS = (
     "`job` exit 1 whose `reasons` include `motion_disabled` or `cap_reached` while updating an already-open job (a resumed job, or a recorded job getting a stage update) means a policy edit disabled the job's motion or lowered `open_pr_cap`: `select` would resume that job on every run.",
     "Run `park --token <t> --item <item_key> --needs owner --reason=\"<reasons>\"` with `--tried` and `--recommendation` in the shell-safe equals form, then `job-end --token <t> --job <job_id> --outcome parked --why \"<reasons>\"`, and loop back to step 3 to re-select instead of stopping — neither command reads policy.",
@@ -2109,7 +2115,7 @@ ROUND22_STEP2_LITERALS = (
 ROUND22_STEP5_LITERAL = "A refusal (`reasons`) — report it and go to step 9, except `motion_disabled` or `cap_reached` on an already-open job: park the item and `job-end` the job with the reason, then loop back to step 3 to re-select as the exit-1 rules say."
 ROUND22_SLUG_LITERAL = "a collision surfaces as an existing branch that is not this item's own prior auto-mode branch, and answer table row 14 parks the item"
 ROUND22_PROSE_LITERALS = (
-    ROUND22_EXIT1_LITERAL,
+    *ROUND22_EXIT1_LITERALS,
     *ROUND22_JOB_WEDGE_LITERALS,
     *ROUND22_STEP2_LITERALS,
     ROUND22_STEP5_LITERAL,
@@ -2119,7 +2125,13 @@ ROUND22_PROSE_LITERALS = (
 
 def _round22_prose_violations(text: str) -> list[str]:
     problems: list[str] = []
-    for literal in (ROUND22_EXIT1_LITERAL, *ROUND22_JOB_WEDGE_LITERALS):
+    exit1_line = _line_containing(text, "exit 1 with `reasons` containing")
+    for literal in ROUND22_EXIT1_LITERALS:
+        if literal not in exit1_line:
+            problems.append(literal)
+    if ROUND22_OLD_EXIT1_LITERAL in text:
+        problems.append(ROUND22_OLD_EXIT1_LITERAL)
+    for literal in ROUND22_JOB_WEDGE_LITERALS:
         if literal not in text:
             problems.append(literal)
     step2 = _numbered_step(text, 2)
@@ -2148,3 +2160,14 @@ class TestRound22CommandPins:
         mutated = text.replace(literal, "", 1)
         assert mutated != text
         assert literal in _round22_prose_violations(mutated)
+
+    def test_old_combined_exit1_claim_reds(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace(
+            f"{ROUND22_EXIT1_POLICY_MALFORMED_LITERAL} "
+            f"{ROUND22_EXIT1_LEASE_LOST_LITERAL}",
+            ROUND22_OLD_EXIT1_LITERAL,
+            1,
+        )
+        assert mutated != text
+        assert ROUND22_OLD_EXIT1_LITERAL in _round22_prose_violations(mutated)

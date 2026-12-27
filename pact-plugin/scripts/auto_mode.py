@@ -476,6 +476,9 @@ _YARN_VERSION_RE = re.compile(r"""^version\s+["']?([^\s"']+)["']?\s*$""")
 _YARN_RESOLVED_RE = re.compile(
     r"""^resolved(?:\s+|:\s*)["']?([^\s"']+)["']?\s*$"""
 )
+_YARN_BERRY_RESOLUTION_RE = re.compile(
+    r"""^resolution\s*:\s*["']?([^\s"']+)["']?\s*$"""
+)
 _GO_REQUIRE_RE = re.compile(r"^require\s+(\S+)\s+(v\d\S*?)(?:\s+//.*)?$")
 _GO_EXCLUDE_RE = re.compile(r"^exclude\s+(\S+)\s+(v\d\S*?)(?:\s+//.*)?$")
 _GO_EXCLUDE_ENTRY_RE = re.compile(r"^\S+\s+v\d\S*?(?:\s+//.*)?$")
@@ -797,6 +800,8 @@ def _is_test_path(path: str) -> bool:
 
 
 def _is_stack_dependency_path(path: str) -> bool:
+    if _is_bench_task_fixture(path):
+        return False
     name = path.rsplit("/", 1)[-1]
     return (
         name == "pyproject.toml"
@@ -3656,7 +3661,9 @@ def _is_effective_line(line: str) -> bool:
 def _manifest_pairs_for_lines(lines, kind: str, path: str | None = None):
     if kind not in _LINE_MANIFEST_KINDS:
         return {}, True
-    pairs: dict[str, list[str | None]] = {}
+    pairs: dict[str, list[str | None]] = (
+        _DependencyPairs() if kind == "requirements" else {}
+    )
     unparseable = False
     go_block = None
     for line in lines:
@@ -3694,8 +3701,15 @@ def _manifest_pairs_for_lines(lines, kind: str, path: str | None = None):
         if not ok:
             unparseable = True
             continue
+        source = (
+            _requirement_item_source(line)
+            if kind == "requirements"
+            else None
+        )
         for name, version in parsed:
             pairs.setdefault(name, []).append(version)
+            if source:
+                pairs.record_source(name, version, source)
     if kind == "go_mod" and go_block is not None:
         unparseable = True
     return pairs, unparseable
@@ -4007,6 +4021,7 @@ def _file_source_parts(source):
 
 
 def _lock_source_matches(left: str, right: str) -> bool:
+    # Accepted limit: an absolute file: path matches any relative path sharing its trailing tail; genuine v2<->v3 regeneration stays clean.
     if left == right:
         return True
     left_file = _file_source_parts(left)
@@ -4050,11 +4065,9 @@ def _provenance_maps_match(old_map, new_map) -> bool:
     for key in set(old_map) | set(new_map):
         left = old_map.get(key, ())
         right = new_map.get(key, ())
-        if key is None and (not left or not right):
-            # A versionless manifest form without a URL/git source on one
-            # side is not a source switch; URL-to-relative-path acceptances
-            # stay clean while two protocol/alias sources still compare.
-            continue
+        # Versionless specs compare provenance too: a source on only one
+        # side is a switch, while two source-free local specs match as
+        # empty sets.
         if not _source_sets_match(left, right):
             return False
     return True
@@ -5152,11 +5165,12 @@ def _parse_yarn_content(text: str):
         if indent != state["indent"] + 2:
             continue
         resolved_match = _YARN_RESOLVED_RE.match(stripped)
-        if resolved_match:
+        berry_resolution_match = _YARN_BERRY_RESOLUTION_RE.match(stripped)
+        if resolved_match or berry_resolution_match:
             if state["saw_resolved"]:
                 bad = True
             else:
-                value = resolved_match.group(1).strip()
+                value = (resolved_match or berry_resolution_match).group(1).strip()
                 if not value:
                     bad = True
                 else:
@@ -7616,7 +7630,8 @@ def cmd_job(ctx: Context, args):
             )
             new_jobs = 0 if pr_already_owned else 1
             if (
-                cap["open_auto_owned"] + unfinished_other + new_jobs
+                not pr_already_owned
+                and cap["open_auto_owned"] + unfinished_other + new_jobs
                 > policy["effective"]["open_pr_cap"]
             ):
                 raise DenyError(["cap_reached"], {"cap": cap})

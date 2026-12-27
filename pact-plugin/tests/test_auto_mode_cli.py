@@ -2547,6 +2547,7 @@ class TestStaleMergeReadyMatrix:
         proc, payload = h.run("gate", "--token", token, "--pr", 12)
         assert proc.returncode == 0, (proc.stdout, proc.stderr)
         assert payload["decision"] == "allow"
+        h.token = token
         return h
 
     def test_moved_base_turns_merge_ready_stale(self, tmp_path):
@@ -2789,6 +2790,51 @@ class TestStaleMergeReadyMatrix:
         assert proc.returncode == 0, proc.stderr
         assert selected["action"] == "start"
         assert selected["item"]["item_key"] == "pr:12"
+
+    def test_stale_owned_pr_regate_job_allowed_when_cap_below_owned(
+        self, tmp_path
+    ):
+        policy = _policy_text(open_pr_cap=0)
+        repo, base_sha, head_sha = _feat_repo(tmp_path, policy_text=policy)
+        state = _pr_state(base_sha, head_sha)
+        state["pr_list"] = [_open_pr_entry(12, head_sha, base_sha)]
+        h = self._allow_gate(tmp_path, repo, state)
+        _git(repo, "checkout", "main")
+        _write(repo, "docs/base-advance.txt", "advance\n")
+        new_base = _commit(repo, "advance main")
+        _git(repo, "checkout", "feat")
+        moved = _pr_state(base_sha, head_sha)
+        moved["pr_list"] = [_open_pr_entry(12, head_sha, base_sha)]
+        moved["api"]["repos/owner/repo/git/ref/heads/main"] = {
+            "object": {"sha": new_base}
+        }
+        moved["api"][
+            f"repos/owner/repo/commits/{new_base}/check-runs?per_page=100&page=1"
+        ] = {"total_count": 0, "check_runs": []}
+        moved["api"]["repos/owner/repo/pulls/12/files?per_page=100&page=1"] = [
+            {"filename": "src/a.txt"}
+        ]
+        h.set_state(moved)
+        proc, status = h.run("status")
+        assert proc.returncode == 0, proc.stderr
+        assert len(status["stale_merge_ready"]) == 1
+        proc, selected = h.run("select")
+        assert proc.returncode == 0, proc.stderr
+        assert selected["action"] == "start"
+        assert selected["item"]["item_key"] == "pr:12"
+        proc, job = h.run(
+            "job", "--token", h.token, "--item", "pr:12", "--motion", "backlog",
+            "--title", "PR 12", "--pr", 12, "--stage", "implemented",
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert job["item_key"] == "pr:12"
+        assert job["stage"] == "implemented"
+        proc, payload = h.run(
+            "job", "--token", h.token, "--item", "issue:2", "--motion", "bugs",
+            "--title", "New PR", "--opens-pr",
+        )
+        assert proc.returncode == 1, (proc.stdout, proc.stderr)
+        assert payload["reasons"] == ["cap_reached"]
 
     def test_digest_url_uses_repo_remote_host(self, tmp_path):
         repo, base_sha, head_sha = _feat_repo(tmp_path)

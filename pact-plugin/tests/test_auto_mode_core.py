@@ -2216,6 +2216,9 @@ class TestLeaseAndPathsHelpers:
         }
         auto_mode._record_rows_with_lease(root, "tok", [receipt])
         assert auto_mode.read_ledger(root) == [receipt]
+
+
+class TestAutoModeDirResolver:
     def test_home_pinned_resolver(self):
         fake_home = Path("/fake/home")
         assert get_auto_mode_dir(home=fake_home) == fake_home / ".claude" / "pact-auto-mode"
@@ -6877,7 +6880,7 @@ class TestStructuralManifestAnalysis:
             self._content_facts("app/pyproject.toml", url_old, local_new)
         )
         assert "unclassified" not in classes
-        assert "major_updates" not in classes
+        assert "major_updates" in classes
 
     def test_round14_semver_hyphen_ranges_unbounded_and_bounded(self):
         marker = auto_mode._UNBOUNDED_MARKER
@@ -11032,6 +11035,177 @@ snapshots:
             )
         )
         assert "unclassified" in classes
+
+    def test_round24_yarn_berry_resolution_provenance(self):
+        berry = (
+            "__metadata:\n"
+            "  version: 8\n"
+            "  cacheKey: 10c0\n\n"
+            '"foo@npm:1.0.0":\n'
+            "  version: 1.0.0\n"
+            '  resolution: "foo@npm:1.0.0"\n'
+            "  checksum: abc\n"
+            "  languageName: node\n"
+            "  linkType: hard\n"
+        )
+        pairs, bad = auto_mode._parse_yarn_content(berry)
+        assert bad is False and pairs == {"foo": ["1.0.0"]}
+        assert "foo@npm:1.0.0" in pairs.provenance["foo"]["1.0.0"]
+        for target in (
+            "foo@git+https://evil.example/foo.git#abc",
+            "foo@https://evil.example/foo-1.0.0.tgz",
+        ):
+            switched = berry.replace(
+                'resolution: "foo@npm:1.0.0"',
+                f'resolution: "{target}"',
+            )
+            for old, new in ((berry, switched), (switched, berry)):
+                classes = self._classify(
+                    self._content_facts("yarn.lock", old, new)
+                )
+                assert "major_updates" in classes
+                assert "unclassified" not in classes
+        assert (
+            self._classify(self._content_facts("yarn.lock", berry, berry))
+            == []
+        )
+        checksum_only = berry.replace("checksum: abc", "checksum: def")
+        assert (
+            self._classify(
+                self._content_facts("yarn.lock", berry, checksum_only)
+            )
+            == []
+        )
+
+    def test_round24_requirements_direct_url_provenance(self):
+        old_https = "foo @ https://good.example/foo-1.0.0.whl\n"
+        new_https = "foo @ https://evil.example/foo-1.0.0.whl\n"
+        for path in ("requirements.txt", "requirements/base.txt"):
+            for old, new in ((old_https, new_https), (new_https, old_https)):
+                classes = self._classify(
+                    self._content_facts(path, old, new)
+                )
+                assert "major_updates" in classes
+                assert "unclassified" not in classes
+            assert (
+                self._classify(
+                    self._content_facts(path, old_https, old_https)
+                )
+                == []
+            )
+        old_git = "foo @ git+https://github.com/good/foo.git@abc\n"
+        new_git = "foo @ git+https://evil.example/foo.git@abc\n"
+        for old, new in ((old_git, new_git), (new_git, old_git)):
+            classes = self._classify(
+                self._content_facts("requirements/base.txt", old, new)
+            )
+            assert "major_updates" in classes
+            assert "unclassified" not in classes
+        assert (
+            self._classify(
+                self._content_facts(
+                    "requirements.txt", "foo @ ./local\n", "foo @ ../local\n"
+                )
+            )
+            == []
+        )
+        pairs, bad = auto_mode._manifest_pairs_for_lines(
+            [old_https.strip()], "requirements"
+        )
+        assert bad is False and pairs == {"foo": [None]}
+        assert pairs.provenance["foo"][None] == [
+            "https://good.example/foo-1.0.0.whl"
+        ]
+        line_facts = _facts(
+            files=[_file("requirements.txt")],
+            paths=["requirements.txt"],
+            numstat={
+                "requirements.txt": {
+                    "added": 1,
+                    "deleted": 1,
+                    "binary": False,
+                }
+            },
+            added_lines={"requirements.txt": [new_https.strip()]},
+            deleted_lines={"requirements.txt": [old_https.strip()]},
+        )
+        assert "major_updates" in self._classify(line_facts)
+
+    def test_round24_versionless_one_sided_source_and_local_controls(self):
+        pkg_git = '{"dependencies":{"foo":"git+https://evil.example/foo.git"}}'
+        for spec in ("latest", "workspace:*"):
+            local = '{"dependencies":{"foo":"%s"}}' % spec
+            for old, new in ((local, pkg_git), (pkg_git, local)):
+                classes = self._classify(
+                    self._content_facts("package.json", old, new)
+                )
+                assert "major_updates" in classes
+                assert "unclassified" not in classes
+            assert (
+                self._classify(
+                    self._content_facts("package.json", local, local)
+                )
+                == []
+            )
+        cargo_path = '[dependencies]\nfoo = { path = "../foo" }\n'
+        cargo_other_path = '[dependencies]\nfoo = { path = "../bar" }\n'
+        cargo_git = (
+            '[dependencies]\nfoo = { git = "https://evil.example/foo.git" }\n'
+        )
+        for old, new in (
+            (cargo_path, cargo_git),
+            (cargo_git, cargo_path),
+        ):
+            classes = self._classify(
+                self._content_facts("Cargo.toml", old, new)
+            )
+            assert "major_updates" in classes
+            assert "unclassified" not in classes
+        assert (
+            self._classify(
+                self._content_facts("Cargo.toml", cargo_path, cargo_other_path)
+            )
+            == []
+        )
+        pkg_good = (
+            '{"dependencies":{"foo":"git+https://github.com/good/foo.git"}}'
+        )
+        pkg_evil = '{"dependencies":{"foo":"git+https://evil.example/foo.git"}}'
+        for old, new in ((pkg_good, pkg_evil), (pkg_evil, pkg_good)):
+            classes = self._classify(
+                self._content_facts("package.json", old, new)
+            )
+            assert "major_updates" in classes
+            assert "unclassified" not in classes
+        assert (
+            self._classify(
+                self._content_facts("package.json", pkg_good, pkg_good)
+            )
+            == []
+        )
+
+    def test_round24_stack_predicate_excludes_bench_fixtures(self):
+        bench = "bench/tasks/x/fixture/requirements/base.txt"
+        for path in (
+            bench,
+            "bench/tasks/x/fixture/requirements.txt",
+            "bench/tasks/x/fixture/requirements/prod.in",
+        ):
+            assert auto_mode._is_stack_dependency_path(path) is False, path
+        assert auto_mode._is_major_update_manifest(bench) is False
+        for path in ("requirements/base.txt", "requirements/dev/base.in"):
+            assert auto_mode._is_stack_dependency_path(path) is True, path
+            assert auto_mode._is_major_update_manifest(path) is True, path
+        policy = _policy(motions=["backlog", "stack"])
+        candidate = {
+            "kind": "pr",
+            "author": "michael-wojcik",
+            "owned": False,
+            "files": [bench],
+        }
+        assert auto_mode.classify_motion(candidate, policy) == ["backlog"]
+        candidate["files"] = ["requirements/base.txt"]
+        assert auto_mode.classify_motion(candidate, policy) == ["stack"]
 
 
 class TestCollectDiffFactsFailClosed:
