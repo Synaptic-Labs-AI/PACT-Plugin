@@ -784,7 +784,7 @@ class TestSelectionFlows:
         token, _ = _begin(h)
         proc, payload = h.run(
             "job", "--token", token, "--item", "issue:1", "--motion", "bugs",
-            "--title", "T", "--opens-pr", "--pr", 5,
+            "--title", "T", "--pr", 5,
         )
         assert proc.returncode == 0, proc.stderr
         proc, payload = h.run("job-end", "--token", token, "--job", payload["job_id"], "--outcome", "merge-ready")
@@ -861,7 +861,7 @@ class TestSelectionFlows:
         token, _ = _begin(h)
         proc, payload = h.run(
             "job", "--token", token, "--item", "issue:9", "--motion", "bugs",
-            "--title", "T", "--opens-pr", "--pr", 7,
+            "--title", "T", "--pr", 7,
         )
         assert proc.returncode == 1
         assert payload["reasons"] == ["cap_reached"]
@@ -1439,7 +1439,6 @@ class TestCheckReviewGate:
             "bugs",
             "--title",
             "T",
-            "--opens-pr",
             "--pr",
             12,
             "--stage",
@@ -1948,7 +1947,7 @@ class TestReviewedBaseEnforcementTightening:
         review_doc.write_text("Reviewed.\n", encoding="utf-8")
         base_args = [
             "job", "--token", token, "--item", "issue:1", "--motion", "bugs",
-            "--title", "T", "--opens-pr", "--pr", 12, "--stage", "reviewed",
+            "--title", "T", "--pr", 12, "--stage", "reviewed",
             "--head", head_sha, "--review-doc", str(review_doc),
         ]
         for extra in ((), ("--base", ""), ("--base", "not-a-sha")):
@@ -1988,7 +1987,7 @@ class TestReviewedBaseEnforcementTightening:
         review_doc.write_text("Reviewed.\n", encoding="utf-8")
         proc, created = h.run(
             "job", "--token", token, "--item", "issue:1", "--motion", "bugs",
-            "--title", "T", "--opens-pr", "--pr", 12, "--stage", "reviewed",
+            "--title", "T", "--pr", 12, "--stage", "reviewed",
             "--head", head_sha, "--base", base_sha,
             "--review-doc", str(review_doc),
         )
@@ -2049,7 +2048,7 @@ class TestReviewedBaseEnforcementTightening:
         review_doc.write_text("Reviewed.\n", encoding="utf-8")
         proc, created = h.run(
             "job", "--token", token, "--item", "issue:1", "--motion", "bugs",
-            "--title", "T", "--opens-pr", "--pr", 12, "--stage", "reviewed",
+            "--title", "T", "--pr", 12, "--stage", "reviewed",
             "--head", head_sha, "--base", base_sha,
             "--review-doc", str(review_doc),
         )
@@ -2127,7 +2126,7 @@ class TestReviewedBaseEnforcementTightening:
         review_doc.write_text("Reviewed.\n", encoding="utf-8")
         proc, old = h.run(
             "job", "--token", token, "--item", "issue:1", "--motion", "bugs",
-            "--title", "T", "--opens-pr", "--pr", 12, "--stage", "reviewed",
+            "--title", "T", "--pr", 12, "--stage", "reviewed",
             "--head", head_sha, "--base", base_sha,
             "--review-doc", str(review_doc),
         )
@@ -2195,7 +2194,7 @@ class TestReviewedBaseEnforcementTightening:
         review_doc.write_text("Reviewed.\n", encoding="utf-8")
         argv = [
             "job", "--token", token, "--item", "issue:1", "--motion", "bugs",
-            "--title", "T", "--opens-pr", "--pr", 12, "--stage", "reviewed",
+            "--title", "T", "--pr", 12, "--stage", "reviewed",
             "--head", head_sha, "--base", base_sha,
             "--review-doc", str(review_doc),
         ]
@@ -2482,7 +2481,6 @@ class TestStackPrFilesObservation:
             "stack",
             "--title",
             "Owned",
-            "--opens-pr",
             "--pr",
             8,
         )
@@ -4074,10 +4072,49 @@ class TestJobCapTransitions:
         token, _ = _begin(h)
         proc, payload = h.run(
             "job", "--token", token, "--item", "issue:2", "--motion", "bugs",
-            "--title", "T2", "--opens-pr", "--pr", 7,
+            "--title", "T2", "--pr", 7,
         )
         assert proc.returncode == 0, (proc.stdout, proc.stderr)
         assert payload["job_id"]
+
+    def test_job_opens_pr_with_pr_is_usage_error(self, tmp_path):
+        policy = _policy_text(open_pr_cap=0, motions='["bugs"]')
+        repo, main_sha = _setup_repo(tmp_path, policy)
+        h = Harness(tmp_path, repo, _state(main_sha))
+        token, _ = _begin(h)
+        proc, payload = h.run(
+            "job", "--token", token, "--item", "issue:1", "--motion", "bugs",
+            "--title", "T", "--opens-pr", "--pr", 5,
+        )
+        assert proc.returncode == 2, (proc.stdout, proc.stderr)
+        assert payload["error"] == "usage"
+        assert "--opens-pr" in payload["detail"]
+        assert "--pr" in payload["detail"]
+        assert not any(
+            row.get("event") == "job" for row in h.ledger_rows()
+        )
+
+    def test_job_pr_sourced_without_opens_pr_and_new_pr_without_pr_allowed(
+        self, tmp_path
+    ):
+        policy = _policy_text(open_pr_cap=2, motions='["bugs", "backlog"]')
+        repo, main_sha = _setup_repo(tmp_path, policy)
+        h = Harness(
+            tmp_path, repo, _state(main_sha, pr_list=[self._pr(7, main_sha)])
+        )
+        token, _ = _begin(h)
+        proc, payload = h.run(
+            "job", "--token", token, "--item", "pr:7", "--motion", "backlog",
+            "--title", "PR 7", "--pr", 7, "--stage", "implemented",
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert payload["opens_pr"] is False
+        proc, payload = h.run(
+            "job", "--token", token, "--item", "issue:1", "--motion", "bugs",
+            "--title", "New PR", "--opens-pr",
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert payload["opens_pr"] is True
 
 
 # ---------------------------------------------------------------------------

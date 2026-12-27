@@ -831,7 +831,15 @@ def _is_stack_dependency_path(path: str) -> bool:
 
 
 def _is_bench_task_fixture(path: str) -> bool:
-    return path.startswith("bench/tasks/") and "/fixture/" in path
+    segments = path.split("/")
+    return (
+        len(segments) >= 5
+        and segments[0] == "bench"
+        and segments[1] == "tasks"
+        and bool(segments[2])
+        and segments[3] == "fixture"
+        and bool(segments[4])
+    )
 
 
 def _is_requirements_manifest_basename(name: str) -> bool:
@@ -1748,11 +1756,10 @@ def gate_allow_open_prs(
         if row.get("decision") != "allow":
             reasons.append("gate_denied")
         base_ref = live_entry.get("baseRefName")
-        if (
-            default_branch
-            and isinstance(base_ref, str)
-            and base_ref
-            and base_ref != default_branch
+        if default_branch and (
+            not isinstance(base_ref, str)
+            or not base_ref
+            or base_ref != default_branch
         ):
             reasons.append("non_default_base")
         if not live_head or gated_head != live_head:
@@ -1962,6 +1969,9 @@ def _fetch_open_prs(repo: Path) -> list[dict]:
             number = int(raw.get("number"))
         except (TypeError, ValueError):
             raise FactError("gh_unreadable", "gh pr list entry has no numeric number")
+        base_ref = raw.get("baseRefName")
+        if not isinstance(base_ref, str) or not base_ref.strip():
+            raise FactError("gh_unreadable", "gh pr list entry has no baseRefName")
         out.append(
             {
                 "number": number,
@@ -1971,7 +1981,7 @@ def _fetch_open_prs(repo: Path) -> list[dict]:
                 "headRefOid": raw.get("headRefOid"),
                 "baseRefOid": raw.get("baseRefOid"),
                 "headRefName": raw.get("headRefName"),
-                "baseRefName": raw.get("baseRefName"),
+                "baseRefName": base_ref,
             }
         )
     return out
@@ -2135,7 +2145,7 @@ def build_observation(
             if login in STACK_DEPENDENCY_BOT_LOGINS:
                 continue
             base = entry.get("baseRefName")
-            if isinstance(base, str) and base and base != branch:
+            if not isinstance(base, str) or not base or base != branch:
                 continue
             pr_files[number] = _fetch_pr_files(ctx.repo, owner, name, number)
         observation["pr_files"] = pr_files
@@ -2409,7 +2419,7 @@ def select_next(
         if entry is None:
             return False
         base = entry.get("baseRefName")
-        return isinstance(base, str) and bool(base) and base != default_branch
+        return not isinstance(base, str) or not base or base != default_branch
 
     cap_blocked = cap["open_auto_owned"] + cap["unfinished_jobs"] >= cap["limit"]
     stale_regate_available = any(
@@ -3477,6 +3487,17 @@ def _validated_requirement_name(raw: str) -> str | None:
     return _python_dist_name(name)
 
 
+def _strip_requirement_archive_version(stem: str) -> str:
+    """Strip a trailing -<version> suffix from an sdist/zip archive stem."""
+    for index in range(len(stem) - 1, 0, -1):
+        if stem[index] != "-":
+            continue
+        suffix = stem[index + 1 :]
+        if suffix and suffix[0].isdigit() and _validated_requirement_name(stem[:index]):
+            return stem[:index]
+    return stem
+
+
 def _derive_requirement_name(target: str) -> str | None:
     """Derive a distribution name from a #egg= fragment or URL/wheel basename."""
     text = target.strip()
@@ -3508,7 +3529,7 @@ def _derive_requirement_name(target: str) -> str | None:
         raw = base
         for suffix in (".tar.gz", ".tgz", ".zip"):
             if lower.endswith(suffix):
-                raw = base[: -len(suffix)]
+                raw = _strip_requirement_archive_version(base[: -len(suffix)])
                 break
     return _validated_requirement_name(raw)
 
@@ -4135,6 +4156,29 @@ def _python_spec_source(spec_text) -> str | None:
     return None
 
 
+def _editable_requirement_target(text: str) -> str | None:
+    """Return the editable target from an -e/--editable line, else None."""
+    if text.startswith("--editable"):
+        rest = text[len("--editable") :]
+        if rest.startswith("="):
+            value = rest[1:]
+        elif rest[:1].isspace():
+            value = rest.lstrip()
+        else:
+            return None
+    elif text.startswith("-e"):
+        rest = text[2:]
+        if rest.startswith("="):
+            value = rest[1:]
+        elif rest[:1].isspace():
+            value = rest.lstrip()
+        else:
+            value = rest
+    else:
+        return None
+    return value.strip()
+
+
 def _requirement_item_source(item) -> str | None:
     if not isinstance(item, str):
         return None
@@ -4142,8 +4186,18 @@ def _requirement_item_source(item) -> str | None:
     if not text:
         return None
     text = text.split(";", 1)[0].strip()
-    if not text or text.startswith("-"):
+    if not text:
         return None
+    if text.startswith("-"):
+        target = _editable_requirement_target(text)
+        if target is None:
+            return None
+        target = _strip_requirement_comment(target.strip())
+        if len(target) >= 2 and target[0] in ("'", '"') and target[-1] == target[0]:
+            target = target[1:-1].strip()
+        text = target.split(";", 1)[0].strip()
+        if not text:
+            return None
     match = _REQ_URL_RE.match(text)
     if match:
         return _direct_url_payload_source(match.group("payload"))
@@ -4212,11 +4266,19 @@ def _compare_dependency_maps(old_pairs, new_pairs, *, strict_identity: bool = Fa
     new_versionless_only = {
         name for name, values in new_pairs.items() if all(v is None for v in values)
     }
+    old_versionless_only = {
+        name for name, values in old_pairs.items() if all(v is None for v in values)
+    }
     removed_versioned = old_versioned - set(new_pairs)
     if (
         old_versioned
         and removed_versioned
         and (new_versionless_only - set(old_pairs))
+    ):
+        unparseable = True
+    if (
+        old_versionless_only - set(new_pairs)
+        and new_versionless_only - set(old_pairs)
     ):
         unparseable = True
     for snapshot_key in set(old_edges) & set(new_edges):
@@ -4232,25 +4294,9 @@ def _compare_dependency_maps(old_pairs, new_pairs, *, strict_identity: bool = Fa
 
 def _parse_editable_requirement(text: str):
     """Versionless pair for an editable requirement line, or None if not editable."""
-    if text.startswith("--editable"):
-        rest = text[len("--editable") :]
-        if rest.startswith("="):
-            value = rest[1:]
-        elif rest[:1].isspace():
-            value = rest.lstrip()
-        else:
-            return None
-    elif text.startswith("-e"):
-        rest = text[2:]
-        if rest.startswith("="):
-            value = rest[1:]
-        elif rest[:1].isspace():
-            value = rest.lstrip()
-        else:
-            value = rest
-    else:
+    value = _editable_requirement_target(text)
+    if value is None:
         return None
-    value = value.strip()
     name = _derive_requirement_name(value)
     if name is None:
         return [], False
@@ -5090,6 +5136,62 @@ def _lock_header_name(selector: str) -> str | None:
     return name
 
 
+_YARN_BERRY_PEER_SUFFIX_RE = re.compile(r"\([^()]*@[^()]*\)$")
+_YARN_BERRY_QUERY_RE = re.compile(
+    r"::(?:[A-Za-z][A-Za-z0-9_-]*=[^&]*(?:&[A-Za-z][A-Za-z0-9_-]*=[^&]*)*)$"
+)
+
+
+def _yarn_resolution_parts(value: str):
+    text = value.strip()
+    if text.startswith("@"):
+        slash = text.find("/")
+        sep = text.find("@", slash + 1) if slash != -1 else -1
+    else:
+        sep = text.find("@")
+    if sep <= 0 or sep == len(text) - 1:
+        return None, None
+    return text[:sep], text[sep + 1 :]
+
+
+def _normalize_yarn_locator(reference: str) -> str:
+    ref = _YARN_BERRY_QUERY_RE.sub("", reference)
+    while ref.startswith("virtual:"):
+        hash_sep = ref.find("#")
+        if hash_sep == -1:
+            break
+        ref = ref[hash_sep + 1 :]
+    while True:
+        stripped = _YARN_BERRY_PEER_SUFFIX_RE.sub("", ref)
+        if stripped == ref:
+            break
+        ref = stripped
+    if ref.startswith("patch:"):
+        body = ref[len("patch:") :]
+        if "#" in body:
+            inner_encoded, patch_path = body.split("#", 1)
+        else:
+            inner_encoded, patch_path = body, ""
+        inner = unquote(inner_encoded)
+        inner_name, inner_ref = _yarn_resolution_parts(inner)
+        if inner_name is not None:
+            inner_identity = inner_name + "@" + _normalize_yarn_locator(inner_ref)
+        else:
+            inner_identity = _normalize_yarn_locator(inner)
+        ref = f"patch:{inner_identity}"
+        if patch_path:
+            ref += f"#{patch_path}"
+    return ref
+
+
+def _yarn_berry_source(value: str) -> str | None:
+    name, ref = _yarn_resolution_parts(value)
+    if name is None:
+        return _canonical_lock_source(value)
+    normalized = _normalize_yarn_locator(ref)
+    return _canonical_lock_source(f"{name}@{normalized}")
+
+
 def _parse_yarn_content(text: str):
     pairs = _DependencyPairs()
     bad = False
@@ -5099,6 +5201,7 @@ def _parse_yarn_content(text: str):
         "saw_version": False,
         "resolved": None,
         "saw_resolved": False,
+        "berry_resolution": False,
         "indent": 0,
     }
     header_indent = None
@@ -5112,16 +5215,22 @@ def _parse_yarn_content(text: str):
             else:
                 pairs.setdefault(state["name"], []).append(state["version"])
                 if state["resolved"]:
+                    source = (
+                        _yarn_berry_source(state["resolved"])
+                        if state["berry_resolution"]
+                        else _canonical_lock_source(state["resolved"])
+                    )
                     pairs.record_source(
                         state["name"],
                         state["version"],
-                        _canonical_lock_source(state["resolved"]),
+                        source,
                     )
         state["name"] = None
         state["version"] = None
         state["saw_version"] = False
         state["resolved"] = None
         state["saw_resolved"] = False
+        state["berry_resolution"] = False
 
     for raw_line in text.splitlines():
         if not raw_line.strip() or raw_line.lstrip().startswith("#"):
@@ -5175,6 +5284,7 @@ def _parse_yarn_content(text: str):
                     bad = True
                 else:
                     state["resolved"] = value
+                    state["berry_resolution"] = bool(berry_resolution_match)
                 state["saw_resolved"] = True
             continue
         match = _YARN_VERSION_RE.match(stripped)
@@ -5359,6 +5469,10 @@ def _pnpm_package_header(key: str):
             return None, None, True, True
         return None, None, False, False
     version_text = _pnpm_strip_peer_suffix(version_text)
+    if "/" in version_text and not version_text.lower().startswith(
+        _SPEC_PROTOCOL_PREFIXES
+    ):
+        return name, None, True, True
     if not version_text:
         return name, None, True, True
     ok, version = _version_from_spec(version_text)
@@ -6850,6 +6964,10 @@ def gate_decision(
 
 
 def render_digest(data: dict) -> str:
+    def digest_title(entry: dict) -> str:
+        title = entry.get("title")
+        return normalize_title(title) if isinstance(title, str) else ""
+
     lines = [
         "# PACT auto-mode digest",
         "",
@@ -6863,7 +6981,7 @@ def render_digest(data: dict) -> str:
         for entry in merge_ready:
             suffix = f" {entry['url']}" if entry.get("url") else ""
             lines.append(
-                f"- PR #{entry.get('pr')}: {entry.get('title')} — {entry.get('item_key')}{suffix}"
+                f"- PR #{entry.get('pr')}: {digest_title(entry)} — {entry.get('item_key')}{suffix}"
             )
     else:
         lines.append("- None.")
@@ -6871,7 +6989,7 @@ def render_digest(data: dict) -> str:
     for entry in stale:
         reasons = ", ".join(entry.get("reasons") or [])
         lines.append(
-            f"- STALE PR #{entry.get('pr')}: {entry.get('title')} — "
+            f"- STALE PR #{entry.get('pr')}: {digest_title(entry)} — "
             f"{entry.get('item_key')} — re-gate needed "
             f"(gated head {entry.get('gated_head_sha')}, base "
             f"{entry.get('gated_base_sha')}, policy {entry.get('gated_policy_sha')}; "
@@ -7486,6 +7604,10 @@ def cmd_select(ctx: Context, args):
 def cmd_job(ctx: Context, args):
     if args.pr is not None:
         _require_positive_pr(args.pr)
+    if args.opens_pr is True and args.pr is not None:
+        raise UsageError(
+            "--opens-pr cannot be used with --pr; a PR-attached job opens no new PR"
+        )
     provided_base = None
     if args.base is not None:
         candidate = args.base.strip() if isinstance(args.base, str) else ""

@@ -516,6 +516,41 @@ class TestSelectNext:
             {"item_key": "pr:4", "motion": "backlog", "reason": "non_default_base"}
         ]
 
+    def test_missing_or_null_base_ref_name_is_not_selectable(self):
+        policy = _policy(motions=["backlog"])
+        for extra in (
+            {},
+            {"baseRefName": None},
+            {"baseRefName": ""},
+            {"baseRefName": "   "},
+        ):
+            pr = {
+                "number": 4,
+                "title": "malformed PR",
+                "author": "michael-wojcik",
+                "headRefOid": "h" * 40,
+                **extra,
+            }
+            result = auto_mode.select_next(
+                policy,
+                _main_health(),
+                "tip1",
+                [],
+                [pr],
+                [],
+                {4: ["src/a.py"]},
+                [],
+                default_branch="main",
+            )
+            assert result["action"] == "none", extra
+            assert result["skipped"] == [
+                {
+                    "item_key": "pr:4",
+                    "motion": "backlog",
+                    "reason": "non_default_base",
+                }
+            ], extra
+
     def test_non_default_base_skip_recorded_once_across_motions(self):
         policy = _policy(motions=["backlog", "stack"])
         pr = {
@@ -1599,6 +1634,67 @@ class TestBuildObservationRetryablePrFiles:
         assert calls == []
         assert observation["pr_files"] == {}
 
+    def test_missing_base_ref_name_pr_skips_files_and_gate_is_stale(
+        self, monkeypatch
+    ):
+        calls = []
+
+        class Ctx:
+            repo = Path(".")
+
+            def repo_info(self):
+                return {
+                    "owner": "owner",
+                    "repo": "repo",
+                    "default_branch": "main",
+                    "slug": "owner/repo",
+                    "host": "github.com",
+                }
+
+        prs = [
+            {
+                "number": 12,
+                "author": "michael-wojcik",
+                "headRefOid": "h" * 40,
+            },
+            {
+                "number": 13,
+                "author": "michael-wojcik",
+                "headRefOid": "i" * 40,
+                "baseRefName": None,
+            },
+        ]
+        monkeypatch.setattr(auto_mode, "_gh_base_tip", lambda *a, **k: "tip")
+        monkeypatch.setattr(auto_mode, "_fetch_check_runs", lambda *a, **k: [])
+        monkeypatch.setattr(auto_mode, "_fetch_open_issues", lambda *a, **k: [])
+        monkeypatch.setattr(auto_mode, "_fetch_open_prs", lambda *a, **k: prs)
+        monkeypatch.setattr(
+            auto_mode,
+            "_fetch_pr_files",
+            lambda *a, **k: calls.append(a) or ["requirements.txt"],
+        )
+        policy = {"effective": _policy(motions=["stack"]), "policy_sha": "p" * 40}
+        ledger = [
+            _row(
+                "gate",
+                pr=12,
+                decision="allow",
+                head_sha="h" * 40,
+                base_sha="b" * 40,
+                policy_sha="p" * 40,
+            )
+        ]
+        observation = auto_mode.build_observation(Ctx(), policy, ledger)
+        assert calls == []
+        assert observation["pr_files"] == {}
+        result = auto_mode.gate_allow_open_prs(
+            ledger, observation["open_prs"], "b" * 40, "p" * 40, "main"
+        )
+        assert result["fresh"] == []
+        assert [entry["reasons"] for entry in result["stale"]] == [
+            ["non_default_base"]
+        ]
+
 
 class TestCapAndLedgerReaders:
     def test_cap_counts_trusted_open_owned_and_unfinished(self):
@@ -1746,6 +1842,51 @@ class TestCapAndLedgerReaders:
         )
         assert result["fresh"] == []
         assert result["stale"][0]["reasons"] == ["non_default_base"]
+
+    def test_gate_allow_open_prs_missing_base_ref_name_is_stale(self):
+        head, default_tip, policy_sha = "h" * 40, "b" * 40, "p" * 40
+        ledger = [
+            _row(
+                "gate",
+                pr=7,
+                decision="allow",
+                head_sha=head,
+                base_sha=default_tip,
+                policy_sha=policy_sha,
+            )
+        ]
+        for extra in (
+            {},
+            {"baseRefName": None},
+            {"baseRefName": ""},
+            {"baseRefName": "   "},
+        ):
+            pr = {"number": 7, "headRefOid": head, **extra}
+            result = auto_mode.gate_allow_open_prs(
+                ledger, [pr], default_tip, policy_sha, "main"
+            )
+            assert result["fresh"] == [], extra
+            assert result["stale"][0]["reasons"] == ["non_default_base"], extra
+
+    def test_fetch_open_prs_rejects_missing_or_null_base_ref_name(
+        self, monkeypatch
+    ):
+        for raw in (
+            {"number": 1, "headRefOid": "h" * 40},
+            {"number": 1, "headRefOid": "h" * 40, "baseRefName": None},
+            {"number": 1, "headRefOid": "h" * 40, "baseRefName": ""},
+            {"number": 1, "headRefOid": "h" * 40, "baseRefName": "   "},
+        ):
+            monkeypatch.setattr(
+                auto_mode, "_gh_json", lambda *a, _raw=raw, **k: [_raw]
+            )
+            with pytest.raises(auto_mode.FactError) as exc:
+                auto_mode._fetch_open_prs(Path("."))
+            assert exc.value.code == "gh_unreadable", raw
+        valid = {"number": 1, "title": "T", "baseRefName": "main"}
+        monkeypatch.setattr(auto_mode, "_gh_json", lambda *a, **k: [valid])
+        prs = auto_mode._fetch_open_prs(Path("."))
+        assert prs[0]["baseRefName"] == "main"
 
     def test_gate_allow_open_prs_marks_stale_on_moved_pins(self):
         head, base, policy_sha = "h" * 40, "b" * 40, "p" * 40
@@ -3514,6 +3655,61 @@ class TestRenderDigest:
         assert "STALE PR #6" in text
         assert "re-gate needed" in text
         assert "h" * 40 in text and "moved_head" in text
+
+    def test_digest_collapses_newlines_and_unicode_separators_in_titles(self):
+        data = {
+            "generated_at": T0,
+            "policy_sha": "a" * 40,
+            "policy_tip": "b" * 40,
+            "merge_ready": [
+                {
+                    "pr": 5,
+                    "item_key": "issue:1",
+                    "title": (
+                        "Fix\n- PR #99: injected\r\n"
+                        "line\u2028sep\u2029next\u0085end"
+                    ),
+                    "url": "https://x/pull/5",
+                }
+            ],
+            "stale_merge_ready": [
+                {
+                    "pr": 6,
+                    "item_key": "issue:2",
+                    "title": (
+                        "Stale\t- PR #98: spoof\n"
+                        "- PR #97: spoof\u2028tail"
+                    ),
+                    "reasons": ["moved_head"],
+                    "gated_head_sha": "h" * 40,
+                    "gated_base_sha": "g" * 40,
+                    "gated_policy_sha": "p" * 40,
+                }
+            ],
+            "parked_for_other": [],
+            "in_flight": [],
+            "main_health": {
+                "state": "green",
+                "tip": "c" * 40,
+                "failing_checks": [],
+            },
+        }
+        text = auto_mode.render_digest(data)
+        assert (
+            "- PR #5: Fix - PR #99: injected line sep next end"
+            in text
+        )
+        assert (
+            "- STALE PR #6: Stale - PR #98: spoof - PR #97: spoof tail"
+            in text
+        )
+        for char in ("\r", "\u2028", "\u2029", "\u0085"):
+            assert char not in text
+        lines = text.splitlines()
+        assert not any(
+            line.startswith(("- PR #99:", "- PR #98:", "- PR #97:"))
+            for line in lines
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -11206,6 +11402,393 @@ snapshots:
         assert auto_mode.classify_motion(candidate, policy) == ["backlog"]
         candidate["files"] = ["requirements/base.txt"]
         assert auto_mode.classify_motion(candidate, policy) == ["stack"]
+
+    def test_round25_editable_requirement_source_provenance(self):
+        good = "git+https://github.com/good/requests.git#egg=requests"
+        evil = "git+https://evil.example/requests.git#egg=requests"
+        forms = (
+            (f"-e {good}", f"-e {evil}"),
+            (f"-e{good}", f"-e{evil}"),
+            (f"--editable {good}", f"--editable {evil}"),
+            (f"--editable={good}", f"--editable={evil}"),
+        )
+        for path in ("requirements.txt", "requirements/base.txt"):
+            for old_line, new_line in forms:
+                for old, new in ((old_line, new_line), (new_line, old_line)):
+                    classes = self._classify(
+                        self._content_facts(path, old + "\n", new + "\n")
+                    )
+                    assert "major_updates" in classes, (path, old, new)
+                    assert "unclassified" not in classes, (path, old, new)
+                assert (
+                    self._classify(
+                        self._content_facts(
+                            path, old_line + "\n", old_line + "\n"
+                        )
+                    )
+                    == []
+                ), old_line
+            classes = self._classify(
+                self._content_facts(
+                    path,
+                    "flask==2.0.0\n" + forms[0][0] + "\n",
+                    "flask==2.0.0\n" + forms[0][1] + "\n",
+                )
+            )
+            assert "major_updates" in classes
+            assert "unclassified" not in classes
+            local = "-e ./local\n"
+            assert (
+                self._classify(self._content_facts(path, local, local)) == []
+            )
+        pyproject_forms = (
+            (
+                f'[project]\nname = "x"\ndependencies = ["-e {good}"]\n',
+                f'[project]\nname = "x"\ndependencies = ["-e {evil}"]\n',
+            ),
+            (
+                f'[project]\nname = "x"\ndependencies = ["--editable {good}"]\n',
+                f'[project]\nname = "x"\ndependencies = ["--editable {evil}"]\n',
+            ),
+        )
+        for old_doc, new_doc in pyproject_forms:
+            for old, new in ((old_doc, new_doc), (new_doc, old_doc)):
+                classes = self._classify(
+                    self._content_facts("app/pyproject.toml", old, new)
+                )
+                assert "major_updates" in classes, old
+                assert "unclassified" not in classes, old
+            assert (
+                self._classify(
+                    self._content_facts(
+                        "app/pyproject.toml", old_doc, old_doc
+                    )
+                )
+                == []
+            )
+        assert auto_mode._requirement_item_source(
+            f"-e {good}"
+        ) == auto_mode._requirement_item_source(good)
+        assert auto_mode._requirement_item_source("--editable=./local") is None
+
+    def test_round25_archive_and_vcs_url_name_derivation(self):
+        for target, name in (
+            ("https://good.example/evil-1.0.tar.gz", "evil"),
+            ("https://good.example/evil-2.0.tgz", "evil"),
+            ("https://good.example/evil-1.0.zip", "evil"),
+            ("https://good.example/my-pkg-2.1.0.tar.gz", "my-pkg"),
+            ("https://good.example/evil-1.0-rc1.tar.gz", "evil"),
+            ("https://good.example/evil.tar.gz", "evil"),
+            ("https://good.example/evil-1.0-py3-none-any.whl", "evil"),
+        ):
+            assert auto_mode._derive_requirement_name(target) == name, target
+        for old, new in (
+            (
+                "https://good.example/evil-1.0.tar.gz",
+                "https://good.example/evil-2.0.tar.gz",
+            ),
+            (
+                "https://good.example/evil-1.0.tar.gz",
+                "https://evil.example/evil-1.0.tar.gz",
+            ),
+            (
+                "https://good.example/evil-1.0.tgz",
+                "https://evil.example/evil-1.0.tgz",
+            ),
+            (
+                "https://good.example/evil-1.0.zip",
+                "https://evil.example/evil-1.0.zip",
+            ),
+            (
+                "git+https://github.com/good/evil.git",
+                "git+https://evil.example/evil.git",
+            ),
+        ):
+            for left, right in ((old, new), (new, old)):
+                classes = self._classify(
+                    self._content_facts(
+                        "requirements.txt", left + "\n", right + "\n"
+                    )
+                )
+                assert "major_updates" in classes, (left, right)
+                assert "unclassified" not in classes, (left, right)
+        for old, new in (
+            (
+                "https://good.example/evil-1.0.tar.gz",
+                "https://evil.example/other-1.0.tar.gz",
+            ),
+            (
+                "git+https://github.com/good/evil.git",
+                "git+https://github.com/good/other.git",
+            ),
+        ):
+            for left, right in ((old, new), (new, old)):
+                classes = self._classify(
+                    self._content_facts(
+                        "requirements.txt", left + "\n", right + "\n"
+                    )
+                )
+                assert "unclassified" in classes, (left, right)
+        unchanged = "https://good.example/evil-1.0.tar.gz\n"
+        assert (
+            self._classify(
+                self._content_facts("requirements.txt", unchanged, unchanged)
+            )
+            == []
+        )
+
+    def test_round25_versionless_dependency_identity(self):
+        old = '{"dependencies":{"foo":"npm:bar"}}'
+        new = '{"dependencies":{"foo":"npm:baz"}}'
+        for left, right in ((old, new), (new, old)):
+            classes = self._classify(
+                self._content_facts("package.json", left, right)
+            )
+            assert "unclassified" in classes, (left, right)
+        versioned_old = '{"dependencies":{"foo":"npm:bar@^1.0.0"}}'
+        versioned_new = '{"dependencies":{"foo":"npm:baz@^1.0.0"}}'
+        for left, right in (
+            (versioned_old, versioned_new),
+            (versioned_new, versioned_old),
+        ):
+            classes = self._classify(
+                self._content_facts("package.json", left, right)
+            )
+            assert "unclassified" in classes, (left, right)
+        added = '{"dependencies":{"foo":"npm:bar","extra":"npm:qux"}}'
+        for left, right in ((old, added), (added, old)):
+            assert (
+                self._classify(
+                    self._content_facts("package.json", left, right)
+                )
+                == []
+            )
+        assert (
+            self._classify(self._content_facts("package.json", old, old)) == []
+        )
+
+    def test_round25_bench_fixture_exact_segment_glob(self):
+        for path in (
+            "bench/tasks/x/fixture/requirements.txt",
+            "bench/tasks/t1/fixture/conftest.py",
+            "bench/tasks/x/fixture/pytest.py",
+            "bench/tasks/x/fixture/requirements/base.txt",
+        ):
+            assert auto_mode._is_bench_task_fixture(path) is True, path
+        for path in (
+            "bench/tasks/fixture/requirements.txt",
+            "bench/tasks/x/sub/fixture/requirements.txt",
+            "bench/tasks//fixture/requirements.txt",
+            "bench/tasks/x/fixture",
+            "bench/tasks/x/fixture/",
+            "bench/other/x/fixture/requirements.txt",
+            "tasks/x/fixture/requirements.txt",
+        ):
+            assert auto_mode._is_bench_task_fixture(path) is False, path
+        for path in (
+            "bench/tasks/fixture/requirements.txt",
+            "bench/tasks/x/sub/fixture/requirements.txt",
+        ):
+            assert auto_mode._is_stack_dependency_path(path) is True, path
+            assert auto_mode._is_major_update_manifest(path) is True, path
+        policy = _policy(motions=["backlog", "stack"])
+        for path in (
+            "bench/tasks/fixture/requirements.txt",
+            "bench/tasks/x/sub/fixture/requirements.txt",
+        ):
+            candidate = {
+                "kind": "pr",
+                "author": "michael-wojcik",
+                "owned": False,
+                "files": [path],
+            }
+            assert auto_mode.classify_motion(candidate, policy) == [
+                "stack"
+            ], path
+
+    def test_round25_pnpm_at_form_slash_rejection_and_protocol_controls(
+        self,
+    ):
+        for key, expected_name in (
+            ("foo@1.0.0/extra", "foo"),
+            ("foo@1.0.0/2.0.0", "foo"),
+            ("@scope/foo@1.0.0/extra", "@scope/foo"),
+            ("@scope/foo@1.0.0/2.0.0", "@scope/foo"),
+        ):
+            assert auto_mode._pnpm_package_header(key) == (
+                expected_name,
+                None,
+                True,
+                True,
+            ), key
+            lock = (
+                "lockfileVersion: '6.0'\npackages:\n"
+                f"  {key}:\n    resolution: {{integrity: old}}\n"
+                "  /bar/1.0.0:\n    version: 1.0.0\n"
+            )
+            pairs, bad = auto_mode._parse_pnpm_content(lock)
+            assert bad is True, key
+            assert pairs == {"bar": ["1.0.0"]}, key
+            old_lock = (
+                "lockfileVersion: '6.0'\npackages:\n"
+                f"  /{expected_name}/1.0.0:\n"
+                "    resolution: {integrity: old}\n"
+                "  /bar/1.0.0:\n    version: 1.0.0\n"
+            )
+            classes = self._classify(
+                self._content_facts("pnpm-lock.yaml", old_lock, lock)
+            )
+            assert "unclassified" in classes, key
+        for key, name in (
+            ("foo@link:../foo", "foo"),
+            ("pkg@file:../pkg", "pkg"),
+            ("@scope/foo@link:../foo", "@scope/foo"),
+            ("@scope/foo@file:../pkg", "@scope/foo"),
+        ):
+            assert auto_mode._pnpm_package_header(key) == (
+                name,
+                None,
+                True,
+                False,
+            ), key
+            lock = f"lockfileVersion: '9.0'\npackages:\n  {key}: {{}}\n"
+            pairs, bad = auto_mode._parse_pnpm_content(lock)
+            assert bad is False, key
+            assert pairs == {name: [None]}, key
+            assert (
+                self._classify(
+                    self._content_facts("pnpm-lock.yaml", lock, lock)
+                )
+                == []
+            )
+
+    def test_round25_yarn_berry_resolution_normalization(self):
+        def lock(name, version, resolution):
+            return (
+                "__metadata:\n  version: 8\n  cacheKey: 10c0\n\n"
+                f'"{name}":\n  version: {version}\n'
+                f'  resolution: "{resolution}"\n'
+                "  checksum: abc\n"
+            )
+
+        patch_source = (
+            "react@patch:react@npm%3A18.2.0"
+            "#~/.yarn/patches/react-npm-18.2.0-1eae08fee2.patch"
+        )
+        measured = lock(
+            patch_source,
+            "18.2.0",
+            patch_source + "::version=18.2.0&hash=efb789",
+        )
+        pairs, bad = auto_mode._parse_yarn_content(measured)
+        assert bad is False and pairs == {"react": ["18.2.0"]}
+        assert pairs.provenance["react"]["18.2.0"] == [
+            "react@patch:react@npm:18.2.0"
+            "#~/.yarn/patches/react-npm-18.2.0-1eae08fee2.patch"
+        ]
+        patch_other_query = lock(
+            patch_source,
+            "18.2.0",
+            patch_source + "::version=18.2.0&hash=zzzzzz",
+        )
+        assert (
+            self._classify(
+                self._content_facts(
+                    "yarn.lock", measured, patch_other_query
+                )
+            )
+            == []
+        )
+        patch_other_path = lock(
+            "react@patch:react@npm%3A18.2.0#~/.yarn/patches/other.patch",
+            "18.2.0",
+            "react@patch:react@npm%3A18.2.0#~/.yarn/patches/other.patch"
+            "::version=18.2.0&hash=efb789",
+        )
+        patch_git_inner = lock(
+            "react@patch:react@git+https%3A%2F%2Fevil.example%2Freact.git"
+            "#~/.yarn/patches/react.patch",
+            "18.2.0",
+            "react@patch:react@git+https%3A%2F%2Fevil.example%2Freact.git"
+            "#~/.yarn/patches/react.patch::version=18.2.0&hash=efb789",
+        )
+        for other in (patch_other_path, patch_git_inner):
+            for left, right in ((measured, other), (other, measured)):
+                classes = self._classify(
+                    self._content_facts("yarn.lock", left, right)
+                )
+                assert "major_updates" in classes
+                assert "unclassified" not in classes
+        virtual_a = lock(
+            "@babel/core@virtual:aaaa#npm:7.20.0",
+            "7.20.0",
+            "@babel/core@virtual:aaaa#npm:7.20.0",
+        )
+        virtual_b = lock(
+            "@babel/core@virtual:bbbb#npm:7.20.0",
+            "7.20.0",
+            "@babel/core@virtual:bbbb#npm:7.20.0",
+        )
+        peer_a = lock(
+            "react-dom@npm:18.2.0(react@18.2.0)",
+            "18.2.0",
+            "react-dom@npm:18.2.0(react@18.2.0)",
+        )
+        peer_b = lock(
+            "react-dom@npm:18.2.0(react@18.0.0)",
+            "18.2.0",
+            "react-dom@npm:18.2.0(react@18.0.0)",
+        )
+        for left, right in (
+            (virtual_a, virtual_b),
+            (virtual_b, virtual_a),
+            (peer_a, peer_b),
+            (peer_b, peer_a),
+        ):
+            assert (
+                self._classify(
+                    self._content_facts("yarn.lock", left, right)
+                )
+                == []
+            )
+        registry = lock("foo@npm:1.0.0", "1.0.0", "foo@npm:1.0.0")
+        git = lock(
+            "foo@git+https://evil.example/foo.git#abc",
+            "1.0.0",
+            "foo@git+https://evil.example/foo.git#abc",
+        )
+        url = lock(
+            "foo@https://evil.example/foo-1.0.0.tgz",
+            "1.0.0",
+            "foo@https://evil.example/foo-1.0.0.tgz",
+        )
+        for first, second in (
+            (registry, git),
+            (git, registry),
+            (registry, url),
+            (url, registry),
+            (git, url),
+            (url, git),
+        ):
+            classes = self._classify(
+                self._content_facts("yarn.lock", first, second)
+            )
+            assert "major_updates" in classes
+            assert "unclassified" not in classes
+        virtual_git = lock(
+            "@babel/core@virtual:aaaa#git+https://evil.example/babel.git#abc",
+            "7.20.0",
+            "@babel/core@virtual:aaaa#git+https://evil.example/babel.git#abc",
+        )
+        for left, right in (
+            (virtual_a, virtual_git),
+            (virtual_git, virtual_a),
+        ):
+            classes = self._classify(
+                self._content_facts("yarn.lock", left, right)
+            )
+            assert "major_updates" in classes
+            assert "unclassified" not in classes
 
 
 class TestCollectDiffFactsFailClosed:
