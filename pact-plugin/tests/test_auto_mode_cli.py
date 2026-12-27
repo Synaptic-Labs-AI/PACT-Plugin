@@ -4238,6 +4238,31 @@ class TestJobUpdateBranches:
         assert latest["worktree"] == "/tmp/am-wt"
         assert latest["plan_path"] == "/plans/issue-3.md"
 
+    def test_job_create_rejects_empty_fields_and_writes_no_ledger_row(
+        self, tmp_path
+    ):
+        policy = _policy_text(motions='["bugs"]')
+        repo, main_sha = _setup_repo(tmp_path, policy)
+        h = Harness(tmp_path, repo, _state(main_sha))
+        token, _ = _begin(h)
+        before = h.ledger_rows()
+        for option in ("--title", "--branch", "--worktree", "--plan-path"):
+            for value in ("", "   "):
+                proc, payload = h.run(
+                    "job", "--token", token, "--item", "issue:4",
+                    "--motion", "bugs", "--title", "Title",
+                    option, value,
+                )
+                assert proc.returncode == 2, (
+                    option,
+                    value,
+                    proc.stdout,
+                    proc.stderr,
+                )
+                assert payload["error"] == "usage"
+                assert option in payload["detail"]
+                assert h.ledger_rows() == before, (option, value)
+
     def test_empty_state_dir_and_policy_ref_are_usage_errors(self, tmp_path):
         policy = _policy_text()
         repo, main_sha = _setup_repo(tmp_path, policy)

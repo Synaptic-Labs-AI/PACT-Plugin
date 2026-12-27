@@ -3312,7 +3312,7 @@ def _version_from_spec(spec: str, *, pep440: bool = False):
             if at == -1:
                 return True, None
             version_spec = rest[at + 1 :].strip()
-            if not version_spec:
+            if not version_spec or "/" in version_spec:
                 return False, None
             return _version_from_spec(version_spec, pep440=pep440)
         at = rest.find("@")
@@ -3321,7 +3321,7 @@ def _version_from_spec(spec: str, *, pep440: bool = False):
             return False, None
         if at != -1:
             version_spec = rest[at + 1 :].strip()
-            if not version_spec:
+            if not version_spec or "/" in version_spec:
                 return False, None
             return _version_from_spec(version_spec, pep440=pep440)
         ok, version = _version_from_spec(rest, pep440=pep440)
@@ -3738,6 +3738,12 @@ def _manifest_pairs_for_lines(lines, kind: str, path: str | None = None):
                 pairs.record_source(name, version, source)
     if kind == "go_mod" and go_block is not None:
         unparseable = True
+    if kind == "requirements" and not pairs:
+        if not any(
+            line.strip() and not line.strip().startswith("#")
+            for line in lines
+        ):
+            unparseable = True
     return pairs, unparseable
 
 
@@ -4099,6 +4105,19 @@ def _provenance_maps_match(old_map, new_map) -> bool:
     return True
 
 
+def _alias_self_free_sources(dep_name, dep_sources):
+    # npm aliases normalize the pair key to the alias target, so an
+    # `npm:<dep_name>` source is redundant with the key and matches a plain
+    # registry spec of the same target.
+    alias_self = f"npm:{dep_name}"
+    normalized = {}
+    for version, sources in dep_sources.items():
+        kept = [source for source in sources if source != alias_self]
+        if kept:
+            normalized[version] = kept
+    return normalized
+
+
 _MANIFEST_URL_SOURCE_PREFIXES = (
     "git+",
     "git:",
@@ -4108,6 +4127,8 @@ _MANIFEST_URL_SOURCE_PREFIXES = (
     "http://",
     "https://",
     "file:",
+    "link:",
+    "portal:",
 )
 
 
@@ -4240,6 +4261,62 @@ def _edge_groups_by_name(edges):
     return groups, keys_by_name
 
 
+def _pnpm_snapshot_peer_suffix(snapshot_key) -> str:
+    raw = _strip_pnpm_quotes(snapshot_key)
+    text = raw[1:] if raw.startswith("/") else raw
+    if not text:
+        return ""
+    if text.startswith("@"):
+        first_slash = text.find("/")
+        if first_slash <= 1:
+            return ""
+        rest = text[first_slash + 1 :]
+        candidates = [
+            pos for pos in (rest.find("/"), rest.find("@")) if pos != -1
+        ]
+        if not candidates:
+            return ""
+        sep_index = min(candidates)
+        version_text = rest[sep_index + 1 :]
+    else:
+        slash_at = text.find("/")
+        at_index = text.find("@")
+        if slash_at != -1 and (at_index == -1 or slash_at < at_index):
+            version_text = text[slash_at + 1 :]
+        elif at_index != -1:
+            version_text = text[at_index + 1 :]
+        else:
+            return ""
+    indexes = [
+        index
+        for marker in ("(", "_")
+        for index in (version_text.find(marker),)
+        if index != -1
+    ]
+    if not indexes:
+        return ""
+    return version_text[min(indexes) :]
+
+
+def _edge_snapshot_identity(snapshot_key) -> str | None:
+    name = _edge_snapshot_name(snapshot_key)
+    if name is None:
+        return None
+    return name + _pnpm_snapshot_peer_suffix(snapshot_key)
+
+
+def _edge_groups_by_identity(edges):
+    groups: dict[str, dict[str, set[str]]] = {}
+    for snapshot_key, edge_map in edges.items():
+        identity = _edge_snapshot_identity(snapshot_key)
+        if identity is None:
+            continue
+        group = groups.setdefault(identity, {})
+        for dependency, version in edge_map.items():
+            group.setdefault(dependency, set()).add(version)
+    return groups
+
+
 def _compare_dependency_maps(old_pairs, new_pairs, *, strict_identity: bool = False):
     """Compare name -> versions maps structurally; return (major, unparseable)."""
     major = False
@@ -4264,8 +4341,12 @@ def _compare_dependency_maps(old_pairs, new_pairs, *, strict_identity: bool = Fa
             major = True
         old_set = set(old_versions)
         new_set = set(new_versions)
-        old_dep_sources = old_sources.get(dep_name, {})
-        new_dep_sources = new_sources.get(dep_name, {})
+        old_dep_sources = _alias_self_free_sources(
+            dep_name, old_sources.get(dep_name, {})
+        )
+        new_dep_sources = _alias_self_free_sources(
+            dep_name, new_sources.get(dep_name, {})
+        )
         if old_set == new_set:
             # Matching version sets compare every provenance key (including
             # versionless protocol entries). A resolved URL or wheel path can
@@ -4345,6 +4426,13 @@ def _compare_dependency_maps(old_pairs, new_pairs, *, strict_identity: bool = Fa
         ):
             unparseable = True
             break
+    if not unparseable:
+        old_edge_identities = _edge_groups_by_identity(old_edges)
+        new_edge_identities = _edge_groups_by_identity(new_edges)
+        for identity in set(old_edge_identities) & set(new_edge_identities):
+            if old_edge_identities[identity] != new_edge_identities[identity]:
+                unparseable = True
+                break
     if strict_identity:
         old_only = old_versioned - new_versioned
         new_only = new_versioned - old_versioned
@@ -4458,15 +4546,24 @@ def _parse_npm_content(text: str):
         if not ok:
             bad = True
             return
-        real_name = _npm_alias_target(spec) or name.strip().lower()
+        alias_target = _npm_alias_target(spec)
+        real_name = alias_target or name.strip().lower()
         pairs.setdefault(real_name, []).append(version)
         source = _manifest_url_source(spec)
         if source:
             pairs.record_source(real_name, version, source)
-        elif version is None and _npm_alias_target(spec) is not None:
-            pairs.record_source(
-                real_name, None, _canonical_lock_source(spec)
-            )
+        elif alias_target is not None:
+            # Alias source identity is the target name, not the pinned
+            # version, so a same-name versionless->versioned pin stays clean.
+            pairs.record_source(real_name, version, f"npm:{alias_target}")
+
+    def add_dollar_ref(name):
+        # A one-sided self-reference on an already-versioned dependency is a
+        # no-op for the version map, not a protocol switch.
+        existing = pairs.get(name)
+        if existing and any(value is not None for value in existing):
+            return
+        pairs.setdefault(name, []).append(None)
 
     def add_overrides(table, parent=None):
         nonlocal bad
@@ -4481,7 +4578,7 @@ def _parse_npm_content(text: str):
             if key == ".":
                 if parent is not None and isinstance(value, str):
                     if _npm_dollar_reference(value):
-                        pairs.setdefault(parent, []).append(None)
+                        add_dollar_ref(parent)
                     else:
                         add_dep(parent, value)
                 else:
@@ -4493,7 +4590,7 @@ def _parse_npm_content(text: str):
                 continue
             if isinstance(value, str):
                 if _npm_dollar_reference(value):
-                    pairs.setdefault(name, []).append(None)
+                    add_dollar_ref(name)
                 else:
                     add_dep(name, value)
             elif isinstance(value, dict):
@@ -4529,7 +4626,7 @@ def _parse_npm_content(text: str):
                     bad = True
                     continue
                 if _npm_dollar_reference(value):
-                    pairs.setdefault(name, []).append(None)
+                    add_dollar_ref(name)
                 else:
                     add_dep(name, value)
     pnpm = doc.get("pnpm")
@@ -5365,6 +5462,8 @@ def _parse_yarn_content(text: str):
                 state["version"] = version
                 state["saw_version"] = True
     finish()
+    if not pairs:
+        bad = True
     return pairs, bad
 
 
@@ -5382,6 +5481,13 @@ def _pnpm_strip_peer_suffix(version_text: str) -> str:
     if "_" in text:
         text = text.split("_", 1)[0].strip()
     return text
+
+
+def _pnpm_dep_value_source(value: str) -> str | None:
+    text = _strip_pnpm_quotes(value)
+    if text.lower().startswith(("link:", "portal:")):
+        return _canonical_lock_source(text)
+    return None
 
 
 def _pnpm_bare_package_name(key: str) -> str | None:
@@ -5550,8 +5656,7 @@ def _pnpm_package_header_info(key: str):
         return name, None, True, True, None
     descriptor_source = None
     if (
-        version is None
-        and has_at
+        has_at
         and not slash_shape
         and _pnpm_protocol_version_text(version_text)
     ):
@@ -5872,6 +5977,11 @@ def _parse_pnpm_content(text: str):
                         bad = True
                     else:
                         pairs.setdefault(current_dep[0], []).append(version)
+                        dep_source = _pnpm_dep_value_source(value)
+                        if dep_source:
+                            pairs.record_source(
+                                current_dep[0], version, dep_source
+                            )
                         current_dep[2] = True
                 elif key != "specifier":
                     bad = True
@@ -5893,6 +6003,9 @@ def _parse_pnpm_content(text: str):
                     bad = True
                 else:
                     pairs.setdefault(key, []).append(version)
+                    dep_source = _pnpm_dep_value_source(value)
+                    if dep_source:
+                        pairs.record_source(key, version, dep_source)
                     importer_dep_names.add(key)
                 continue
             if importer_other_indent is not None and indent > importer_other_indent:
@@ -5970,7 +6083,8 @@ def _parse_pnpm_content(text: str):
                 if not ok:
                     bad = True
                     continue
-                top_level_deps.append((top_dep_entry[1], version))
+                dep_source = _pnpm_dep_value_source(child_value)
+                top_level_deps.append((top_dep_entry[1], version, dep_source))
                 top_dep_entry[2] = True
                 continue
             if stripped.startswith("-"):
@@ -5997,7 +6111,8 @@ def _parse_pnpm_content(text: str):
             if not ok:
                 bad = True
                 continue
-            top_level_deps.append((key, version))
+            dep_source = _pnpm_dep_value_source(value)
+            top_level_deps.append((key, version, dep_source))
             continue
 
         if section == "patcheddependencies":
@@ -6306,10 +6421,12 @@ def _parse_pnpm_content(text: str):
     finish_importer()
     finish_top_dep()
     finish_patched()
-    for name, version in top_level_deps:
+    for name, version, source in top_level_deps:
         existing = pairs.setdefault(name, [])
         if version not in existing:
             existing.append(version)
+        if source:
+            pairs.record_source(name, version, source)
     if lockfile_major is not None:
         if lockfile_major >= 9 and saw_flat_top_section:
             bad = True
@@ -6751,7 +6868,16 @@ def _parse_poetry_lock_content(text: str, *, uv: bool = False):
     return pairs, bad
 
 
-_PIPFILE_SOURCE_KEYS = ("git", "ref", "path", "file", "editable", "url", "resolved")
+_PIPFILE_SOURCE_KEYS = (
+    "git",
+    "ref",
+    "path",
+    "file",
+    "editable",
+    "url",
+    "resolved",
+    "index",
+)
 
 
 def _pipfile_source(spec):
@@ -6774,6 +6900,35 @@ def _pipfile_source(spec):
     if not fields:
         return None, bad
     return _canonical_lock_source(fields), bad
+
+
+def _pipfile_source_table_identity(doc):
+    """Canonical identity for a Pipfile [[source]] table (name + url)."""
+    raw = doc.get("source")
+    if raw is None:
+        return None, False
+    if not isinstance(raw, list):
+        return None, True
+    entries = []
+    for item in raw:
+        if not isinstance(item, dict):
+            return None, True
+        name = item.get("name")
+        url = item.get("url")
+        if (
+            not isinstance(name, str)
+            or not name.strip()
+            or not isinstance(url, str)
+            or not url.strip()
+        ):
+            return None, True
+        entries.append(
+            {"name": name.strip(), "url": _canonical_lock_source(url)}
+        )
+    if not entries:
+        return None, False
+    entries.sort(key=lambda entry: (entry["name"], entry["url"] or ""))
+    return json.dumps(entries, sort_keys=True, separators=(",", ":")), False
 
 
 def _parse_pipfile_lock_content(text: str):
@@ -6830,6 +6985,9 @@ def _parse_pipfile_content(text: str):
         return {}, True
     pairs = _DependencyPairs()
     bad = False
+    source_table, source_table_bad = _pipfile_source_table_identity(doc)
+    if source_table_bad:
+        bad = True
     found = False
     for section in ("packages", "dev-packages"):
         table = doc.get(section)
@@ -6850,6 +7008,8 @@ def _parse_pipfile_content(text: str):
                     bad = True
                     continue
                 pairs.setdefault(key, []).append(parsed)
+                if source_table:
+                    pairs.record_source(key, parsed, source_table)
             elif isinstance(spec, dict):
                 source, source_bad = _pipfile_source(spec)
                 if source_bad:
@@ -6865,9 +7025,13 @@ def _parse_pipfile_content(text: str):
                         continue
                     pairs.setdefault(key, []).append(parsed)
                     pairs.record_source(key, parsed, source)
+                    if source_table:
+                        pairs.record_source(key, parsed, source_table)
                 else:
                     pairs.setdefault(key, []).append(None)
                     pairs.record_source(key, None, source)
+                    if source_table:
+                        pairs.record_source(key, None, source_table)
             else:
                 bad = True
     if not found:

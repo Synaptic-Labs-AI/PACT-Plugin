@@ -2097,7 +2097,7 @@ class TestRound21CommandPins:
 
 
 ROUND22_EXIT1_POLICY_MALFORMED_LITERAL = "Any policy-reading subcommand can exit 1 with `reasons` containing `policy_malformed` (for example `select`, which then carries no `action`): report the detail and stop."
-ROUND22_EXIT1_LEASE_LOST_LITERAL = "Any token-holding subcommand can exit 1 with `reasons` containing `lease_lost` (`check --pr`, `review`, `gate`, and the lease-token commands `job`, `park`, `job-end`, `heartbeat`, `end`; `check --main` has its own bullet below): a `lease_lost` exit 1 stops the run (a stopping limit: report the detail and stop)."
+ROUND22_EXIT1_LEASE_LOST_LITERAL = "Any token-holding subcommand can exit 1 with `reasons` containing `lease_lost` (`check --pr`, `check --head/--base`, `review`, `gate`, and the lease-token commands `job`, `park`, `job-end`, `heartbeat`, `end`; `check --main` has its own bullet below): a `lease_lost` exit 1 stops the run (a stopping limit: report the detail and stop)."
 ROUND22_EXIT1_LITERALS = (
     ROUND22_EXIT1_POLICY_MALFORMED_LITERAL,
     ROUND22_EXIT1_LEASE_LOST_LITERAL,
