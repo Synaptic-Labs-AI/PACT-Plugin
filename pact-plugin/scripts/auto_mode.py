@@ -2838,7 +2838,11 @@ def _version_from_spec(spec: str):
     if lowered.startswith(_SPEC_PROTOCOL_PREFIXES):
         return True, None
     if _is_not_equal_only_spec(text):
-        return True, None
+        tokens = _VERSION_TOKEN_RE.findall(text)
+        if not tokens:
+            return True, None
+        version = max(tokens, key=_version_key)
+        return True, version + _UNBOUNDED_MARKER
     tokens = _VERSION_TOKEN_RE.findall(_adjust_exclusive_upper_bounds(text))
     if not tokens:
         return False, None

@@ -4043,38 +4043,70 @@ class TestStructuralManifestAnalysis:
 
     def test_not_equal_only_pep508_specs_flag_major_widening(self):
         requirements = "pact-plugin/telegram/requirements.txt"
-        for old_spec, new_spec in (
-            ("widget==1.0", "widget!=1.0"),
-            ("widget>=1.0,<2.0", "widget!=1.5"),
-        ):
-            line_facts = _facts(
-                files=[_file(requirements)],
-                paths=[requirements],
-                numstat={requirements: {"added": 1, "deleted": 1, "binary": False}},
-                added_lines={requirements: [new_spec]},
-                deleted_lines={requirements: [old_spec]},
-            )
-            classes = self._classify(line_facts)
-            assert "major_updates" in classes, (old_spec, new_spec)
-            assert "unclassified" not in classes, (old_spec, new_spec)
-            old_doc = f'[project]\ndependencies = ["{old_spec}"]\n'
-            new_doc = f'[project]\ndependencies = ["{new_spec}"]\n'
-            classes = self._classify(
-                self._content_facts("app/pyproject.toml", old_doc, new_doc)
-            )
-            assert "major_updates" in classes, (old_spec, new_spec)
-            assert "unclassified" not in classes, (old_spec, new_spec)
-        assert auto_mode._version_from_spec("!=1.0") == (True, None)
-        unchanged = _facts(
-            files=[_file(requirements)],
-            paths=[requirements],
-            numstat={requirements: {"added": 1, "deleted": 1, "binary": False}},
-            added_lines={requirements: ["widget!=1.0"]},
-            deleted_lines={requirements: ["widget!=1.0"]},
+        marker = auto_mode._UNBOUNDED_MARKER
+        assert auto_mode._version_from_spec("!=1.0") == (True, "1.0" + marker)
+        assert auto_mode._version_from_spec("!=1.0,!=2.0") == (
+            True,
+            "2.0" + marker,
         )
-        classes = self._classify(unchanged)
-        assert "major_updates" not in classes
-        assert "unclassified" not in classes
+        assert auto_mode._version_from_spec("!=foo") == (True, None)
+
+        def assert_outcomes(pairs, expect_major):
+            for old_spec, new_spec in pairs:
+                line_facts = _facts(
+                    files=[_file(requirements)],
+                    paths=[requirements],
+                    numstat={
+                        requirements: {"added": 1, "deleted": 1, "binary": False}
+                    },
+                    added_lines={requirements: [new_spec]},
+                    deleted_lines={requirements: [old_spec]},
+                )
+                classes = self._classify(line_facts)
+                assert ("major_updates" in classes) == expect_major, (
+                    old_spec,
+                    new_spec,
+                )
+                assert "unclassified" not in classes, (old_spec, new_spec)
+                old_doc = f'[project]\ndependencies = ["{old_spec}"]\n'
+                new_doc = f'[project]\ndependencies = ["{new_spec}"]\n'
+                classes = self._classify(
+                    self._content_facts("app/pyproject.toml", old_doc, new_doc)
+                )
+                assert ("major_updates" in classes) == expect_major, (
+                    old_spec,
+                    new_spec,
+                )
+                assert "unclassified" not in classes, (old_spec, new_spec)
+
+        assert_outcomes(
+            (
+                ("widget==1.0", "widget!=1.0"),
+                ("widget>=1.0,<2.0", "widget!=1.5"),
+                ("widget!=1.0", "widget!=2.0"),
+                ("widget!=1.0", "widget==2.0"),
+                ("widget!=1.0", "widget>=2.0"),
+            ),
+            True,
+        )
+        assert_outcomes(
+            (
+                ("widget!=1.0", "widget!=1.5"),
+                ("widget!=1.0", "widget!=1.0"),
+                ("widget!=1.0", "widget==1.0"),
+            ),
+            False,
+        )
+        old_ok, old_version = auto_mode._version_from_spec("*")
+        new_ok, new_version = auto_mode._version_from_spec("!=1.0")
+        assert old_ok and new_ok
+        assert (
+            auto_mode._versions_have_major_increase(
+                [old_version] if old_version is not None else [],
+                [new_version] if new_version is not None else [],
+            )
+            is False
+        )
 
     def test_npm_overrides_resolutions_and_pnpm_overrides(self):
         cases = (

@@ -644,7 +644,8 @@ class TestRound2CommandPins:
     def test_step8_pins_reviewed_head_flag_and_receiptless_refusal(self):
         block = _numbered_step(COMMAND.read_text(encoding="utf-8"), 8)
         assert (
-            '--stage reviewed --pr <n> --head <reviewed-head> --review-doc "<path>"'
+            '--stage reviewed --pr <n> --head <reviewed-head> --base <reviewed-base> '
+            '--review-doc "<path>"'
             in block
         )
         assert (
@@ -667,13 +668,14 @@ class TestRound2CommandPins:
             "Policy checks run with `PACT_AUTO_MODE_BASE_SHA` and "
             "`PACT_AUTO_MODE_HEAD_SHA` set to the base and head commits under test"
         ) in text
+        assert "instruction-tests" not in text
         assert (
             "the shipped `instruction-tests` check diffs against "
             "`PACT_AUTO_MODE_BASE_SHA` rather than a local branch ref"
-        ) in text
+        ) not in text
         assert (
             "For `check --main`, the base equals the tip, so the diff is empty and passes."
-        ) in text
+        ) not in text
 
 
 ANSWER_HEREDOC_BLOCK = (
@@ -853,18 +855,26 @@ ORCHESTRATOR_AUTHORED_LITERALS = (
 )
 MOVED_BASE_SUFFIX = (
     "when the base moved during the review (`moved_base`), capture the new base tip "
-    "as `<reviewed-base>`, re-run peer-review against the new base tip, then "
-    "`check` and `review` again"
+    "as `<reviewed-base>`, re-run peer-review against the new base tip, record the job "
+    "again with `--stage reviewed --pr <n> --head <reviewed-head> --base "
+    "<reviewed-base> --review-doc \"<path>\"`, then `check` and `review` again"
 )
 MOVED_BASE_DENY_CLAUSE = (
     "on a moved base, capture the new base tip as `<reviewed-base>`, re-run "
-    "peer-review against the new base tip, and re-run the review with "
-    "`--base <reviewed-base>`"
+    "peer-review against the new base tip, record the job again with `--stage "
+    "reviewed --pr <n> --head <reviewed-head> --base <reviewed-base> --review-doc "
+    "\"<path>\"`, and re-run the review with `--base <reviewed-base>`"
 )
-RESUME_REVIEWED_BASE_POINTER = "`<reviewed-base>` is the base tip captured as in step 8"
+RESUME_REVIEWED_BASE_POINTER = (
+    "`<reviewed-base>` is the job's recorded `base_sha` (not a fresh read of the "
+    "live base tip)"
+)
 RESUME_MOVED_BASE_CLAUSE = (
-    "when the base moved, capture the new base tip as `<reviewed-base>`, re-run "
-    "peer-review against the new base tip, then re-run `check` and `review` "
+    "when the base moved — including when the job's recorded `base_sha` differs "
+    "from the live base tip — treat it as `moved_base`: capture the new base tip as "
+    "`<reviewed-base>`, re-run peer-review against the new base tip, record the job "
+    "again with `--stage reviewed --pr <n> --head <reviewed-head> --base "
+    "<reviewed-base> --review-doc \"<path>\"`, then re-run `check` and `review` "
     "passing `--base <reviewed-base>`"
 )
 
@@ -941,8 +951,8 @@ def _step6_duplicate_violations(text: str) -> list[str]:
     problems: list[str] = []
     if not block.endswith("park at row 1 only when no plan path can be recorded."):
         problems.append("step 6 does not end at the row-1 sentence")
-    if block.count('--stage planned --plan-path "<path>"') != 1:
-        problems.append("step 6 --plan-path count is not 1")
+    if block.count('--stage planned --plan-path "<path>"') != 2:
+        problems.append("step 6 --plan-path count is not 2")
     if "Record the plan path with the same" in block:
         problems.append("duplicate step-6 sentence present")
     return problems
@@ -956,7 +966,7 @@ class TestRound4CommandPins:
     @pytest.mark.parametrize("literal", REVIEWED_BASE_LITERALS)
     def test_deleting_reviewed_base_literal_reds_the_pin(self, literal):
         text = COMMAND.read_text(encoding="utf-8")
-        mutated = text.replace(literal, "", 1)
+        mutated = text.replace(literal, "")
         assert mutated != text
         assert literal in _reviewed_base_violations(mutated)
 
@@ -1187,12 +1197,12 @@ def _quoted_path_violations(text: str) -> list[str]:
     for token in UNQUOTED_PATH_FORMS:
         if token in text:
             problems.append(f"unquoted path placeholder present: {token!r}")
-    if text.count('--review-doc "<path>"') != 4:
-        problems.append("--review-doc quoted placeholder count is not 4")
+    if text.count('--review-doc "<path>"') != 8:
+        problems.append("--review-doc quoted placeholder count is not 8")
     if text.count('--worktree "<abs path>"') != 2:
         problems.append("--worktree quoted placeholder count is not 2")
-    if text.count('--stage planned --plan-path "<path>"') != 2:
-        problems.append("--plan-path quoted placeholder count is not 2")
+    if text.count('--stage planned --plan-path "<path>"') != 3:
+        problems.append("--plan-path quoted placeholder count is not 3")
     return problems
 
 
@@ -1415,4 +1425,260 @@ class TestRound8CommandPins:
         mutated = "\n".join(lines) + "\n"
         assert mutated != text
         assert RESUME_FALLBACK_BULLET in _resume_fallback_violations(mutated)
+
+
+ROUND9_STEP6_PRODUCED_LITERAL = (
+    "When plan-mode produces a plan, record that plan file's path with the same "
+    "`job` call plus `--stage planned --plan-path \"<path>\"` as soon as the plan "
+    "exists, before continuing to step 7."
+)
+ROUND9_STEP8_RECORD_LITERAL = (
+    "Record `stage: reviewed`, the PR number, the reviewed head, the reviewed base "
+    "and the review document path with the same `job` call plus `--stage reviewed "
+    "--pr <n> --head <reviewed-head> --base <reviewed-base> --review-doc \"<path>\"`."
+)
+ROUND9_STEP8_RECORD_RESUME_CLAUSE = (
+    "so the recorded `head_sha`, `base_sha` and `review_doc` stay current for resume"
+)
+OLD_REVIEWED_RECORD_NO_BASE = (
+    '--stage reviewed --pr <n> --head <reviewed-head> --review-doc "<path>"'
+)
+ROUND9_RESUME_PLANNED_LITERAL = (
+    "- `planned` — with a recorded `plan_path`, continue at step 7 with that plan; "
+    "with no `plan_path`, run step 6 (do not skip plan-mode) and record the plan "
+    "path when plan-mode produces one."
+)
+OLD_RESUME_PLANNED_LITERAL = "- `planned` — continue at step 7 with the recorded plan."
+ROUND9_RESUME_REVIEWED_RECORD_LITERALS = (
+    "record the new reviewed head and base with `job --stage reviewed --pr <n> "
+    "--head <reviewed-head> --base <reviewed-base> --review-doc \"<path>\"`",
+    "and record the review again with `job --stage reviewed --pr <n> --head "
+    "<reviewed-head> --base <reviewed-base> --review-doc \"<path>\"`",
+)
+OLD_RESUME_REVIEWED_RECORD_LITERALS = (
+    "record the new reviewed head with `job --stage reviewed --pr <n> "
+    "--head <reviewed-head> --review-doc \"<path>\"`",
+    "and record the review again with `job --stage reviewed --pr <n> "
+    "--head <reviewed-head> --review-doc \"<path>\"`",
+)
+OLD_RESUME_REVIEWED_BASE_POINTER = (
+    "`<reviewed-base>` is the base tip captured as in step 8"
+)
+OLD_RESUME_MOVED_BASE_CLAUSE = (
+    "when the base moved, capture the new base tip as `<reviewed-base>`, re-run "
+    "peer-review against the new base tip, then re-run `check` and `review` "
+    "passing `--base <reviewed-base>`"
+)
+ROUND9_COMMAND_REMOVED_SENTENCES = (
+    "the shipped `instruction-tests` check diffs against "
+    "`PACT_AUTO_MODE_BASE_SHA` rather than a local branch ref",
+    "For `check --main`, the base equals the tip, so the diff is empty and passes.",
+)
+ROUND9_CHANGELOG_INSTRUCTION_TESTS_LITERALS = (
+    "The former `instruction-tests` check is removed",
+    "removing it also drops the F15 non-`.md` fail-closed limitation",
+)
+ROUND9_CHANGELOG_POLICY_LITERALS = (
+    "with one check, `lint-gate`",
+    "`boundary_extra_paths` lists `docs/**` and `bench/**`",
+)
+OLD_CHANGELOG_INSTRUCTION_TESTS_CLAUSE = (
+    "fail-closed NUL-delimited `instruction-tests` check"
+)
+
+
+def _round9_step6_produced_plan_violations(text: str) -> list[str]:
+    if ROUND9_STEP6_PRODUCED_LITERAL in _numbered_step(text, 6):
+        return []
+    return ["step 6 produced-plan recording missing"]
+
+
+def _round9_step8_record_violations(text: str) -> list[str]:
+    block = _numbered_step(text, 8)
+    problems: list[str] = []
+    if ROUND9_STEP8_RECORD_LITERAL not in block:
+        problems.append("step 8 reviewed-base record missing")
+    if ROUND9_STEP8_RECORD_RESUME_CLAUSE not in block:
+        problems.append("step 8 recorded-fields resume clause missing")
+    if "Do this on every review, including a re-review" not in block:
+        problems.append("step 8 re-review record clause missing")
+    if OLD_REVIEWED_RECORD_NO_BASE in text:
+        problems.append("old reviewed record without --base present")
+    return problems
+
+
+def _round9_resume_planned_violations(text: str) -> list[str]:
+    problems: list[str] = []
+    if ROUND9_RESUME_PLANNED_LITERAL not in _resume_section(text):
+        problems.append("resume planned bullet missing")
+    if OLD_RESUME_PLANNED_LITERAL in text:
+        problems.append("old resume planned wording present")
+    return problems
+
+
+def _round9_resume_reviewed_violations(text: str) -> list[str]:
+    line = next(
+        (ln for ln in text.splitlines() if ln.startswith("- `reviewed` —")), ""
+    )
+    problems = [
+        literal
+        for literal in ROUND9_RESUME_REVIEWED_RECORD_LITERALS
+        if literal not in line
+    ]
+    for old in OLD_RESUME_REVIEWED_RECORD_LITERALS:
+        if old in text:
+            problems.append(f"old resume reviewed record wording present: {old!r}")
+    return problems
+
+
+def _round9_command_removed_instruction_tests_violations(text: str) -> list[str]:
+    problems: list[str] = []
+    if "instruction-tests" in text:
+        problems.append("instruction-tests wording present in command")
+    for sentence in ROUND9_COMMAND_REMOVED_SENTENCES:
+        if sentence in text:
+            problems.append(
+                f"removed instruction-tests sentence present: {sentence!r}"
+            )
+    return problems
+
+
+def _round9_changelog_violations(text: str) -> list[str]:
+    problems = [
+        f"CHANGELOG missing instruction-tests removal clause: {literal!r}"
+        for literal in ROUND9_CHANGELOG_INSTRUCTION_TESTS_LITERALS
+        if literal not in text
+    ]
+    problems.extend(
+        f"CHANGELOG missing policy clause: {literal!r}"
+        for literal in ROUND9_CHANGELOG_POLICY_LITERALS
+        if literal not in text
+    )
+    if OLD_CHANGELOG_INSTRUCTION_TESTS_CLAUSE in text:
+        problems.append("old CHANGELOG instruction-tests check claim present")
+    return problems
+
+
+class TestRound9CommandPins:
+    def test_step6_produced_plan_recording_is_pinned(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        assert _round9_step6_produced_plan_violations(text) == []
+        deleted = text.replace(ROUND9_STEP6_PRODUCED_LITERAL, "", 1)
+        assert deleted != text
+        assert "step 6 produced-plan recording missing" in (
+            _round9_step6_produced_plan_violations(deleted)
+        )
+        assert "step 6 --plan-path count is not 2" in _step6_duplicate_violations(
+            deleted
+        )
+
+    def test_step8_reviewed_base_record_is_pinned(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        assert _round9_step8_record_violations(text) == []
+        deleted = text.replace(ROUND9_STEP8_RECORD_LITERAL, "", 1)
+        assert deleted != text
+        assert "step 8 reviewed-base record missing" in _round9_step8_record_violations(
+            deleted
+        )
+        old_form = text + "\n" + OLD_REVIEWED_RECORD_NO_BASE + "\n"
+        assert "old reviewed record without --base present" in (
+            _round9_step8_record_violations(old_form)
+        )
+        no_base = text.replace(
+            ROUND9_STEP8_RECORD_LITERAL,
+            ROUND9_STEP8_RECORD_LITERAL.replace(" --base <reviewed-base>", ""),
+            1,
+        )
+        assert no_base != text
+        assert "step 8 reviewed-base record missing" in _round9_step8_record_violations(
+            no_base
+        )
+        no_clause = text.replace(ROUND9_STEP8_RECORD_RESUME_CLAUSE, "", 1)
+        assert no_clause != text
+        assert "step 8 recorded-fields resume clause missing" in (
+            _round9_step8_record_violations(no_clause)
+        )
+
+    def test_resume_planned_bullet_is_pinned(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        assert _round9_resume_planned_violations(text) == []
+        deleted = text.replace(ROUND9_RESUME_PLANNED_LITERAL, "", 1)
+        assert deleted != text
+        assert "resume planned bullet missing" in _round9_resume_planned_violations(
+            deleted
+        )
+        reverted = text.replace(
+            ROUND9_RESUME_PLANNED_LITERAL, OLD_RESUME_PLANNED_LITERAL, 1
+        )
+        assert reverted != text
+        problems = _round9_resume_planned_violations(reverted)
+        assert "resume planned bullet missing" in problems
+        assert "old resume planned wording present" in problems
+
+    def test_resume_reviewed_recorded_base_and_moved_base_wording_is_pinned(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        assert _moved_base_recovery_violations(text) == []
+        assert _round9_resume_reviewed_violations(text) == []
+        reverted_pointer = text.replace(
+            RESUME_REVIEWED_BASE_POINTER, OLD_RESUME_REVIEWED_BASE_POINTER, 1
+        )
+        assert reverted_pointer != text
+        assert "resume reviewed-base pointer missing" in (
+            _moved_base_recovery_violations(reverted_pointer)
+        )
+        reverted_clause = text.replace(
+            RESUME_MOVED_BASE_CLAUSE, OLD_RESUME_MOVED_BASE_CLAUSE, 1
+        )
+        assert reverted_clause != text
+        assert "resume moved_base recovery missing" in (
+            _moved_base_recovery_violations(reverted_clause)
+        )
+        for literal in ROUND9_RESUME_REVIEWED_RECORD_LITERALS:
+            deleted = text.replace(literal, "", 1)
+            assert deleted != text
+            assert literal in _round9_resume_reviewed_violations(deleted)
+        for old in OLD_RESUME_REVIEWED_RECORD_LITERALS:
+            appended = text + "\n" + old + "\n"
+            assert any(
+                "old resume reviewed record wording present" in p
+                for p in _round9_resume_reviewed_violations(appended)
+            )
+
+    def test_command_drops_instruction_tests_wording_and_removed_sentences(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        assert _round9_command_removed_instruction_tests_violations(text) == []
+        lines = text.splitlines()
+        assert lines[43] == (
+            "Policy checks run with `PACT_AUTO_MODE_BASE_SHA` and "
+            "`PACT_AUTO_MODE_HEAD_SHA` set to the base and head commits under test."
+        )
+        for sentence in ROUND9_COMMAND_REMOVED_SENTENCES:
+            reverted = text + "\n" + sentence + "\n"
+            assert sentence in reverted
+            assert any(
+                "removed instruction-tests sentence present" in p
+                for p in _round9_command_removed_instruction_tests_violations(reverted)
+            )
+        revived = text + "\nRun the `instruction-tests` check.\n"
+        assert (
+            "instruction-tests wording present in command"
+            in _round9_command_removed_instruction_tests_violations(revived)
+        )
+
+    def test_changelog_records_instruction_tests_removal_and_policy_facts(self):
+        changelog = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+        assert _round9_changelog_violations(changelog) == []
+        for literal in (
+            *ROUND9_CHANGELOG_INSTRUCTION_TESTS_LITERALS,
+            *ROUND9_CHANGELOG_POLICY_LITERALS,
+        ):
+            mutated = changelog.replace(literal, "", 1)
+            assert mutated != changelog
+            problems = _round9_changelog_violations(mutated)
+            assert any(literal in problem for problem in problems)
+        old_claim = changelog + "\n- " + OLD_CHANGELOG_INSTRUCTION_TESTS_CLAUSE + "\n"
+        assert (
+            "old CHANGELOG instruction-tests check claim present"
+            in _round9_changelog_violations(old_claim)
+        )
 
