@@ -1380,7 +1380,7 @@ def test_every_piece_of_code_the_lead_files_show_has_a_verdict(document):
     assert unlisted == [], "code with no verdict that is not listed as no shell command"
     assert sorted(listed - shown) == [], "a verdict for a command that is gone"
     stale = sorted(
-        entry for entry in others if not any(_not_shell(code, {entry}) for code in shown)
+        entry for entry in others if not any(_not_shell(code, frozenset({entry})) for code in shown)
     )
     assert stale == [], "a NOT_SHELL entry for code that is gone"
     assert sorted(code for code in listed if _not_shell(code, others)) == []
