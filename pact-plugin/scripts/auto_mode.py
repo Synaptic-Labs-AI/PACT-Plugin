@@ -379,6 +379,11 @@ _VERSION_TOKEN_RE = re.compile(
 )
 _NO_VERSION_SPECS = frozenset({"*", "", "x", "latest", "next"})
 _UNBOUNDED_MARKER = "\x00unbounded"
+_VERSION_DIGIT_RUN_LIMIT = 4300
+_VERSION_DIRECT_SUFFIXES = frozenset({"a", "b", "c", "rc", "dev", "post"})
+_VERSION_PEP440_ALIAS_SUFFIXES = frozenset(
+    {"alpha", "beta", "pre", "preview", "rev", "r"}
+)
 _SPEC_PROTOCOL_PREFIXES = (
     "workspace:",
     "file:",
@@ -3225,8 +3230,12 @@ def _version_epoch_major(version: str):
     match = re.match(r"(?:(\d+)!)?(\d+)", version)
     if match is None:
         return None
-    epoch = int(match.group(1)) if match.group(1) is not None else 0
-    return (epoch, int(match.group(2)))
+    try:
+        epoch = int(match.group(1)) if match.group(1) is not None else 0
+        major = int(match.group(2))
+    except (ValueError, OverflowError):
+        return None
+    return (epoch, major)
 
 
 def _adjust_exclusive_upper_bounds(text: str, *, pep440: bool = False) -> str:
@@ -3285,10 +3294,14 @@ def _version_key(version: str):
     match = re.match(r"v?(?:(\d+)!)?(\d+)(?:\.(\d+))?(?:\.(\d+))?", version)
     if match is None:
         return (-1, -1, -1, -1, version)
-    epoch = int(match.group(1)) if match.group(1) is not None else 0
-    major, minor, patch = (
-        int(part) if part is not None else 0 for part in match.groups()[1:]
-    )
+    try:
+        epoch = int(match.group(1)) if match.group(1) is not None else 0
+        major, minor, patch = (
+            int(part) if part is not None else 0
+            for part in match.groups()[1:]
+        )
+    except (ValueError, OverflowError):
+        return (-1, -1, -1, -1, version)
     return (epoch, major, minor, patch, version)
 
 
@@ -3378,7 +3391,12 @@ def _version_from_patch_spec(text: str, *, _depth: int = 0):
         at = decoded.find("@")
     if at == -1:
         return True, None
-    version_spec = _strip_peer_parentheticals(decoded[at + 1 :].strip())
+    raw_version_spec = decoded[at + 1 :].strip()
+    if (
+        "(" in raw_version_spec or ")" in raw_version_spec
+    ) and not _pnpm_paren_suffix_groups_ok(raw_version_spec):
+        return False, None
+    version_spec = _strip_peer_parentheticals(raw_version_spec)
     if not version_spec:
         return True, None
     return _version_from_spec(version_spec, _depth=_depth)
@@ -3403,9 +3421,24 @@ _VERSION_RANGE_OPERATOR_ORDER = (
 )
 
 
+def _version_digit_runs_within_limit(text: str) -> bool:
+    """True when every run of digits is within Python's int() digit limit."""
+    run = 0
+    for char in text:
+        if char.isdigit():
+            run += 1
+            if run > _VERSION_DIGIT_RUN_LIMIT:
+                return False
+        else:
+            run = 0
+    return True
+
+
 def _version_bare_atom_ok(token: str, *, pep440: bool = False) -> bool:
     """True for one valid version atom; single linear pass, no backtracking."""
     if not token or not token.isascii():
+        return False
+    if not _version_digit_runs_within_limit(token):
         return False
     if token.lower() in ("latest", "next"):
         return True
@@ -3447,18 +3480,17 @@ def _version_bare_atom_ok(token: str, *, pep440: bool = False) -> bool:
         word_end = index
         while word_end < length and token[word_end].isalpha():
             word_end += 1
-        if token[index:word_end].lower() not in (
-            "a",
-            "b",
-            "c",
-            "rc",
-            "dev",
-            "post",
+        word = token[index:word_end].lower()
+        digits_end = word_end
+        while digits_end < length and token[digits_end].isdigit():
+            digits_end += 1
+        if word not in _VERSION_DIRECT_SUFFIXES and not (
+            pep440
+            and word in _VERSION_PEP440_ALIAS_SUFFIXES
+            and digits_end > word_end
         ):
             return False
-        index = word_end
-        while index < length and token[index].isdigit():
-            index += 1
+        index = digits_end
     while index < length and (
         token[index] in ".-" or (pep440 and token[index] == "_")
     ):
@@ -3738,6 +3770,10 @@ def _version_from_spec(spec: str, *, pep440: bool = False, _depth: int = 0):
         tokens = _VERSION_TOKEN_RE.findall(text)
         if not tokens:
             return True, None
+        if any(
+            not _version_digit_runs_within_limit(token) for token in tokens
+        ):
+            return False, None
         version = max(tokens, key=_version_key)
         return True, version + _UNBOUNDED_MARKER
     version_text = text
@@ -4562,8 +4598,9 @@ def _versions_have_major_increase(old_versions, new_versions) -> bool:
 def _go_module_identity(name: str) -> str:
     lowered = name.strip().lower()
     match = re.match(r"^(.+)/v(\d+)$", lowered)
-    if match and int(match.group(2)) >= 2:
-        return match.group(1)
+    if match and _version_digit_runs_within_limit(match.group(2)):
+        if int(match.group(2)) >= 2:
+            return match.group(1)
     return lowered
 
 
@@ -7470,9 +7507,10 @@ def _pnpm_strip_peer_suffix(version_text: str) -> str:
     if marker == "_":
         tail = text[index + 1 :]
         candidates = [tail]
-        slash = tail.find("/")
-        if slash > 0:
-            candidates.append(tail[:slash])
+        if "/" in head:
+            slash = tail.find("/")
+            if slash > 0:
+                candidates.append(tail[:slash])
         if not any(
             _pnpm_underscore_peer_parts(candidate) is not None
             or _pnpm_explicit_peer_marker_parts(candidate)
@@ -7548,19 +7586,35 @@ def _pnpm_split_inline_list(inner: str) -> list[str]:
     bracket = 0
     quote = None
     escaped = False
-    for char in inner:
-        if quote is not None:
+    index = 0
+    length = len(inner)
+    while index < length:
+        char = inner[index]
+        if quote == "'":
+            buf.append(char)
+            if char == "'":
+                if index + 1 < length and inner[index + 1] == "'":
+                    buf.append(inner[index + 1])
+                    index += 2
+                    continue
+                quote = None
+            index += 1
+            continue
+        if quote == '"':
             buf.append(char)
             if escaped:
                 escaped = False
             elif char == "\\":
                 escaped = True
-            elif char == quote:
+            elif char == '"':
                 quote = None
+            index += 1
             continue
         if char in ("'", '"'):
             quote = char
+            escaped = False
             buf.append(char)
+            index += 1
             continue
         if char == "{":
             brace += 1
@@ -7573,32 +7627,117 @@ def _pnpm_split_inline_list(inner: str) -> list[str]:
         if char == "," and brace == 0 and bracket == 0:
             items.append("".join(buf))
             buf = []
+            index += 1
             continue
         buf.append(char)
+        index += 1
     if buf or items:
         items.append("".join(buf))
     return items
 
 
 def _pnpm_flow_map_entry_split(part: str):
-    """Split a flow-map entry at the first colon outside quoted text."""
+    """Split a flow-map entry at the first colon outside quoted text.
+
+    Double-quoted text uses backslash escapes; single-quoted text follows
+    YAML rules: backslash is literal and quotes escape by doubling.
+    """
     quote = None
     escaped = False
-    for index, char in enumerate(part):
-        if quote is not None:
+    index = 0
+    length = len(part)
+    while index < length:
+        char = part[index]
+        if quote == "'":
+            if char == "'":
+                if index + 1 < length and part[index + 1] == "'":
+                    index += 2
+                    continue
+                quote = None
+            index += 1
+            continue
+        if quote == '"':
             if escaped:
                 escaped = False
             elif char == "\\":
                 escaped = True
-            elif char == quote:
+            elif char == '"':
                 quote = None
+            index += 1
             continue
         if char in ("'", '"'):
             quote = char
+            escaped = False
+            index += 1
             continue
         if char == ":":
             return part[:index], part[index + 1 :]
+        index += 1
     return None
+
+
+_PNPM_DOUBLE_QUOTE_ESCAPES = {
+    "\\": "\\",
+    '"': '"',
+    "'": "'",
+    "/": "/",
+    "b": "\b",
+    "f": "\f",
+    "n": "\n",
+    "r": "\r",
+    "t": "\t",
+    "v": "\v",
+    "a": "\a",
+    "0": "\0",
+    "e": "\x1b",
+    " ": " ",
+    "N": "\u0085",
+    "_": "\u00a0",
+    "L": "\u2028",
+    "P": "\u2029",
+}
+
+
+def _pnpm_unescape_double_quoted(text: str) -> str:
+    out = []
+    index = 0
+    length = len(text)
+    while index < length:
+        char = text[index]
+        if char != "\\" or index + 1 >= length:
+            out.append(char)
+            index += 1
+            continue
+        next_char = text[index + 1]
+        if next_char in _PNPM_DOUBLE_QUOTE_ESCAPES:
+            out.append(_PNPM_DOUBLE_QUOTE_ESCAPES[next_char])
+            index += 2
+            continue
+        if next_char in ("x", "u", "U"):
+            digits = {"x": 2, "u": 4, "U": 8}[next_char]
+            hex_start = index + 2
+            hex_end = hex_start + digits
+            chunk = text[hex_start:hex_end]
+            if len(chunk) == digits and all(
+                ch in "0123456789abcdefABCDEF" for ch in chunk
+            ):
+                code_point = int(chunk, 16)
+                if next_char == "x" or code_point <= 0x10FFFF:
+                    out.append(chr(code_point))
+                    index = hex_end
+                    continue
+        out.append(char)
+        index += 1
+    return "".join(out)
+
+
+def _pnpm_flow_map_key_norm(raw_key: str) -> str:
+    key = raw_key.strip()
+    if len(key) >= 2 and key[0] == '"' and key[-1] == '"':
+        key = _pnpm_unescape_double_quoted(key[1:-1]).strip()
+    elif len(key) >= 2 and key[0] == "'" and key[-1] == "'":
+        key = key[1:-1].replace("''", "'").strip()
+    return key.lower()
 
 
 def _pnpm_flow_map_duplicate_keys(text: str, depth: int = 0) -> bool:
@@ -7616,10 +7755,10 @@ def _pnpm_flow_map_duplicate_keys(text: str, depth: int = 0) -> bool:
             split = _pnpm_flow_map_entry_split(part)
             if split is not None:
                 key, raw = split
-                key_norm = _strip_pnpm_quotes(key.strip()).lower()
+                key_norm = _pnpm_flow_map_key_norm(key)
                 raw_value = raw.strip()
             else:
-                key_norm = _strip_pnpm_quotes(part).lower()
+                key_norm = _pnpm_flow_map_key_norm(part)
                 raw_value = part
             if key_norm in seen:
                 return True
@@ -7901,10 +8040,16 @@ def _pnpm_resolution_source(value: str) -> str | None:
         return None
     fields = {}
     for part in _pnpm_split_inline_list(text[1:-1]):
-        if ":" not in part:
+        part = part.strip()
+        if not part:
             continue
-        key, _, raw = part.partition(":")
-        source_key = _strip_pnpm_quotes(key.strip()).lower()
+        split = _pnpm_flow_map_entry_split(part)
+        if split is None:
+            return None
+        key, raw = split
+        source_key = _pnpm_flow_map_key_norm(key)
+        if not source_key:
+            return None
         fields[source_key] = _strip_pnpm_quotes(raw.strip())
     if not fields:
         return None
@@ -8173,8 +8318,12 @@ def _parse_pnpm_content(text: str):
                     if major_match is None:
                         bad = True
                     else:
-                        lockfile_major = int(major_match.group(1))
-                        scalar_table["lockfileversion"] = clean_version
+                        try:
+                            lockfile_major = int(major_match.group(1))
+                        except (ValueError, OverflowError):
+                            bad = True
+                        else:
+                            scalar_table["lockfileversion"] = clean_version
                 elif key == "ignoredoptionaldependencies":
                     if not _pnpm_inline_name_list_ok(value):
                         bad = True
@@ -8935,6 +9084,8 @@ def _parse_pnpm_content(text: str):
                         resolution_source = _pnpm_resolution_source(value)
                         if resolution_source:
                             current_sources.append(resolution_source)
+                        else:
+                            bad = True
                     elif key == "tarball":
                         tarball_source = _canonical_lock_source(
                             _strip_pnpm_quotes(value)

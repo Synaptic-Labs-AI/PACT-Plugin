@@ -22602,8 +22602,10 @@ class TestRound42FMutationGaps:
             classes = self._classify("pnpm-lock.yaml", left, right)
             assert "unclassified" in classes, classes
         shallow = lock("[" * 5 + "1" + "]" * 5)
-        assert auto_mode._parse_pnpm_content(shallow)[1] is False
-        assert self._classify("pnpm-lock.yaml", shallow, shallow) == []
+        assert auto_mode._parse_pnpm_content(shallow)[1] is True
+        assert "unclassified" in self._classify(
+            "pnpm-lock.yaml", shallow, shallow
+        )
 
     def test_round42_f_version_syntax_edges_and_timing(self):
         for bad in (
@@ -22858,3 +22860,651 @@ class TestRound42FMutationGaps:
             assert (
                 auto_mode._pnpm_flow_map_duplicate_keys(clean) is False
             ), clean
+
+
+class TestRound43Remediation:
+    def _classify(self, path, old, new):
+        return auto_mode.classify_boundary(
+            _content_facts(path, old, new), _policy()
+        )
+
+    def test_round43_a_slash_tail_fail_closed(self):
+        bad_values = (
+            "1.2.3_react@18.2.0/extra",
+            "1.2.3_react@18.2.0/extra@9.9.9",
+            "1.2.3_react@18.2.0/b@2.0.0",
+            "1.2.3_react@18.2.0/",
+            "1.2.3_react@18.2.0//",
+            "1.2.3_a@1.0.0/x",
+            "1.2.3_pkg@1.0.0/foo/bar",
+            "1.2.3_react@__peer__/extra",
+            "1.2.3_react@__peer__/../evil",
+        )
+
+        def v5(value):
+            return (
+                "lockfileVersion: 5.4\npackages:\n"
+                f"  /foo/{value}: {{}}\n"
+            )
+
+        def v9(value):
+            return (
+                "lockfileVersion: '9.0'\npackages:\n"
+                f"  foo@{value}: {{}}\n"
+            )
+
+        def snap(value):
+            return (
+                "lockfileVersion: '9.0'\nsnapshots:\n"
+                f"  foo@{value}: {{}}\n"
+            )
+
+        def importer(value):
+            return (
+                "lockfileVersion: '9.0'\nimporters:\n  .:\n"
+                "    dependencies:\n      foo:\n"
+                "        specifier: ^1.0.0\n"
+                f"        version: {value}\n"
+            )
+
+        builders = (
+            ("v5", v5),
+            ("v9", v9),
+            ("snapshots", snap),
+            ("importer", importer),
+        )
+        plain_docs = {name: build("1.2.3") for name, build in builders}
+        for value in bad_values:
+            assert auto_mode._version_from_spec(value) == (
+                False,
+                None,
+            ), value
+            assert auto_mode._pnpm_strip_peer_suffix(value) == value, value
+            assert auto_mode._pnpm_package_header_info(
+                f"foo@{value}"
+            )[3] is True, value
+            assert auto_mode._pnpm_value_identity(value) == (
+                False,
+                None,
+                [],
+            ), value
+            for name, build in builders:
+                doc = build(value)
+                assert auto_mode._parse_pnpm_content(doc)[1] is True, (
+                    name,
+                    value,
+                )
+                plain = plain_docs[name]
+                for left, right in ((plain, doc), (doc, plain)):
+                    classes = self._classify("pnpm-lock.yaml", left, right)
+                    assert "unclassified" in classes, (
+                        name,
+                        value,
+                        classes,
+                    )
+
+        peer_swap = (
+            v9("1.2.3_react@18.2.0/extra"),
+            v9("1.2.3_vue@18.2.0/extra"),
+        )
+        presence_swap = (
+            v9("1.2.3"),
+            v9("1.2.3_react@18.2.0/extra"),
+        )
+        for old_doc, new_doc in (peer_swap, presence_swap):
+            for left, right in (
+                (old_doc, new_doc),
+                (new_doc, old_doc),
+            ):
+                classes = self._classify("pnpm-lock.yaml", left, right)
+                assert "unclassified" in classes, classes
+
+        assert (
+            auto_mode._pnpm_strip_peer_suffix("user/1.2.3_peer@1/abc")
+            == "user/1.2.3"
+        )
+        assert auto_mode._pnpm_package_header_info(
+            "/github.com/user/1.2.3_peer@1/abc"
+        ) == (
+            "github.com/user/1.2.3_peer@1",
+            None,
+            True,
+            False,
+            "github.com/user/1.2.3_peer@1/abc",
+        )
+        for value in (
+            "1.2.3_react@18.2.0",
+            "1.2.3(@scope/bar@2.0.0)",
+            "1.2.3_@scope/bar@2.0.0",
+            "1.2.3_react@__peer__",
+        ):
+            assert auto_mode._version_from_spec(value) == (
+                True,
+                "1.2.3",
+            ), value
+            assert (
+                auto_mode._pnpm_strip_peer_suffix(value) == "1.2.3"
+            ), value
+
+    def test_round43_b_malformed_resolution_fail_closed(self):
+        def lock(resolution):
+            return (
+                "lockfileVersion: '9.0'\npackages:\n"
+                "  foo@1.0.0:\n"
+                f"    resolution: {resolution}\n"
+            )
+
+        clean = lock("{integrity: A}")
+        assert auto_mode._parse_pnpm_content(clean)[1] is False
+        malformed = (
+            "nonsenseA",
+            "nonsenseB",
+            "{integrity: A, junk}",
+            "{integrity: A, junk2}",
+            "{integrity: A",
+        )
+        for resolution in malformed:
+            doc = lock(resolution)
+            assert auto_mode._parse_pnpm_content(doc)[1] is True, resolution
+        for old_res, new_res in (
+            ("nonsenseA", "nonsenseB"),
+            ("{integrity: A, junk}", "{integrity: A, junk2}"),
+            ("{integrity: A}", "nonsenseB"),
+        ):
+            old_doc, new_doc = lock(old_res), lock(new_res)
+            for left, right in (
+                (old_doc, new_doc),
+                (new_doc, old_doc),
+            ):
+                classes = self._classify("pnpm-lock.yaml", left, right)
+                assert "unclassified" in classes, (
+                    old_res,
+                    new_res,
+                    classes,
+                )
+        for resolution in (
+            "{integrity: A}",
+            "{tarball: https://example.test/foo-1.0.0.tgz}",
+            "{directory: ../pkg, type: directory}",
+            '{integrity: "sha512-abc=="}',
+            "{integrity: A, }",
+        ):
+            assert (
+                auto_mode._parse_pnpm_content(lock(resolution))[1] is False
+            ), resolution
+        block = (
+            "lockfileVersion: '9.0'\npackages:\n"
+            "  foo@1.0.0:\n    resolution:\n      integrity: x\n"
+        )
+        assert auto_mode._parse_pnpm_content(block)[1] is False
+
+    def test_round43_c_yaml_quote_escape_duplicates(self):
+        for text, expected in (
+            (r"{'a\': 1, 'a\': 2}", True),
+            (r"{'a\': 1, 'b\': 2}", False),
+            (r"{'a''b': 1, 'a''b': 2}", True),
+            (r"{'a''b': 1, 'a''c': 2}", False),
+            ("{'a''b': 1, \"a'b\": 2}", True),
+            (r'{"\u0061": 1, "a": 2}', True),
+            (r'{"\x61": 1, "a": 2}', True),
+            (r'{"\u0061": 1, "b": 2}', False),
+            (r'{"\u0061": 1, "\u0061": 2}', True),
+            (r'{"\u0061": 1, "\x61": 2}', True),
+            (r"{'\x61': 1, a: 2}", False),
+            (r'{"a\"b": 1, "a\"b": 2}', True),
+            (r'{"a\"b:c": 1, "a\"b:d": 2}', False),
+            (r'{"\u0061", a}', True),
+        ):
+            assert (
+                auto_mode._pnpm_flow_map_duplicate_keys(text) is expected
+            ), (text, expected)
+
+        def lock(resolution):
+            return (
+                "lockfileVersion: '9.0'\npackages:\n"
+                "  foo@1.0.0:\n"
+                f"    resolution: {resolution}\n"
+            )
+
+        clean = lock(r"{'a\': 1, 'b\': 2}")
+        assert auto_mode._parse_pnpm_content(clean)[1] is False
+        for dup_res in (
+            r"{'a\': 1, 'a\': 2}",
+            r"{'a''b': 1, 'a''b': 2}",
+            r'{"\u0061": 1, "a": 2}',
+            r'{"\x61": 1, "a": 2}',
+        ):
+            dup_doc = lock(dup_res)
+            assert auto_mode._parse_pnpm_content(dup_doc)[1] is True, dup_res
+            for left, right in (
+                (clean, dup_doc),
+                (dup_doc, clean),
+            ):
+                classes = self._classify("pnpm-lock.yaml", left, right)
+                assert "unclassified" in classes, (dup_res, classes)
+
+    def test_round43_d_pep440_aliases_patch_parens_and_digit_cap(self):
+        for suffix in ("alpha1", "beta1", "pre1", "preview1", "rev1", "r1"):
+            spec = "1.0.0" + suffix
+            assert auto_mode._version_from_spec(
+                spec, pep440=True
+            ) == (True, spec), spec
+            assert auto_mode._version_from_spec(spec) == (
+                False,
+                None,
+            ), spec
+        for suffix in ("a1", "b1", "rc1", "dev1", "post1"):
+            assert auto_mode._version_from_spec(
+                "1.0.0" + suffix, pep440=True
+            )[0] is True, suffix
+        assert auto_mode._version_from_spec("1.2.3beta") == (False, None)
+        assert auto_mode._version_from_spec(
+            "1.2.3beta", pep440=True
+        ) == (False, None)
+        assert auto_mode._version_from_spec(
+            "1.0.0alpha", pep440=True
+        ) == (False, None)
+
+        for bad_patch in (
+            "patch:foo@1.2.3(bad)#a.patch",
+            "patch:foo@1.2.3(@scope/bar@__peer__)#a.patch",
+            "patch:foo@1.2.3(@scope/bar@%5F%5Fpeer%5F%5F)#a.patch",
+        ):
+            assert auto_mode._version_from_spec(bad_patch) == (
+                False,
+                None,
+            ), bad_patch
+        for good_patch, expected in (
+            ("patch:foo@1.2.3#a.patch", "1.2.3"),
+            ("patch:foo@1.2.3(react@18.2.0)#a.patch", "1.2.3"),
+            ("patch:foo@1.2.3(@scope/bar@2.0.0)#a.patch", "1.2.3"),
+            ("patch:foo@1.2.3(react@__peer__)#a.patch", "1.2.3"),
+            ("patch:foo@1.2.3(patch_hash=abc)#a.patch", "1.2.3"),
+            ("patch:foo@npm:bar@1.2.3#a.patch", "1.2.3"),
+            (
+                "patch:foo@npm%3A11.1.0%28react%4018.2.0%29#a.patch",
+                "11.1.0",
+            ),
+        ):
+            assert auto_mode._version_from_spec(good_patch) == (
+                True,
+                expected,
+            ), good_patch
+
+        assert auto_mode._version_from_spec("1" * 4300) == (
+            True,
+            "1" * 4300,
+        )
+        for huge in (
+            "1" * 4301,
+            "1." + "1" * 4301,
+            "!=" + "1" * 4301,
+        ):
+            assert auto_mode._version_from_spec(huge) == (
+                False,
+                None,
+            ), len(huge)
+            assert auto_mode._version_from_spec(
+                huge, pep440=True
+            ) == (False, None), len(huge)
+        assert isinstance(auto_mode._version_key("1" * 5000), tuple)
+        old_pkg = '{"dependencies":{"foo":"1.2.3"}}'
+        new_pkg = '{"dependencies":{"foo":"%s"}}' % ("1" * 4301)
+        for left, right in ((old_pkg, new_pkg), (new_pkg, old_pkg)):
+            classes = self._classify("package.json", left, right)
+            assert "unclassified" in classes, classes
+        old_imp = (
+            "lockfileVersion: '9.0'\nimporters:\n  .:\n"
+            "    dependencies:\n      foo:\n"
+            "        specifier: ^1.0.0\n"
+            "        version: 1.2.3\n"
+        )
+        new_imp = old_imp.replace("version: 1.2.3", "version: " + "1" * 4301)
+        for left, right in ((old_imp, new_imp), (new_imp, old_imp)):
+            classes = self._classify("pnpm-lock.yaml", left, right)
+            assert "unclassified" in classes, classes
+        clean_lock = (
+            "lockfileVersion: '9.0'\npackages:\n  foo@1.2.3: {}\n"
+        )
+        huge_lock = (
+            "lockfileVersion: '" + "1" * 4301 + "'\n"
+            "packages:\n  foo@1.2.3: {}\n"
+        )
+        assert auto_mode._parse_pnpm_content(huge_lock)[1] is True
+        for left, right in ((clean_lock, huge_lock), (huge_lock, clean_lock)):
+            classes = self._classify("pnpm-lock.yaml", left, right)
+            assert "unclassified" in classes, classes
+
+
+class TestRound43FMutationGaps:
+    def _classify(self, path, old, new):
+        return auto_mode.classify_boundary(
+            _content_facts(path, old, new), _policy()
+        )
+
+    def test_round43_f_slash_tail_matrix_and_peer_swaps(self):
+        bad_values = (
+            "1.2.3_react@18.2.0/extra",
+            "1.2.3_react@18.2.0/extra@9.9.9",
+            "1.2.3_react@18.2.0/extra@9.9.9/more",
+            "1.2.3_react@18.2.0/b@2.0.0",
+            "1.2.3_react@18.2.0/",
+            "1.2.3_react@18.2.0//",
+            "1.2.3_@scope/bar@2.0.0/extra",
+            "1.2.3(@scope/bar@2.0.0)/extra",
+            "1.2.3_a@1.0.0/x",
+            "1.2.3_pkg@1.0.0/foo/bar",
+            "1.2.3_react@__peer__/extra",
+            "1.2.3_react@__peer__/extra@1",
+            "1.2.3_react@__peer__/",
+            "1.2.3_react@__peer__/../evil",
+        )
+
+        def v5(value):
+            return (
+                "lockfileVersion: 5.4\npackages:\n"
+                f"  /foo/{value}: {{}}\n"
+            )
+
+        def v9(value):
+            return (
+                "lockfileVersion: '9.0'\npackages:\n"
+                f"  foo@{value}: {{}}\n"
+            )
+
+        def snap(value):
+            return (
+                "lockfileVersion: '9.0'\nsnapshots:\n"
+                f"  foo@{value}: {{}}\n"
+            )
+
+        def importer(value):
+            return (
+                "lockfileVersion: '9.0'\nimporters:\n  .:\n"
+                "    dependencies:\n      foo:\n"
+                "        specifier: ^1.0.0\n"
+                f"        version: {value}\n"
+            )
+
+        builders = (
+            ("v5", v5),
+            ("v9", v9),
+            ("snapshots", snap),
+            ("importer", importer),
+        )
+        plain_docs = {name: build("1.2.3") for name, build in builders}
+        for value in bad_values:
+            assert auto_mode._version_from_spec(value) == (
+                False,
+                None,
+            ), value
+            assert auto_mode._pnpm_strip_peer_suffix(value) == value, value
+            assert auto_mode._pnpm_package_header_info(
+                f"foo@{value}"
+            )[3] is True, value
+            assert auto_mode._pnpm_value_identity(value) == (
+                False,
+                None,
+                [],
+            ), value
+            for name, build in builders:
+                doc = build(value)
+                assert auto_mode._parse_pnpm_content(doc)[1] is True, (
+                    name,
+                    value,
+                )
+                plain = plain_docs[name]
+                for left, right in ((plain, doc), (doc, plain)):
+                    classes = self._classify("pnpm-lock.yaml", left, right)
+                    assert "unclassified" in classes, (
+                        name,
+                        value,
+                        classes,
+                    )
+
+        for name, build in builders:
+            for old_doc, new_doc in (
+                (
+                    build("1.2.3_react@18.2.0/extra"),
+                    build("1.2.3_vue@18.2.0/extra"),
+                ),
+                (
+                    build("1.2.3"),
+                    build("1.2.3_react@18.2.0/extra"),
+                ),
+            ):
+                for left, right in (
+                    (old_doc, new_doc),
+                    (new_doc, old_doc),
+                ):
+                    classes = self._classify(
+                        "pnpm-lock.yaml", left, right
+                    )
+                    assert "unclassified" in classes, (
+                        name,
+                        classes,
+                    )
+        assert (
+            auto_mode._pnpm_strip_peer_suffix("user/1.2.3_peer@1/abc")
+            == "user/1.2.3"
+        )
+        assert (
+            auto_mode._pnpm_strip_peer_suffix("user/1.2.3_peer@1/xyz")
+            == "user/1.2.3"
+        )
+        for value in (
+            "1.2.3_react@18.2.0",
+            "1.2.3(@scope/bar@2.0.0)",
+            "1.2.3_@scope/bar@2.0.0",
+            "1.2.3_react@__peer__",
+        ):
+            assert auto_mode._version_from_spec(value) == (
+                True,
+                "1.2.3",
+            ), value
+            assert (
+                auto_mode._pnpm_strip_peer_suffix(value) == "1.2.3"
+            ), value
+
+    def test_round43_f_malformed_resolution_edges(self):
+        def lock(resolution):
+            return (
+                "lockfileVersion: '9.0'\npackages:\n"
+                "  foo@1.0.0:\n"
+                f"    resolution: {resolution}\n"
+            )
+
+        clean = lock("{integrity: A}")
+        assert auto_mode._parse_pnpm_content(clean)[1] is False
+        for resolution in (
+            "{: A}",
+            "{integrity}",
+            "{}",
+            "{integrity: A, : B}",
+            "nonsense A",
+            "[A]",
+            "nonsenseA",
+            "{integrity: A, junk}",
+        ):
+            doc = lock(resolution)
+            assert auto_mode._parse_pnpm_content(doc)[1] is True, resolution
+            for left, right in ((clean, doc), (doc, clean)):
+                classes = self._classify("pnpm-lock.yaml", left, right)
+                assert "unclassified" in classes, (
+                    resolution,
+                    classes,
+                )
+        for resolution in (
+            "{integrity: A}",
+            "{integrity: A, }",
+            '{integrity: "sha512-abc=="}',
+            "{tarball: https://example.test/foo-1.0.0.tgz}",
+            "{directory: ../pkg, type: directory}",
+        ):
+            assert (
+                auto_mode._parse_pnpm_content(lock(resolution))[1]
+                is False
+            ), resolution
+        block = (
+            "lockfileVersion: '9.0'\npackages:\n"
+            "  foo@1.0.0:\n    resolution:\n      integrity: x\n"
+        )
+        assert auto_mode._parse_pnpm_content(block)[1] is False
+
+    def test_round43_f_single_quote_yaml_and_escapes(self):
+        for text, expected in (
+            (r"{'a\': 1, 'a\': 2}", True),
+            (r"{'a\': 1, 'b\': 2}", False),
+            (r"{'a''b': 1, 'a''b': 2}", True),
+            (r"{'a''b': 1, 'a''c': 2}", False),
+            ("{'a''b': 1, \"a'b\": 2}", True),
+            (r"{'\x61': 1, a: 2}", False),
+            (r"{'\x61': 1, '\x61': 2}", True),
+            (r'{"\u0061": 1, "a": 2}', True),
+            (r'{"\x61": 1, "a": 2}', True),
+            (r'{"\u0041": 1, "A": 2}', True),
+            (r'{"\x41": 1, "A": 2}', True),
+            (r'{"\u0061": 1, "b": 2}', False),
+            (r'{"\u0061": 1, "\x61": 2}', True),
+            (r'{"a\"b": 1, "a\"b": 2}', True),
+            (r'{"a\"b:c": 1, "a\"b:d": 2}', False),
+        ):
+            assert (
+                auto_mode._pnpm_flow_map_duplicate_keys(text) is expected
+            ), (text, expected)
+
+        def lock(resolution):
+            return (
+                "lockfileVersion: '9.0'\npackages:\n"
+                "  foo@1.0.0:\n"
+                f"    resolution: {resolution}\n"
+            )
+
+        clean = lock(r"{'a\': 1, 'b\': 2}")
+        assert auto_mode._parse_pnpm_content(clean)[1] is False
+        for dup_res in (
+            r"{'a\': 1, 'a\': 2}",
+            r"{'a''b': 1, 'a''b': 2}",
+            r'{"\u0061": 1, "a": 2}',
+            r'{"\x61": 1, "a": 2}',
+        ):
+            dup_doc = lock(dup_res)
+            assert auto_mode._parse_pnpm_content(dup_doc)[1] is True, dup_res
+            for left, right in (
+                (clean, dup_doc),
+                (dup_doc, clean),
+            ):
+                classes = self._classify("pnpm-lock.yaml", left, right)
+                assert "unclassified" in classes, (dup_res, classes)
+
+    def test_round43_f_aliases_patch_parens_and_digit_cap(self):
+        for suffix in ("alpha1", "beta1", "pre1", "preview1", "rev1", "r1"):
+            spec = "1.0.0" + suffix
+            assert auto_mode._version_from_spec(
+                spec, pep440=True
+            ) == (True, spec), spec
+            assert auto_mode._version_from_spec(spec) == (
+                False,
+                None,
+            ), spec
+        for suffix in ("a1", "b1", "rc1", "dev1", "post1"):
+            assert auto_mode._version_from_spec(
+                "1.0.0" + suffix, pep440=True
+            )[0] is True, suffix
+        assert auto_mode._version_from_spec("1.2.3beta") == (False, None)
+        assert auto_mode._version_from_spec(
+            "1.2.3beta", pep440=True
+        ) == (False, None)
+        assert auto_mode._version_from_spec(
+            "1.0.0alpha", pep440=True
+        ) == (False, None)
+
+        for bad_patch in (
+            "patch:foo@1.2.3(bad)#a.patch",
+            "patch:foo@1.2.3(@scope/bar@__peer__)#a.patch",
+            "patch:foo@1.2.3(@scope/bar@%5F%5Fpeer%5F%5F)#a.patch",
+            "patch:foo@1.2.3()#a.patch",
+            "patch:foo@1.2.3(bad)(good)#a.patch",
+            "patch:foo@npm:bar@1.2.3(bad)#a.patch",
+        ):
+            assert auto_mode._version_from_spec(bad_patch) == (
+                False,
+                None,
+            ), bad_patch
+        for good_patch, expected in (
+            ("patch:foo@1.2.3#a.patch", "1.2.3"),
+            ("patch:foo@1.2.3(react@18.2.0)#a.patch", "1.2.3"),
+            ("patch:foo@1.2.3(@scope/bar@2.0.0)#a.patch", "1.2.3"),
+            ("patch:foo@1.2.3(react@__peer__)#a.patch", "1.2.3"),
+            ("patch:foo@1.2.3(patch_hash=abc)#a.patch", "1.2.3"),
+            ("patch:foo@npm:bar@1.2.3#a.patch", "1.2.3"),
+            (
+                "patch:foo@npm%3A11.1.0%28react%4018.2.0%29#a.patch",
+                "11.1.0",
+            ),
+        ):
+            assert auto_mode._version_from_spec(good_patch) == (
+                True,
+                expected,
+            ), good_patch
+
+        assert auto_mode._version_from_spec("1" * 4300) == (
+            True,
+            "1" * 4300,
+        )
+        for huge in (
+            "1" * 4301,
+            "1." + "1" * 4301,
+            "1" * 4300 + "." + "1" * 4301,
+            "1" * 4301 + "." + "1" * 4300,
+            "!=" + "1" * 4301,
+        ):
+            assert auto_mode._version_from_spec(huge) == (
+                False,
+                None,
+            ), len(huge)
+            assert auto_mode._version_from_spec(
+                huge, pep440=True
+            ) == (False, None), len(huge)
+        assert isinstance(auto_mode._version_key("1" * 5000), tuple)
+        assert auto_mode._version_epoch_major("1" * 5000) is None
+        old_pkg = '{"dependencies":{"foo":"1.2.3"}}'
+        new_pkg = '{"dependencies":{"foo":"%s"}}' % ("1" * 4301)
+        for left, right in ((old_pkg, new_pkg), (new_pkg, old_pkg)):
+            classes = self._classify("package.json", left, right)
+            assert "unclassified" in classes, classes
+        old_imp = (
+            "lockfileVersion: '9.0'\nimporters:\n  .:\n"
+            "    dependencies:\n      foo:\n"
+            "        specifier: ^1.0.0\n"
+            "        version: 1.2.3\n"
+        )
+        new_imp = old_imp.replace("version: 1.2.3", "version: " + "1" * 4301)
+        for left, right in ((old_imp, new_imp), (new_imp, old_imp)):
+            classes = self._classify("pnpm-lock.yaml", left, right)
+            assert "unclassified" in classes, classes
+
+    def test_round43_f_line_trigger_on_non_resolution_flow_list(self):
+        def lock(field, value):
+            return (
+                "lockfileVersion: '9.0'\npackages:\n"
+                "  foo@1.0.0:\n"
+                f"    {field}: {value}\n"
+            )
+
+        clean = lock("os", "[linux]")
+        assert auto_mode._parse_pnpm_content(clean)[1] is False
+        deep = "[" * 40 + "1" + "]" * 40
+        for field in ("os", "cpu"):
+            deep_doc = lock(field, deep)
+            assert auto_mode._parse_pnpm_content(deep_doc)[1] is True, (
+                field,
+            )
+            for left, right in ((clean, deep_doc), (deep_doc, clean)):
+                classes = self._classify("pnpm-lock.yaml", left, right)
+                assert "unclassified" in classes, (field, classes)
+        shallow = lock("os", "[[1]]")
+        assert auto_mode._parse_pnpm_content(shallow)[1] is False
+        assert (
+            self._classify("pnpm-lock.yaml", shallow, shallow) == []
+        )
