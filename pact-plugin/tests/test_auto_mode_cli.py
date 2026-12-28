@@ -4935,3 +4935,226 @@ class TestRound38CRoundRemediationCli:
         assert state_path.stat().st_ino == before_inode
         assert h.ledger_rows() == before_rows
         assert h.gh_log() == before_gh_log
+
+
+class TestRound40OpenPrUpdateGuard:
+    def _seed_job(self, h, **fields):
+        at = "2026-12-26T06:00:00Z"
+        h.state_dir.mkdir(parents=True, exist_ok=True)
+        row = {
+            "v": 1,
+            "event": "job",
+            "at": at,
+            "job_id": "j1",
+            "item_key": "pr:5",
+            "motion": "backlog",
+            "title": "PR 5",
+            "opens_pr": False,
+            "stage": "implemented",
+            "pr": 5,
+        }
+        row.update(fields)
+        path = h.state_dir / "ledger.jsonl"
+        existing = path.read_text(encoding="utf-8") if path.exists() else ""
+        path.write_text(
+            existing + json.dumps(row) + "\n", encoding="utf-8"
+        )
+        return row
+
+    def test_job_update_rejects_opens_pr_on_pr_attached_job(self, tmp_path):
+        policy = _policy_text(open_pr_cap=2, motions='["bugs", "backlog"]')
+        repo, main_sha = _setup_repo(tmp_path, policy)
+        h = Harness(tmp_path, repo, _state(main_sha))
+        self._seed_job(h, item_key="pr:5", pr=5, opens_pr=False)
+        token, _ = _begin(h)
+        before = h.ledger_rows()
+        proc, payload = h.run(
+            "job", "--token", token, "--item", "pr:5", "--opens-pr"
+        )
+        assert proc.returncode == 2, (proc.stdout, proc.stderr)
+        assert payload["error"] == "usage", payload
+        assert "--opens-pr" in payload["detail"]
+        assert h.ledger_rows() == before
+
+        # item_key pr: prefix is PR-attached evidence even without a pr value.
+        h2_dir = tmp_path / "prefix"
+        repo2, main_sha2 = _setup_repo(h2_dir, policy)
+        h2 = Harness(h2_dir, repo2, _state(main_sha2))
+        self._seed_job(
+            h2,
+            job_id="j2",
+            item_key="pr:7",
+            pr=None,
+            opens_pr=False,
+        )
+        token2, _ = _begin(h2)
+        before2 = h2.ledger_rows()
+        proc, payload = h2.run(
+            "job", "--token", token2, "--item", "pr:7", "--opens-pr"
+        )
+        assert proc.returncode == 2, (proc.stdout, proc.stderr)
+        assert payload["error"] == "usage", payload
+        assert "--opens-pr" in payload["detail"]
+        assert h2.ledger_rows() == before2
+
+    def test_job_update_rejects_no_opens_pr_on_new_pr_job_without_pr(
+        self, tmp_path
+    ):
+        policy = _policy_text(open_pr_cap=2, motions='["bugs"]')
+        repo, main_sha = _setup_repo(tmp_path, policy)
+        h = Harness(tmp_path, repo, _state(main_sha))
+        token, _ = _begin(h)
+        proc, created = h.run(
+            "job", "--token", token, "--item", "issue:9", "--motion", "bugs",
+            "--title", "New PR", "--opens-pr",
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        job_id = created["job_id"]
+        assert created["opens_pr"] is True
+        before = h.ledger_rows()
+        proc, payload = h.run(
+            "job", "--token", token, "--item", "issue:9", "--no-opens-pr"
+        )
+        assert proc.returncode == 2, (proc.stdout, proc.stderr)
+        assert payload["error"] == "usage", payload
+        assert "--no-opens-pr" in payload["detail"]
+        assert h.ledger_rows() == before
+        latest = [
+            row
+            for row in h.ledger_rows()
+            if row.get("event") == "job" and row.get("job_id") == job_id
+        ][-1]
+        assert latest["opens_pr"] is True
+        assert latest["pr"] is None
+
+    def test_job_update_without_opens_pr_flags_changes_stage_only(
+        self, tmp_path
+    ):
+        policy = _policy_text(open_pr_cap=2, motions='["bugs", "backlog"]')
+        repo, main_sha = _setup_repo(tmp_path, policy)
+        h = Harness(tmp_path, repo, _state(main_sha))
+        self._seed_job(h, item_key="pr:5", pr=5, opens_pr=False)
+        token, _ = _begin(h)
+        proc, payload = h.run(
+            "job", "--token", token, "--item", "pr:5",
+            "--stage", "reviewed", "--pr", "5",
+            "--head", "a" * 40, "--base", main_sha,
+            "--review-doc", "docs/review.md",
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert payload["stage"] == "reviewed"
+        assert payload["opens_pr"] is False
+
+        proc, created = h.run(
+            "job", "--token", token, "--item", "issue:9", "--motion", "bugs",
+            "--title", "New PR", "--opens-pr",
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert created["opens_pr"] is True
+        proc, updated = h.run(
+            "job", "--token", token, "--item", "issue:9",
+            "--stage", "implemented",
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert updated["stage"] == "implemented"
+        assert updated["opens_pr"] is True
+        latest = [
+            row
+            for row in h.ledger_rows()
+            if row.get("event") == "job"
+            and row.get("job_id") == created["job_id"]
+        ][-1]
+        assert latest["opens_pr"] is True
+        assert latest["pr"] is None
+
+
+class TestRound40DOpenPrUpdateGuardEdges:
+    def _seed_job(self, h, **fields):
+        at = "2026-12-26T06:00:00Z"
+        h.state_dir.mkdir(parents=True, exist_ok=True)
+        row = {
+            "v": 1,
+            "event": "job",
+            "at": at,
+            "job_id": "j1",
+            "item_key": "pr:5",
+            "motion": "backlog",
+            "title": "PR 5",
+            "opens_pr": False,
+            "stage": "implemented",
+            "pr": 5,
+        }
+        row.update(fields)
+        path = h.state_dir / "ledger.jsonl"
+        existing = path.read_text(encoding="utf-8") if path.exists() else ""
+        path.write_text(
+            existing + json.dumps(row) + "\n", encoding="utf-8"
+        )
+        return row
+
+    def test_opens_pr_rejected_when_existing_job_has_recorded_pr(
+        self, tmp_path
+    ):
+        policy = _policy_text(open_pr_cap=2, motions='["bugs", "backlog"]')
+        repo, main_sha = _setup_repo(tmp_path, policy)
+        h = Harness(tmp_path, repo, _state(main_sha))
+        self._seed_job(h, item_key="issue:3", pr=5, opens_pr=False)
+        token, _ = _begin(h)
+        before = h.ledger_rows()
+        proc, payload = h.run(
+            "job", "--token", token, "--item", "issue:3", "--opens-pr"
+        )
+        assert proc.returncode == 2, (proc.stdout, proc.stderr)
+        assert payload["error"] == "usage", payload
+        assert "--opens-pr" in payload["detail"]
+        assert h.ledger_rows() == before
+
+    def test_valid_update_flows_preserve_opens_pr_invariant(self, tmp_path):
+        policy = _policy_text(open_pr_cap=2, motions='["bugs", "backlog"]')
+        repo, main_sha = _setup_repo(tmp_path, policy)
+        h = Harness(tmp_path, repo, _state(main_sha))
+        self._seed_job(h, item_key="pr:5", pr=5, opens_pr=False)
+        token, _ = _begin(h)
+        proc, payload = h.run(
+            "job", "--token", token, "--item", "pr:5", "--no-opens-pr"
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert payload["opens_pr"] is False
+        latest = [
+            row
+            for row in h.ledger_rows()
+            if row.get("event") == "job" and row.get("job_id") == "j1"
+        ][-1]
+        assert latest["pr"] == 5
+        proc, payload = h.run(
+            "job", "--token", token, "--item", "pr:5",
+            "--stage", "reviewed", "--pr", "5",
+            "--head", "a" * 40, "--base", main_sha,
+            "--review-doc", "docs/review.md",
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert payload["opens_pr"] is False
+        proc, created = h.run(
+            "job", "--token", token, "--item", "issue:9", "--motion", "bugs",
+            "--title", "New PR", "--opens-pr",
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert created["opens_pr"] is True
+        created_row = [
+            row
+            for row in h.ledger_rows()
+            if row.get("event") == "job"
+            and row.get("job_id") == created["job_id"]
+        ][-1]
+        assert created_row["pr"] is None
+        proc, payload = h.run(
+            "job", "--token", token, "--item", "issue:9", "--opens-pr"
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert payload["opens_pr"] is True
+        proc, payload = h.run(
+            "job", "--token", token, "--item", "issue:9", "--opens-pr",
+            "--pr", "5",
+        )
+        assert proc.returncode == 2, (proc.stdout, proc.stderr)
+        assert payload["error"] == "usage", payload

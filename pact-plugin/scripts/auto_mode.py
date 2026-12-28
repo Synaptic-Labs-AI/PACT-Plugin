@@ -3363,7 +3363,9 @@ def _strip_peer_parentheticals(text: str) -> str:
     return "".join(out).strip()
 
 
-def _version_from_patch_spec(text: str):
+def _version_from_patch_spec(text: str, *, _depth: int = 0):
+    if _depth > 64:
+        return False, None
     rest = text.split(":", 1)[1]
     rest = rest.split("::", 1)[0]
     decoded = unquote(rest).split("#", 1)[0]
@@ -3378,10 +3380,10 @@ def _version_from_patch_spec(text: str):
     version_spec = _strip_peer_parentheticals(decoded[at + 1 :].strip())
     if not version_spec:
         return True, None
-    return _version_from_spec(version_spec)
+    return _version_from_spec(version_spec, _depth=_depth)
 
 
-def _version_from_spec(spec: str, *, pep440: bool = False):
+def _version_from_spec(spec: str, *, pep440: bool = False, _depth: int = 0):
     """(ok, version) for a dependency version spec; version may be None.
 
     Range specs yield the highest admitted/major-visible version token so a
@@ -3389,74 +3391,101 @@ def _version_from_spec(spec: str, *, pep440: bool = False):
     An unbounded lower bound also carries an internal marker so it compares as
     admitting arbitrary higher majors.
     """
-    if not isinstance(spec, str):
+    if not isinstance(spec, str) or _depth > 64:
         return False, None
-    text = spec.strip()
-    if len(text) >= 2 and text[0] in ("'", '"') and text[-1] == text[0]:
-        text = text[1:-1].strip()
-    if ";" in text:
-        text = text.split(";", 1)[0].strip()
-    if text.lower() in _NO_VERSION_SPECS:
-        return True, None
-    lowered = text.lower()
-    if lowered.startswith("patch:"):
-        return _version_from_patch_spec(text)
-    if lowered.startswith("npm:"):
-        rest = _strip_peer_parentheticals(text[4:]).strip()
-        if not rest:
-            return False, None
-        if rest.startswith("@"):
-            slash = rest.find("/")
-            if slash <= 1:
-                return False, None
-            at = rest.find("@", slash + 1)
+    pending_npm = []
+    while True:
+        text = spec.strip()
+        if len(text) >= 2 and text[0] in ("'", '"') and text[-1] == text[0]:
+            text = text[1:-1].strip()
+        if ";" in text:
+            text = text.split(";", 1)[0].strip()
+        if text.lower() in _NO_VERSION_SPECS:
+            ok, version = True, None
+            break
+        lowered = text.lower()
+        if lowered.startswith("patch:"):
+            ok, version = _version_from_patch_spec(
+                text, _depth=_depth + 1
+            )
+            break
+        if lowered.startswith("npm:"):
+            rest = _strip_peer_parentheticals(text[4:]).strip()
+            if not rest:
+                ok, version = False, None
+                break
+            if rest.startswith("@"):
+                slash = rest.find("/")
+                if slash <= 1:
+                    ok, version = False, None
+                    break
+                at = rest.find("@", slash + 1)
+                name = rest if at == -1 else rest[:at]
+                scope, _, package = name[1:].partition("/")
+                if (
+                    not scope
+                    or not package
+                    or "/" in package
+                    or any(ch.isspace() for ch in name)
+                ):
+                    ok, version = False, None
+                    break
+                if at == -1:
+                    ok, version = True, None
+                    break
+                version_spec = rest[at + 1 :].strip()
+                if not version_spec or "/" in version_spec:
+                    ok, version = False, None
+                    break
+                spec = version_spec
+                continue
+            at = rest.find("@")
             name = rest if at == -1 else rest[:at]
-            scope, _, package = name[1:].partition("/")
-            if (
-                not scope
-                or not package
-                or "/" in package
-                or any(ch.isspace() for ch in name)
-            ):
-                return False, None
-            if at == -1:
-                return True, None
-            version_spec = rest[at + 1 :].strip()
-            if not version_spec or "/" in version_spec:
-                return False, None
-            return _version_from_spec(version_spec, pep440=pep440)
-        at = rest.find("@")
-        name = rest if at == -1 else rest[:at]
-        if not name or "/" in name or any(ch.isspace() for ch in name):
-            return False, None
-        if at != -1:
-            version_spec = rest[at + 1 :].strip()
-            if not version_spec or "/" in version_spec:
-                return False, None
-            return _version_from_spec(version_spec, pep440=pep440)
-        ok, version = _version_from_spec(rest, pep440=pep440)
-        if ok and version is not None:
-            return True, version
-        if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._~-]*", rest):
-            return True, None
-        return False, None
-    if lowered.startswith(_SPEC_PROTOCOL_PREFIXES):
-        return True, None
-    if _is_not_equal_only_spec(text):
-        tokens = _VERSION_TOKEN_RE.findall(text)
+            if not name or "/" in name or any(ch.isspace() for ch in name):
+                ok, version = False, None
+                break
+            if at != -1:
+                version_spec = rest[at + 1 :].strip()
+                if not version_spec or "/" in version_spec:
+                    ok, version = False, None
+                    break
+                spec = version_spec
+                continue
+            pending_npm.append(rest)
+            spec = rest
+            continue
+        if lowered.startswith(_SPEC_PROTOCOL_PREFIXES):
+            ok, version = True, None
+            break
+        if _is_not_equal_only_spec(text):
+            tokens = _VERSION_TOKEN_RE.findall(text)
+            if not tokens:
+                ok, version = True, None
+            else:
+                version = max(tokens, key=_version_key)
+                ok, version = True, version + _UNBOUNDED_MARKER
+            break
+        tokens = _VERSION_TOKEN_RE.findall(
+            _adjust_exclusive_upper_bounds(text, pep440=pep440)
+        )
         if not tokens:
-            return True, None
+            ok, version = False, None
+            break
         version = max(tokens, key=_version_key)
-        return True, version + _UNBOUNDED_MARKER
-    tokens = _VERSION_TOKEN_RE.findall(
-        _adjust_exclusive_upper_bounds(text, pep440=pep440)
-    )
-    if not tokens:
-        return False, None
-    version = max(tokens, key=_version_key)
-    if _has_unbounded_lower_bound(text):
-        return True, version + _UNBOUNDED_MARKER
-    return True, version
+        if _has_unbounded_lower_bound(text):
+            ok, version = True, version + _UNBOUNDED_MARKER
+        else:
+            ok, version = True, version
+        break
+    while pending_npm:
+        rest = pending_npm.pop()
+        if ok and version is not None:
+            continue
+        if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._~-]*", rest):
+            ok, version = True, None
+        else:
+            ok, version = False, None
+    return ok, version
 
 
 def _manifest_kind(path: str) -> str:
@@ -7223,6 +7252,30 @@ def _pnpm_split_inline_list(inner: str) -> list[str]:
     return items
 
 
+def _pnpm_flow_map_duplicate_keys(text: str, depth: int = 0) -> bool:
+    value = text.strip()
+    if not value.startswith("{") or not value.endswith("}"):
+        return False
+    if depth > 32:
+        return True
+    seen = set()
+    for item in _pnpm_split_inline_list(value[1:-1]):
+        part = item.strip()
+        if not part or ":" not in part:
+            continue
+        key, _, raw = part.partition(":")
+        key_norm = _strip_pnpm_quotes(key.strip()).lower()
+        if key_norm in seen:
+            return True
+        seen.add(key_norm)
+        raw_value = raw.strip()
+        if raw_value.startswith("{") and _pnpm_flow_map_duplicate_keys(
+            raw_value, depth + 1
+        ):
+            return True
+    return False
+
+
 def _pnpm_inline_name_list_ok(value: str) -> bool:
     text = value.strip()
     if len(text) < 2 or not (text.startswith("[") and text.endswith("]")):
@@ -7520,6 +7573,13 @@ def _parse_pnpm_content(text: str):
     simple_map_seen = set()
     catalog_group_seen = set()
     top_dep_seen = set()
+    top_level_keys_seen = set()
+    importer_names_seen = set()
+    package_entry_seen = set()
+    package_direct_fields_seen = set()
+    package_meta_headers_seen = set()
+    package_meta_children_seen = set()
+    package_block_entries_seen = set()
     lockfile_major = None
     saw_flat_top_section = False
     saw_importers = False
@@ -7549,6 +7609,10 @@ def _parse_pnpm_content(text: str):
         package_block_indent = None
         package_block_list = False
         package_block_key = None
+        package_direct_fields_seen.clear()
+        package_meta_headers_seen.clear()
+        package_meta_children_seen.clear()
+        package_block_entries_seen.clear()
 
     def finish_dep():
         nonlocal current_dep, bad
@@ -7637,6 +7701,20 @@ def _parse_pnpm_content(text: str):
             continue
         indent = len(raw_line) - len(raw_line.lstrip(" \t"))
         is_top = indent == 0
+        if "{" in stripped:
+            flow_match = _KEY_VALUE_RE.match(stripped)
+            if flow_match is not None:
+                flow_value = flow_match.group(3).strip()
+            elif stripped.startswith("-"):
+                flow_value = stripped[1:].strip()
+            else:
+                flow_value = None
+            if (
+                flow_value is not None
+                and flow_value.startswith("{")
+                and _pnpm_flow_map_duplicate_keys(flow_value)
+            ):
+                bad = True
         if is_top:
             top_level_seen = True
             finish_package()
@@ -7659,9 +7737,15 @@ def _parse_pnpm_content(text: str):
             simple_map_seen.clear()
             catalog_group_seen.clear()
             top_dep_seen.clear()
+            importer_names_seen.clear()
+            package_entry_seen.clear()
             if stripped.endswith(":"):
                 key = _strip_pnpm_quotes(stripped[:-1])
                 key_norm = key.lower()
+                if key_norm in top_level_keys_seen:
+                    bad = True
+                else:
+                    top_level_keys_seen.add(key_norm)
                 if key_norm in _PNPM_TOP_KEYS:
                     section = key_norm
                     if key_norm in _PNPM_SCALAR_SECTIONS:
@@ -7682,6 +7766,10 @@ def _parse_pnpm_content(text: str):
             match = _KEY_VALUE_RE.match(stripped)
             if match:
                 key = match.group(1).lower()
+                if key in top_level_keys_seen:
+                    bad = True
+                else:
+                    top_level_keys_seen.add(key)
                 if key not in _PNPM_TOP_KEYS:
                     bad = True
                     continue
@@ -7748,6 +7836,10 @@ def _parse_pnpm_content(text: str):
                 if importer_indent is None or indent <= importer_indent:
                     finish_dep()
                     finish_importer()
+                    if key_lower in importer_names_seen:
+                        bad = True
+                    else:
+                        importer_names_seen.add(key_lower)
                     importer_indent = indent
                     deps_section_indent = None
                     dep_entry_indent = None
@@ -7840,6 +7932,10 @@ def _parse_pnpm_content(text: str):
                 if key in _PNPM_IMPORTER_DEP_SECTIONS or key in _PNPM_IMPORTER_OTHER_SECTIONS:
                     bad = True
                     continue
+                if key in importer_names_seen:
+                    bad = True
+                else:
+                    importer_names_seen.add(key)
                 finish_dep()
                 finish_importer()
                 importer_indent = None
@@ -8324,6 +8420,10 @@ def _parse_pnpm_content(text: str):
                 key_lower = key.lower()
                 if package_indent is not None and indent > package_indent:
                     if indent == package_indent + 2:
+                        if key_lower in package_direct_fields_seen:
+                            bad = True
+                        else:
+                            package_direct_fields_seen.add(key_lower)
                         if key_lower not in _PNPM_PACKAGE_FIELDS:
                             bad = True
                         else:
@@ -8332,6 +8432,9 @@ def _parse_pnpm_content(text: str):
                                 key_lower in _PNPM_PACKAGE_LIST_FIELDS
                             )
                             package_block_key = key_lower
+                            package_meta_headers_seen.clear()
+                            package_meta_children_seen.clear()
+                            package_block_entries_seen.clear()
                     elif (
                         package_block_indent is not None
                         and indent == package_block_indent + 2
@@ -8341,9 +8444,18 @@ def _parse_pnpm_content(text: str):
                         entry = _strip_pnpm_quotes(stripped[:-1])
                         if not entry or any(ch.isspace() for ch in entry):
                             bad = True
+                        elif entry.lower() in package_meta_headers_seen:
+                            bad = True
+                        else:
+                            package_meta_headers_seen.add(entry.lower())
+                            package_meta_children_seen.clear()
                     else:
                         bad = True
                     continue
+                if key_lower in package_entry_seen:
+                    bad = True
+                else:
+                    package_entry_seen.add(key_lower)
                 name, version, is_header, malformed, descriptor_source = (
                     _pnpm_package_header_info(key)
                 )
@@ -8386,6 +8498,11 @@ def _parse_pnpm_content(text: str):
                     _pnpm_package_header_info(inline_key)
                 )
                 if is_header and name is not None and not malformed:
+                    entry_key = _strip_pnpm_quotes(inline_key).lower()
+                    if entry_key in package_entry_seen:
+                        bad = True
+                    else:
+                        package_entry_seen.add(entry_key)
                     finish_package()
                     package_indent = indent
                     current = [name, version, indent, True]
@@ -8405,6 +8522,11 @@ def _parse_pnpm_content(text: str):
                             _pnpm_package_header_info(inline_key)
                         )
                         if is_header and name is not None and not malformed:
+                            entry_key = _strip_pnpm_quotes(inline_key).lower()
+                            if entry_key in package_entry_seen:
+                                bad = True
+                            else:
+                                package_entry_seen.add(entry_key)
                             finish_package()
                             package_indent = indent
                             current = [name, version, indent, True]
@@ -8425,6 +8547,10 @@ def _parse_pnpm_content(text: str):
                     bad = True
                     continue
                 if direct_package_field:
+                    if key in package_direct_fields_seen:
+                        bad = True
+                    else:
+                        package_direct_fields_seen.add(key)
                     if key == "resolution":
                         resolution_source = _pnpm_resolution_source(value)
                         if resolution_source:
@@ -8438,6 +8564,9 @@ def _parse_pnpm_content(text: str):
                     package_block_indent = None
                     package_block_list = False
                     package_block_key = None
+                    package_meta_headers_seen.clear()
+                    package_meta_children_seen.clear()
+                    package_block_entries_seen.clear()
                 elif package_block_list:
                     bad = True
                     continue
@@ -8453,6 +8582,27 @@ def _parse_pnpm_content(text: str):
                     if indent - package_block_indent not in allowed_depths:
                         bad = True
                         continue
+                if (
+                    package_block_key in _PNPM_PACKAGE_META_BLOCK_FIELDS
+                    and package_block_indent is not None
+                    and indent == package_block_indent + 2
+                ):
+                    if key in package_meta_headers_seen:
+                        bad = True
+                    else:
+                        package_meta_headers_seen.add(key)
+                        package_meta_children_seen.clear()
+                    continue
+                if (
+                    package_block_key in _PNPM_PACKAGE_META_BLOCK_FIELDS
+                    and package_block_indent is not None
+                    and indent == package_block_indent + 4
+                ):
+                    if key in package_meta_children_seen:
+                        bad = True
+                    else:
+                        package_meta_children_seen.add(key)
+                    continue
                 if (
                     package_block_key in _PNPM_PACKAGE_DEP_FIELDS
                     and indent - package_block_indent == 2
@@ -8474,7 +8624,10 @@ def _parse_pnpm_content(text: str):
                         )
                     if not key or not clean_edge:
                         bad = True
+                    elif key in package_block_entries_seen:
+                        bad = True
                     else:
+                        package_block_entries_seen.add(key)
                         pairs.record_edge(current_key, key, clean_edge)
                     continue
                 if (
@@ -8482,6 +8635,10 @@ def _parse_pnpm_content(text: str):
                     and package_block_indent is not None
                     and indent == package_block_indent + 2
                 ):
+                    if key in package_block_entries_seen:
+                        bad = True
+                    else:
+                        package_block_entries_seen.add(key)
                     resolution_value = _strip_pnpm_quotes(value)
                     if resolution_value:
                         current_sources.append(
@@ -10802,6 +10959,29 @@ def cmd_select(ctx: Context, args):
     return payload, 0
 
 
+def _reject_opens_pr_update(args, existing):
+    if existing is None:
+        return
+    existing_pr = existing.get("pr")
+    item_key = existing.get("item_key")
+    pr_attached = existing_pr is not None or (
+        isinstance(item_key, str) and item_key.startswith("pr:")
+    )
+    if args.opens_pr is True and pr_attached:
+        raise UsageError(
+            "--opens-pr cannot be used when updating a PR-attached job; a PR-attached job opens no new PR"
+        )
+    if (
+        args.opens_pr is False
+        and bool(existing.get("opens_pr"))
+        and existing_pr is None
+        and not pr_attached
+    ):
+        raise UsageError(
+            "--no-opens-pr cannot be used when updating a new-PR job that has no recorded PR"
+        )
+
+
 def cmd_job(ctx: Context, args):
     if args.pr is not None:
         _require_positive_pr(args.pr)
@@ -10855,10 +11035,16 @@ def cmd_job(ctx: Context, args):
     policy = ctx.policy()
     root = ctx.state_root()
     _require_lease_readonly(root, args.token, utcnow())
-    existing_before = any(
-        job.get("item_key") == args.item
-        for job in open_jobs(read_ledger(root))
+    existing_before_job = next(
+        (
+            job
+            for job in open_jobs(read_ledger(root))
+            if job.get("item_key") == args.item
+        ),
+        None,
     )
+    existing_before = existing_before_job is not None
+    _reject_opens_pr_update(args, existing_before_job)
     if (
         not existing_before
         and (
@@ -10904,6 +11090,7 @@ def cmd_job(ctx: Context, args):
                 "review_doc": args.review_doc,
             }
         else:
+            _reject_opens_pr_update(args, existing)
             job_id = existing["job_id"]
             record = {
                 key: existing.get(key)

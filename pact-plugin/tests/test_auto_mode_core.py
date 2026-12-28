@@ -21137,3 +21137,580 @@ class TestRound39GMutationGaps:
             "packageExtensions",
         }
         assert self._classify("pnpm-workspace.yaml", clean_ws, clean_ws) == []
+
+
+class TestRound40Remediation:
+    V9 = (
+        "lockfileVersion: '9.0'\n"
+        "settings:\n  autoInstallPeers: true\n"
+        "overrides:\n  alpha: 1.0.0\n"
+        "importers:\n  .:\n    dependencies:\n      foo: 1.0.0\n"
+        "packages:\n  foo@1.0.0: {}\n  bar@1.0.0: {}\n"
+        "snapshots:\n  foo@1.0.0:\n    dependencies:\n      bar: 1.0.0\n"
+    )
+    V54 = (
+        "lockfileVersion: 5.4\n"
+        "specifiers:\n  foo: ^1.0.0\n"
+        "dependencies:\n  foo: 1.0.0\n"
+        "packages:\n  /foo/1.0.0:\n    resolution: {integrity: old}\n"
+    )
+
+    def _classify(self, path, old, new):
+        return auto_mode.classify_boundary(
+            _content_facts(path, old, new), _policy()
+        )
+
+    def test_round40_a_duplicate_top_levels_headers_edges_flows(self):
+        for clean in (self.V9, self.V54):
+            assert auto_mode._parse_pnpm_content(clean)[1] is False
+            assert (
+                self._classify("pnpm-lock.yaml", clean, clean) == []
+            ), clean
+
+        # Cold blocking 1: duplicate top-level overrides can hide a change.
+        old_overrides = (
+            "lockfileVersion: '9.0'\noverrides:\n  foo: 1.0.0\n"
+            "packages:\n  foo@1.0.0: {}\n"
+        )
+        new_overrides = old_overrides.replace(
+            "overrides:\n  foo: 1.0.0\n",
+            "overrides:\n  foo: 2.0.0\noverrides:\n  foo: 1.0.0\n",
+        )
+        assert auto_mode._parse_pnpm_content(new_overrides)[1] is True
+        for left, right in (
+            (old_overrides, new_overrides),
+            (new_overrides, old_overrides),
+        ):
+            classes = self._classify("pnpm-lock.yaml", left, right)
+            assert "unclassified" in classes, classes
+
+        dup_top_levels = {
+            "lockfileVersion": self.V9.replace(
+                "lockfileVersion: '9.0'\n",
+                "lockfileVersion: '9.1'\nlockfileVersion: '9.0'\n",
+            ),
+            "snapshots": self.V9
+            + "snapshots:\n  baz@1.0.0: {}\n",
+            "packages": self.V9 + "packages:\n  baz@1.0.0: {}\n",
+            "settings": self.V9.replace(
+                "settings:\n  autoInstallPeers: true\n",
+                "settings:\n  autoInstallPeers: true\nsettings:\n"
+                "  autoInstallPeers: false\n",
+            ),
+            "time": self.V9
+            + "time:\n  foo@1.0.0: 2020-01-01T00:00:00Z\n"
+            "time:\n  foo@1.0.0: 2021-01-01T00:00:00Z\n",
+            "importers": self.V9
+            + "importers:\n  .:\n    dependencies: {}\n",
+            "catalogs": self.V9 + "catalogs:\n  default:\n    foo: 1.0.0\n"
+            "catalogs:\n  default:\n    bar: 1.0.0\n",
+            "specifiers-v54": (
+                "lockfileVersion: 5.4\nspecifiers:\n  foo: ^1.0.0\n"
+                "specifiers:\n  foo: ^2.0.0\n"
+                "packages:\n  /foo/1.0.0:\n"
+                "    resolution: {integrity: old}\n"
+            ),
+        }
+        for label, text in dup_top_levels.items():
+            assert (
+                auto_mode._parse_pnpm_content(text)[1] is True
+            ), label
+        classes = self._classify(
+            "pnpm-lock.yaml", self.V9, dup_top_levels["lockfileVersion"]
+        )
+        assert "unclassified" in classes, classes
+
+        # Cold blocking 1: duplicate dependency-edge lines in one block.
+        old_edge = (
+            "lockfileVersion: '9.0'\nsnapshots:\n  foo@1.0.0:\n"
+            "    dependencies:\n      bar: 1.0.0\n"
+            "packages:\n  foo@1.0.0: {}\n  bar@1.0.0: {}\n"
+        )
+        new_edge = old_edge.replace(
+            "      bar: 1.0.0\n",
+            "      bar: 2.0.0\n      bar: 1.0.0\n",
+        )
+        assert auto_mode._parse_pnpm_content(new_edge)[1] is True
+        for left, right in ((old_edge, new_edge), (new_edge, old_edge)):
+            classes = self._classify("pnpm-lock.yaml", left, right)
+            assert "unclassified" in classes, classes
+        dup_packages_edge = (
+            "lockfileVersion: 5.4\nspecifiers:\n  foo: ^1.0.0\n"
+            "packages:\n  /foo/1.0.0:\n"
+            "    resolution: {integrity: old}\n"
+            "    dependencies:\n      bar: 1.0.0\n      bar: 2.0.0\n"
+        )
+        assert auto_mode._parse_pnpm_content(dup_packages_edge)[1] is True
+
+        # Duplicate package/snapshot entry headers and importer headers.
+        dup_headers = {
+            "package-block": self.V9.replace(
+                "packages:\n  foo@1.0.0: {}\n",
+                "packages:\n  foo@1.0.0:\n    resolution: {integrity: a}\n"
+                "  foo@1.0.0:\n    resolution: {integrity: b}\n",
+            ),
+            "package-inline": self.V9.replace(
+                "packages:\n  foo@1.0.0: {}\n",
+                "packages:\n  foo@1.0.0: {}\n  foo@1.0.0: {}\n",
+            ),
+            "snapshot-header": self.V9.replace(
+                "snapshots:\n  foo@1.0.0:\n",
+                "snapshots:\n  foo@1.0.0:\n    dependencies:\n"
+                "      bar: 1.0.0\n  foo@1.0.0:\n",
+            ),
+            "importer-block": self.V9.replace(
+                "importers:\n  .:\n    dependencies:\n      foo: 1.0.0\n",
+                "importers:\n  .:\n    dependencies:\n      foo: 1.0.0\n"
+                "  .:\n    dependencies:\n      foo: 1.0.0\n",
+            ),
+            "importer-inline": self.V9.replace(
+                "importers:\n  .:\n    dependencies:\n      foo: 1.0.0\n",
+                "importers:\n  .:\n    dependencies:\n      foo: 1.0.0\n"
+                "  .: {}\n",
+            ),
+        }
+        for label, text in dup_headers.items():
+            assert (
+                auto_mode._parse_pnpm_content(text)[1] is True
+            ), label
+
+        # Duplicate keys inside inline flow maps (resolution and others).
+        old_resolution = (
+            "lockfileVersion: '9.0'\npackages:\n  foo@1.0.0:\n"
+            "    resolution: {integrity: GOOD}\n"
+        )
+        new_resolution = old_resolution.replace(
+            "{integrity: GOOD}",
+            "{integrity: BAD, integrity: GOOD}",
+        )
+        assert auto_mode._parse_pnpm_content(old_resolution)[1] is False
+        assert auto_mode._parse_pnpm_content(new_resolution)[1] is True
+        for left, right in (
+            (old_resolution, new_resolution),
+            (new_resolution, old_resolution),
+        ):
+            classes = self._classify("pnpm-lock.yaml", left, right)
+            assert "unclassified" in classes, classes
+        dup_flows = {
+            "settings": self.V9.replace(
+                "settings:\n  autoInstallPeers: true\n",
+                "settings:\n  someSetting: {a: 1, a: 2}\n",
+            ),
+            "importer-meta": self.V9.replace(
+                "    dependencies:\n      foo: 1.0.0\n",
+                "    dependencies:\n      foo: 1.0.0\n"
+                "    dependenciesMeta:\n"
+                "      foo: {injected: true, injected: false}\n",
+            ),
+            "package-meta": self.V9.replace(
+                "  foo@1.0.0: {}\n",
+                "  foo@1.0.0:\n    dependenciesMeta:\n"
+                "      bar: {injected: true, injected: false}\n",
+            ),
+            "package-engines": self.V9.replace(
+                "  foo@1.0.0: {}\n",
+                "  foo@1.0.0:\n    engines: {node: '18', node: '20'}\n",
+            ),
+        }
+        for label, text in dup_flows.items():
+            assert (
+                auto_mode._parse_pnpm_content(text)[1] is True
+            ), label
+
+        # Duplicate package/snapshot block headers and meta entries.
+        dup_blocks = {
+            "block-header": self.V9.replace(
+                "  foo@1.0.0: {}\n",
+                "  foo@1.0.0:\n    resolution:\n      integrity: a\n"
+                "    resolution:\n      integrity: b\n",
+            ),
+            "direct-field": self.V9.replace(
+                "  foo@1.0.0: {}\n",
+                "  foo@1.0.0:\n    resolution: {integrity: a}\n"
+                "    resolution: {integrity: b}\n",
+            ),
+            "resolution-child": self.V9.replace(
+                "  foo@1.0.0: {}\n",
+                "  foo@1.0.0:\n    resolution:\n      integrity: a\n"
+                "      integrity: b\n",
+            ),
+            "meta-header": self.V9.replace(
+                "  foo@1.0.0: {}\n",
+                "  foo@1.0.0:\n    dependenciesMeta:\n"
+                "      bar:\n        injected: true\n"
+                "      bar:\n        injected: true\n",
+            ),
+            "meta-child": self.V9.replace(
+                "  foo@1.0.0: {}\n",
+                "  foo@1.0.0:\n    dependenciesMeta:\n"
+                "      bar:\n        injected: true\n"
+                "        injected: false\n",
+            ),
+        }
+        for label, text in dup_blocks.items():
+            assert (
+                auto_mode._parse_pnpm_content(text)[1] is True
+            ), label
+
+        # Reordered clean control stays clean.
+        reordered = (
+            "snapshots:\n  foo@1.0.0:\n    dependencies:\n      bar: 1.0.0\n"
+            "packages:\n  bar@1.0.0: {}\n  foo@1.0.0: {}\n"
+            "importers:\n  .:\n    dependencies:\n      foo: 1.0.0\n"
+            "overrides:\n  alpha: 1.0.0\n"
+            "settings:\n  autoInstallPeers: true\n"
+            "lockfileVersion: '9.0'\n"
+        )
+        assert auto_mode._parse_pnpm_content(reordered)[1] is False
+        assert self._classify("pnpm-lock.yaml", reordered, reordered) == []
+
+    def test_round40_b_npm_prefix_chain_unwraps_iteratively(self):
+        assert auto_mode._version_from_spec("npm:bar@1.0.0") == (
+            True,
+            "1.0.0",
+        )
+        assert auto_mode._version_from_spec("npm:@scope/pkg@^1.2.3") == (
+            True,
+            "1.2.3",
+        )
+        assert auto_mode._version_from_spec("npm:foo") == (True, None)
+        assert auto_mode._version_from_spec("npm:foo@npm:bar@1.2.3") == (
+            True,
+            "1.2.3",
+        )
+        deep_chain = "npm:" * 1500 + "foo"
+        deep_alias = "npm:foo@" * 1500 + "1.0.0"
+        deep_version = "npm:" * 1500 + "foo@1.0.0"
+        deep_scoped = "npm:" * 1500 + "@scope/pkg"
+        assert auto_mode._version_from_spec(deep_chain) == (False, None)
+        assert auto_mode._version_from_spec(deep_alias) == (True, "1.0.0")
+        assert auto_mode._version_from_spec(deep_version) == (True, "1.0.0")
+        assert auto_mode._version_from_spec(deep_scoped) == (False, None)
+
+        deep_spec = "npm:" * 1500 + "bar"
+        cases = (
+            (
+                "pnpm-workspace.yaml",
+                "dependencies:\n  foo: 1.0.0\n",
+                f"dependencies:\n  foo: {json.dumps(deep_spec)}\n",
+            ),
+            (
+                "pnpm-workspace.yaml",
+                "catalog:\n  foo: 1.0.0\n",
+                f"catalog:\n  foo: {json.dumps(deep_spec)}\n",
+            ),
+            (
+                "pnpm-workspace.yaml",
+                "packageExtensions:\n  react:\n    dependencies:\n"
+                "      foo: ^1.0.0\n",
+                "packageExtensions:\n  react:\n    dependencies:\n"
+                f"      foo: {json.dumps(deep_spec)}\n",
+            ),
+            (
+                "pnpm-lock.yaml",
+                "lockfileVersion: '9.0'\nimporters:\n  .:\n"
+                "    dependencies:\n      foo:\n"
+                "        specifier: ^1.0.0\n        version: 1.0.0\n"
+                "packages:\n  foo@1.0.0: {}\n",
+                "lockfileVersion: '9.0'\nimporters:\n  .:\n"
+                "    dependencies:\n      foo:\n"
+                f"        specifier: {json.dumps(deep_spec)}\n"
+                "        version: 1.0.0\n"
+                "packages:\n  foo@1.0.0: {}\n",
+            ),
+            (
+                "package.json",
+                json.dumps({"dependencies": {"foo": "1.0.0"}}),
+                json.dumps({"dependencies": {"foo": deep_spec}}),
+            ),
+        )
+        for path, old, new in cases:
+            classes = self._classify(path, old, new)
+            assert (
+                "unclassified" in classes or "major_updates" in classes
+            ), (path, classes)
+
+
+class TestRound40DMutationGaps:
+    def _classify(self, path, old, new):
+        return auto_mode.classify_boundary(
+            _content_facts(path, old, new), _policy()
+        )
+
+    def test_round40_d_duplicate_top_level_keys_fail_closed(self):
+        base = (
+            "lockfileVersion: '9.0'\n"
+            "settings:\n  autoInstallPeers: true\n"
+            "overrides:\n  foo: 1.0.0\n"
+            "importers:\n  .:\n    dependencies:\n      foo: 1.0.0\n"
+            "packages:\n  foo@1.0.0: {}\n"
+            "snapshots:\n  foo@1.0.0:\n    dependencies:\n      bar: 1.0.0\n"
+        )
+        v54 = (
+            "lockfileVersion: 5.4\nspecifiers:\n  foo: ^1.0.0\n"
+            "packages:\n  /foo/1.0.0:\n    resolution: {integrity: old}\n"
+        )
+        assert auto_mode._parse_pnpm_content(base)[1] is False
+        assert auto_mode._parse_pnpm_content(v54)[1] is False
+        duplicates = {
+            "overrides": base.replace(
+                "overrides:\n  foo: 1.0.0\n",
+                "overrides:\n  foo: 2.0.0\noverrides:\n  foo: 1.0.0\n",
+            ),
+            "lockfileVersion": base.replace(
+                "lockfileVersion: '9.0'\n",
+                "lockfileVersion: '9.1'\nlockfileVersion: '9.0'\n",
+            ),
+            "snapshots": base + "snapshots:\n  baz@1.0.0: {}\n",
+            "packages": base + "packages:\n  baz@1.0.0: {}\n",
+            "settings": base + "settings:\n  autoInstallPeers: false\n",
+            "time": base
+            + "time:\n  foo@1.0.0: 2020-01-01\n"
+            + "time:\n  foo@1.0.0: 2021-01-01\n",
+            "importers": base
+            + "importers:\n  other:\n    dependencies: {}\n",
+            "specifiers": v54.replace(
+                "specifiers:\n  foo: ^1.0.0\n",
+                "specifiers:\n  foo: ^1.0.0\nspecifiers:\n  foo: ^2.0.0\n",
+            ),
+        }
+        for label, text in duplicates.items():
+            assert auto_mode._parse_pnpm_content(text)[1] is True, label
+        for label in (
+            "overrides",
+            "lockfileVersion",
+            "packages",
+            "snapshots",
+        ):
+            classes = self._classify(
+                "pnpm-lock.yaml", base, duplicates[label]
+            )
+            assert "unclassified" in classes, (label, classes)
+
+    def test_round40_d_duplicate_headers_edges_and_fields_fail_closed(self):
+        base = (
+            "lockfileVersion: '9.0'\n"
+            "importers:\n  .:\n    dependencies:\n      foo: 1.0.0\n"
+            "packages:\n  foo@1.0.0: {}\n  bar@1.0.0: {}\n"
+            "snapshots:\n  foo@1.0.0:\n    dependencies:\n      bar: 1.0.0\n"
+        )
+        duplicates = {
+            "package-header-block": base.replace(
+                "  foo@1.0.0: {}\n",
+                "  foo@1.0.0:\n    resolution: {integrity: a}\n"
+                "  foo@1.0.0:\n    resolution: {integrity: b}\n",
+            ),
+            "package-header-inline": base.replace(
+                "  foo@1.0.0: {}\n",
+                "  foo@1.0.0: {}\n  foo@1.0.0: {}\n",
+            ),
+            "snapshot-header": base.replace(
+                "snapshots:\n  foo@1.0.0:\n",
+                "snapshots:\n  foo@1.0.0:\n    dependencies:\n"
+                "      bar: 1.0.0\n  foo@1.0.0:\n",
+            ),
+            "importer-header-block": base.replace(
+                "importers:\n  .:\n    dependencies:\n      foo: 1.0.0\n",
+                "importers:\n  .:\n    dependencies:\n      foo: 1.0.0\n"
+                "  .:\n    dependencies:\n      foo: 1.0.0\n",
+            ),
+            "importer-header-inline": base.replace(
+                "importers:\n  .:\n    dependencies:\n      foo: 1.0.0\n",
+                "importers:\n  .:\n    dependencies:\n      foo: 1.0.0\n"
+                "  .: {}\n",
+            ),
+            "snapshot-edge": base.replace(
+                "      bar: 1.0.0\n",
+                "      bar: 2.0.0\n      bar: 1.0.0\n",
+            ),
+            "packages-edge": (
+                "lockfileVersion: 5.4\nspecifiers:\n  foo: ^1.0.0\n"
+                "packages:\n  /foo/1.0.0:\n"
+                "    resolution: {integrity: old}\n"
+                "    dependencies:\n      bar: 1.0.0\n      bar: 2.0.0\n"
+            ),
+            "package-direct-field": base.replace(
+                "  foo@1.0.0: {}\n",
+                "  foo@1.0.0:\n    resolution: {integrity: a}\n"
+                "    resolution: {integrity: b}\n",
+            ),
+            "resolution-child": base.replace(
+                "  foo@1.0.0: {}\n",
+                "  foo@1.0.0:\n    resolution:\n      integrity: a\n"
+                "      integrity: b\n",
+            ),
+            "meta-header": base.replace(
+                "  foo@1.0.0: {}\n",
+                "  foo@1.0.0:\n    dependenciesMeta:\n"
+                "      bar:\n        injected: true\n"
+                "      bar:\n        injected: true\n",
+            ),
+            "meta-header-value": base.replace(
+                "  foo@1.0.0: {}\n",
+                "  foo@1.0.0:\n    dependenciesMeta:\n"
+                "      bar: {injected: true}\n"
+                "      bar: {injected: true}\n",
+            ),
+            "meta-header-diff-children": base.replace(
+                "  foo@1.0.0: {}\n",
+                "  foo@1.0.0:\n    dependenciesMeta:\n"
+                "      bar:\n        injected: true\n"
+                "      bar:\n        dev: true\n",
+            ),
+            "meta-child": base.replace(
+                "  foo@1.0.0: {}\n",
+                "  foo@1.0.0:\n    dependenciesMeta:\n"
+                "      bar:\n        injected: true\n"
+                "        injected: false\n",
+            ),
+        }
+        for label, text in duplicates.items():
+            assert auto_mode._parse_pnpm_content(text)[1] is True, label
+        for label in (
+            "snapshot-edge",
+            "package-header-block",
+            "importer-header-block",
+        ):
+            classes = self._classify(
+                "pnpm-lock.yaml", base, duplicates[label]
+            )
+            assert "unclassified" in classes, (label, classes)
+        # The edge duplicate guard is per-block, not global: the same
+        # dependency key in a packages peer block and a snapshot dependency
+        # block stays clean.
+        split = (
+            "lockfileVersion: '9.0'\n"
+            "packages:\n  foo@1.0.0:\n    peerDependencies:\n"
+            "      bar: 1.0.0\n"
+            "snapshots:\n  foo@1.0.0:\n    dependencies:\n"
+            "      bar: 1.0.0\n"
+        )
+        assert auto_mode._parse_pnpm_content(split)[1] is False
+        assert self._classify("pnpm-lock.yaml", split, split) == []
+
+    def test_round40_d_inline_flow_map_duplicate_keys_fail_closed(self):
+        def lock_with_resolution(flow):
+            return (
+                "lockfileVersion: '9.0'\npackages:\n  foo@1.0.0:\n"
+                f"    resolution: {flow}\n"
+            )
+
+        good = lock_with_resolution("{integrity: GOOD}")
+        dup = lock_with_resolution("{integrity: BAD, integrity: GOOD}")
+        assert auto_mode._parse_pnpm_content(good)[1] is False
+        assert auto_mode._parse_pnpm_content(dup)[1] is True
+        for left, right in ((good, dup), (dup, good)):
+            classes = self._classify("pnpm-lock.yaml", left, right)
+            assert "unclassified" in classes, classes
+        assert (
+            auto_mode._parse_pnpm_content(
+                lock_with_resolution("{nested: {a: 1, a: 2}}")
+            )[1]
+            is True
+        )
+
+        def nested(depth):
+            inner = "{a: 1}"
+            for index in range(depth):
+                inner = "{k%d: %s}" % (index, inner)
+            return inner
+
+        assert (
+            auto_mode._parse_pnpm_content(
+                lock_with_resolution(nested(30))
+            )[1]
+            is False
+        )
+        assert (
+            auto_mode._parse_pnpm_content(
+                lock_with_resolution(nested(40))
+            )[1]
+            is True
+        )
+
+    def test_round40_d_npm_prefix_chain_and_depth_caps_without_recursion(
+        self,
+    ):
+        assert auto_mode._version_from_spec("npm:bar@1.0.0") == (
+            True,
+            "1.0.0",
+        )
+        assert auto_mode._version_from_spec("npm:@scope/pkg@^1.2.3") == (
+            True,
+            "1.2.3",
+        )
+        assert auto_mode._version_from_spec("npm:foo") == (True, None)
+        assert auto_mode._version_from_spec("npm:" * 1500 + "bar") == (
+            False,
+            None,
+        )
+        assert auto_mode._version_from_spec(
+            "npm:" * 1500 + "foo@1.0.0"
+        ) == (True, "1.0.0")
+        assert auto_mode._version_from_spec(
+            "npm:foo@" * 1500 + "1.0.0"
+        ) == (True, "1.0.0")
+        assert auto_mode._version_from_spec(
+            "npm:" * 1500 + "@scope/pkg"
+        ) == (False, None)
+        assert auto_mode._version_from_spec("1.0.0", _depth=64) == (
+            True,
+            "1.0.0",
+        )
+        assert auto_mode._version_from_spec("1.0.0", _depth=65) == (
+            False,
+            None,
+        )
+        assert auto_mode._version_from_patch_spec(
+            "patch:foo@1.0.0#a.patch", _depth=64
+        ) == (True, "1.0.0")
+        assert auto_mode._version_from_patch_spec(
+            "patch:foo@1.0.0#a.patch", _depth=65
+        ) == (False, None)
+        deep_patch = "1.0.0"
+        for _ in range(600):
+            deep_patch = f"patch:foo@{deep_patch}#a.patch"
+        assert auto_mode._version_from_spec(deep_patch) == (False, None)
+
+        deep_spec = "npm:" * 1500 + "bar"
+        cases = (
+            (
+                "pnpm-workspace.yaml",
+                "dependencies:\n  foo: 1.0.0\n",
+                f"dependencies:\n  foo: {json.dumps(deep_spec)}\n",
+            ),
+            (
+                "pnpm-workspace.yaml",
+                "catalog:\n  foo: 1.0.0\n",
+                f"catalog:\n  foo: {json.dumps(deep_spec)}\n",
+            ),
+            (
+                "pnpm-workspace.yaml",
+                "packageExtensions:\n  react:\n    dependencies:\n"
+                "      foo: ^1.0.0\n",
+                "packageExtensions:\n  react:\n    dependencies:\n"
+                f"      foo: {json.dumps(deep_spec)}\n",
+            ),
+            (
+                "pnpm-lock.yaml",
+                "lockfileVersion: '9.0'\nimporters:\n  .:\n"
+                "    dependencies:\n      foo:\n"
+                "        specifier: ^1.0.0\n        version: 1.0.0\n"
+                "packages:\n  foo@1.0.0: {}\n",
+                "lockfileVersion: '9.0'\nimporters:\n  .:\n"
+                "    dependencies:\n      foo:\n"
+                f"        specifier: {json.dumps(deep_spec)}\n"
+                "        version: 1.0.0\n"
+                "packages:\n  foo@1.0.0: {}\n",
+            ),
+            (
+                "package.json",
+                json.dumps({"dependencies": {"foo": "1.0.0"}}),
+                json.dumps({"dependencies": {"foo": deep_spec}}),
+            ),
+        )
+        for path, old, new in cases:
+            classes = self._classify(path, old, new)
+            assert (
+                "unclassified" in classes or "major_updates" in classes
+            ), (path, classes)
