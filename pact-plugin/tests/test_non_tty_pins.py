@@ -190,14 +190,14 @@ _RECOVERY_TREE = (
     "In-process teammates follow the lead session. For split-pane, the lead checks `--tools`/deny "
     "rules and environment forwarding through `--settings`, then corrects launch configuration "
     "before replacement; the teammate does not change it. "
-    "F. **Replace the failed teammate once, after a correction.** Do this only when C, D or E "
-    "corrected the call or its launch. The lead stops the failed teammate with `TaskStop`, by "
-    "name, or by the agent ID its spawn returned when it had no name. The lead treats a not-found "
+    "F. **Replace the failed teammate once, after a correction.** If C, D and E corrected "
+    "nothing, or the teammate that lacks Task tools is already the replacement, do not stop or "
+    "respawn it: go to G. Otherwise the lead stops the failed teammate with `TaskStop`, by name, "
+    "or by the agent ID its spawn returned when it had no name. The lead treats a not-found "
     "error as already stopped, leaves its tasks open under the same owner, and spawns one "
     "replacement: the corrected call, with the tasks' owner as its name and the same prompt. The "
-    "lead sends nothing to the stopped teammate between the stop and the respawn. If C, D and E "
-    "corrected nothing, or the replacement also lacks Task tools, do not respawn: go to G. The "
-    "teammate never changes the dispatch. "
+    "lead sends nothing to the stopped teammate between the stop and the respawn. The teammate "
+    "never changes the dispatch. "
     "G. **Relay residual structured content.** If Task tools remain absent but `SendMessage` "
     "reaches `team-lead` or `main`, the lead sends the teammate a `SendMessage` that recovery is "
     "finished, with the text of its tasks; the teammate may read a blocked task's text but does "
@@ -868,49 +868,56 @@ def test_a_failed_pin_shows_where_the_text_parts(text, shown):
      "The auditor also SETs it again before it ends any other turn without having stored its "
      "final signal."),
     ("commands/orchestrate.md",
-     "The auditor ends its first turn after warm-up and waits for you. Once its spawn has "
-     "returned and you have accepted at least one coder teachback, whichever comes last, send it "
-     'a wake-signal SendMessage: "coders started — observe their work now." One wake covers '
-     "teachbacks accepted together. When a coder reports stage-ready, send a wake-signal "
-     'SendMessage to the concurrent auditor: "coder staged — observe the staged diff now." Send '
-     "this on every stage-ready, including for later commits in the same phase. Pass through "
-     "whatever the coder's stage-ready message claimed about the staged work — counts, paths, "
-     "what it says it did not touch, anything it corrected — labelled as claims for the auditor "
-     "to verify against the diff, not as findings. Forward what the coder already wrote rather "
-     "than composing a summary; if that would delay the wake, send the wake line first and the "
-     "claims after."),
+     "The auditor ends its first turn after warm-up and waits for you. Unless you skipped the "
+     "auditor, send it a wake-signal SendMessage at each of these events, whether it is new or "
+     "was already running: - Its spawn has returned and you have accepted at least one teachback "
+     'for the coder tasks it now observes, whichever comes last: "coders started — observe their '
+     'work now." One wake covers teachbacks accepted together. - A coder reports stage-ready: '
+     '"coder staged — observe the staged diff now." Send this on every stage-ready, including '
+     "for later commits in the same phase. With each stage-ready wake, pass through whatever the "
+     "coder's stage-ready message claimed about the staged work — counts, paths, what it says it "
+     "did not touch, anything it corrected — labelled as claims for the auditor to verify "
+     "against the diff, not as findings. Forward what the coder already wrote rather than "
+     "composing a summary; if that would delay the wake, send the wake line first and the claims "
+     "after."),
     ("commands/orchestrate.md",
      "Follow the standard dispatch pattern (TaskCreate + TaskUpdate + the phase's canonical "
      "dispatch form)."),
     ("commands/comPACT.md",
-     "Wake it with SendMessage once its spawn has returned and you have accepted at least one "
-     "coder teachback, whichever comes last, and again on every stage-ready, as **Dispatch "
-     "auditor** in [orchestrate.md](orchestrate.md) describes."),
+     "If coders work in this comPACT, then unless you skip the auditor: - Create its task with "
+     'metadata: {"completion_type": "signal"} so the completion gate accepts audit_summary '
+     "instead of standard HANDOFF. - Wake it with SendMessage once its spawn has returned and "
+     "you have accepted at least one teachback for the coder tasks it now observes, whichever "
+     "comes last, and again on every stage-ready, as **Dispatch auditor** in "
+     "[orchestrate.md](orchestrate.md) describes."),
     ("commands/orchestrate.md",
-     "6. Unless you skip the auditor, first do steps 1 and 2 of **Dispatch auditor** below, and "
-     "then one of these: - An auditor is still running: send it a message naming the new task "
-     "before you give any coder work. - No auditor is running: send its Agent call before you "
-     "give any reused coder its work, in the same message as the first coder Agent call, or by "
-     "itself when no coder needs a spawn. Whether or not you skip the auditor, spawn each coder "
-     "that is not already running with the canonical dispatch form:"),
+     "6. An idle teammate counts as running. Unless you skip the auditor, first do steps 1 and 2 "
+     "of **Dispatch auditor** below, and then one of these: - An auditor is still running: send "
+     "it a message naming the new task before you give any coder work. - No auditor is running: "
+     "send its Agent call before you give any reused coder its work, in the same message as the "
+     "first coder Agent call, or by itself when no coder needs a spawn. Whether or not you skip "
+     "the auditor, send each coder that is already running a SendMessage naming its new tasks, "
+     "and spawn each other coder with the canonical dispatch form:"),
     ("commands/comPACT.md",
-     "If coders work in this comPACT, then unless you skip the auditor (see [Auditor "
-     "Dispatch](#auditor-dispatch)), create its task once the coder tasks exist, and then do one "
-     "of these: - An auditor is still running: send it a message naming the new task before you "
-     "give any coder work, and wake it the same way as a new one. - No auditor is running: send "
-     "its Agent call before you give any reused coder its work, in the same message as the first "
-     "coder Agent call, or by itself when no coder needs a spawn."),
+     "An idle teammate counts as running. If coders work in this comPACT, then unless you skip "
+     "the auditor (see [Auditor Dispatch](#auditor-dispatch)), create its task once the coder "
+     "tasks exist, and then do one of these: - An auditor is still running: send it a message "
+     "naming the new task before you give any coder work, and wake it the same way as a new one. "
+     "- No auditor is running: send its Agent call before you give any reused coder its work, in "
+     "the same message as the first coder Agent call, or by itself when no coder needs a spawn."),
     ("commands/orchestrate.md",
-     "**Concurrent-audit coverage check**: unless you output the **Auditor skipped** line and "
-     "its reason is still valid, before dispatching TEST, confirm ONE of"),
+     "**Concurrent-audit coverage check**: before dispatching TEST, take the first case that "
+     "applies: - You output the **Auditor skipped** line and its reason is still valid: there is "
+     "nothing to check. - The auditor task's file carries metadata.audit_summary OR "
+     "metadata.audit_summary_authored"),
     ("commands/orchestrate.md",
-     "3. Step 6 of the coder steps above says when to send the auditor's Agent call, or a "
-     "message in its place. Wake an auditor that was still running the same way as a new one. "
-     "Use this form for the call, also if you spawn an auditor later:"),
+     "3. Step 6 of the coder steps above says when to send the auditor's Agent call, or a message "
+     "in its place. Use this form for the call, also if you spawn an auditor later:"),
     ("commands/orchestrate.md",
      "Spawn multiple coders in parallel (multiple Agent calls in one response)."),
     ("commands/comPACT.md",
-     "Spawn all specialists in parallel (multiple Agent calls in one response)."),
+     "Spawn in parallel every specialist that is not already running (multiple Agent calls in "
+     "one response)."),
     ("commands/peer-review.md",
      "Spawn all warm reviewers in parallel (multiple Agent calls in one response); the cold "
      "reviewer's spawn joins that response per the Cold Reviewer Lane."),
@@ -957,14 +964,16 @@ def test_a_failed_pin_shows_where_the_text_parts(text, shown):
      "valid, do the check of this name in [orchestrate.md](orchestrate.md) after the last commit "
      "and before the next step, where that text says before TEST."),
     ("protocols/pact-audit.md",
-     "Unless you output the **Auditor skipped** line and its reason is still valid, before "
-     "dispatching TEST, or before you close a comPACT in which coders worked and their work was "
-     "committed, confirm one of: audit_summary is present, or an audit has been dispatched "
-     "against the committed artifact. If neither holds, spawn an auditor if none can be reached, "
-     "SendMessage the auditor the committed SHA to audit, then proceed."),
+     "Before dispatching TEST, or before you close a comPACT in which coders worked and their "
+     "work was committed, take the first case that applies: - You output the **Auditor skipped** "
+     "line and its reason is still valid: there is nothing to check. - audit_summary is present, "
+     "or an audit has been dispatched against the committed artifact: proceed. - Neither holds: "
+     "spawn an auditor if none can be reached, SendMessage the auditor the committed SHA to "
+     "audit, then proceed."),
     ("commands/orchestrate.md",
-     "If neither holds, spawn an auditor if none can be reached, SendMessage the auditor the "
-     "committed SHA to audit, then proceed."),
+     "OR an audit has been dispatched against the committed artifact: proceed. - Neither holds: "
+     "spawn an auditor if none can be reached, SendMessage the auditor the committed SHA to "
+     "audit, then proceed."),
     ("agents/pact-secretary.md",
      "Do not run this in the turn that delivers the briefing: your spawn can hold the team-lead "
      "until that turn ends. At the end of your next turn, after you have handled the message "
@@ -986,18 +995,31 @@ def test_a_failed_pin_shows_where_the_text_parts(text, shown):
      "report its sync_status to the team-lead. Without that sentence, do not run sync"),
     ("commands/wrap-up.md",
      "Run this **only** on the end-session branch. Shut down each active teammate **by name**, "
-     "staggered 1 teammate per turn, the secretary last and only as the paragraph on it below "
-     "says. For each active teammate:"),
+     "staggered 1 teammate per turn, the secretary last and only as the cases for it below "
+     "say. For each active teammate:"),
     ("commands/wrap-up.md",
-     "The secretary is included in the loop if it is running. Stop it LAST. If step 6 sent it a "
-     "propagate request, stop it only after it has reported the sync_status of the sync that "
-     "request asked for; one it reported before the request does not count. If no such report "
-     "has come when its turn in the loop arrives, send it one reminder and end your turn; if "
-     "your next turn brings none, stop it and tell the user that the Working Memory block may "
-     "not be updated. If it is not running, send no reminder; if such a report is missing, tell "
-     "the user the same. **If step 5 took its cannot-confirm branch**, the secretary may still "
-     "be mid-harvest: stop it all the same, and say so in the report, so an undrained journal is "
-     "visible rather than silent. EXPECTED post-state:"),
+     "The secretary is included in the loop. Stop it LAST. Take the first case that applies: - It "
+     "is no longer running (an idle teammate is still running): there is nothing to stop, and you "
+     "send no reminder. If step 6 sent it a propagate request and it did not report the "
+     "sync_status of the sync that request asked for, tell the user that the Working Memory block "
+     "may not be updated. - Step 6 sent it no propagate request, or it has reported the "
+     "sync_status of the sync that request asked for: stop it. A sync_status it reported before "
+     "the request does not count. - Step 6 sent it a propagate request, and that report has not "
+     "come: send it one reminder and end your turn. In your next turn, stop it; if the report has "
+     "still not come, also tell the user that the Working Memory block may not be updated. **If "
+     "step 5 took its cannot-confirm branch**, the secretary may still be mid-harvest: stop it "
+     "all the same, and say so in the report, so an undrained journal is visible rather than "
+     "silent. EXPECTED post-state:"),
+    ("protocols/pact-state-recovery.md",
+     "Then spawn the secretary with bootstrap Step 2's Agent call, as every spawn of the "
+     "secretary in this item does. If this first spawn succeeds and a realign notice follows, "
+     "continue from step 3; if it succeeds and none follows, the recovery is done. If it is "
+     "refused, run grep -rlF --include='*.json' '<that line>' {config_dir}/tasks/. Each match is "
+     "a task file, and its parent directory is a team. When nothing matches, or the matches sit "
+     "in more than one directory, report that to the user and stop. Otherwise run the realign "
+     "command in step 2 with the name of the one matching directory; on a nonzero exit, report "
+     "its reason to the user and stop. Otherwise spawn the secretary. Then, if the command "
+     "reported nothing to carry across, the recovery is done; if not, continue from step 3."),
     # What decides the live run, and with it the merge.
     ("tests/runbooks/non-tty-harness-probe.md",
      "the change is runtime-confirmed only when the LOCAL RUN (interactive TTY) AND the CLOUD "
@@ -1138,6 +1160,12 @@ def test_a_failed_pin_shows_where_the_text_parts(text, shown):
 ])
 def test_instructions_someone_depends_on_are_kept_whole(rel, sentences):
     _assert_held(sentences, _plain(_read(_PLUGIN_ROOT / rel)), rel)
+
+
+def test_both_compact_spawn_steps_spare_a_running_specialist():
+    text = _plain(_read(_PLUGIN_ROOT / "commands/comPACT.md"))
+    assert text.count("6. If the specialist is already running, send it a SendMessage naming its "
+                      "new tasks. Otherwise spawn it with the canonical dispatch form.") == 2
 
 
 class TestDocPathSitesCiteTheRealignedName:

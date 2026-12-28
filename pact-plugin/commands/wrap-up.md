@@ -290,7 +290,7 @@ Use `AskUserQuestion` with these exact options:
 
 ### Teammate shutdown — end-session branch only
 
-Run this **only** on the end-session branch. Shut down each active teammate **by name**, staggered 1 teammate per turn, the secretary last and only as the paragraph on it below says.
+Run this **only** on the end-session branch. Shut down each active teammate **by name**, staggered 1 teammate per turn, the secretary last and only as the cases for it below say.
 
 ```
 For each active teammate:
@@ -299,7 +299,12 @@ For each active teammate:
 
 Treat a `TaskStop` not-found / already-exited error as already-stopped success and CONTINUE the loop — never abort mid-iteration; an abort strands later teammates unstopped.
 
-The secretary is included in the loop if it is running. Stop it LAST. If step 6 sent it a propagate request, stop it only after it has reported the `sync_status` of the sync that request asked for; one it reported before the request does not count. If no such report has come when its turn in the loop arrives, send it one reminder and end your turn; if your next turn brings none, stop it and tell the user that the Working Memory block may not be updated. If it is not running, send no reminder; if such a report is missing, tell the user the same. **If step 5 took its cannot-confirm branch**, the secretary may still be mid-harvest: stop it all the same, and say so in the report, so an undrained journal is visible rather than silent.
+The secretary is included in the loop. Stop it LAST. Take the first case that applies:
+- It is no longer running (an idle teammate is still running): there is nothing to stop, and you send no reminder. If step 6 sent it a propagate request and it did not report the `sync_status` of the sync that request asked for, tell the user that the Working Memory block may not be updated.
+- Step 6 sent it no propagate request, or it has reported the `sync_status` of the sync that request asked for: stop it. A `sync_status` it reported before the request does not count.
+- Step 6 sent it a propagate request, and that report has not come: send it one reminder and end your turn. In your next turn, stop it; if the report has still not come, also tell the user that the Working Memory block may not be updated.
+
+**If step 5 took its cannot-confirm branch**, the secretary may still be mid-harvest: stop it all the same, and say so in the report, so an undrained journal is visible rather than silent.
 
 EXPECTED post-state: each stop removes that member's roster entry — the config FILE and the team IDENTITY survive; a lead-only roster is the correct post-shutdown state, not corruption. Do NOT delete the team.
 

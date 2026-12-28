@@ -477,16 +477,15 @@ E. **Apply display-mode inheritance.** The lead checks the actual teammate
    the lead checks `--tools`/deny rules and environment forwarding through
    `--settings`, then corrects launch configuration before replacement; the
    teammate does not change it.
-F. **Replace the failed teammate once, after a correction.** Do this only
-   when C, D or E corrected the call or its launch. The lead stops the
-   failed teammate with `TaskStop`, by name, or by the agent ID its spawn
-   returned when it had no name. The lead treats a not-found error as
-   already stopped, leaves its tasks open under the same owner, and spawns
+F. **Replace the failed teammate once, after a correction.** If C, D
+   and E corrected nothing, or the teammate that lacks Task tools is already
+   the replacement, do not stop or respawn it: go to G. Otherwise the lead
+   stops the failed teammate with `TaskStop`, by name, or by the agent ID
+   its spawn returned when it had no name. The lead treats a not-found error
+   as already stopped, leaves its tasks open under the same owner, and spawns
    one replacement: the corrected call, with the tasks' owner as its name
    and the same prompt. The lead sends nothing to the stopped teammate
-   between the stop and the respawn. If C, D and E corrected nothing, or the
-   replacement also lacks Task tools, do not respawn: go to G. The teammate
-   never changes the dispatch.
+   between the stop and the respawn. The teammate never changes the dispatch.
 G. **Relay residual structured content.** If Task tools remain absent but
    `SendMessage` reaches `team-lead` or `main`, the lead sends the teammate
    a `SendMessage` that recovery is finished, with the text of its tasks;
