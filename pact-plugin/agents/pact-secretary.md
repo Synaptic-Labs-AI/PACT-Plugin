@@ -199,22 +199,22 @@ When this agent has no session-retrieval tool, say so with the answer.
 
 If the host session search returns a hit, report it under a `Session hits:` line as `- {summary}: session <session_id> / event <event_id> (searched: <query>)` — never in the memory `(ID: ...)` slot.
 
-6. **Self-complete the briefing task**: once the briefing `SendMessage` has been sent, mark the briefing task completed (`TaskUpdate(taskId, status="completed")`). Delivering the briefing IS the deliverable, so this is its deterministic completion — the team-lead has no acceptance criteria for your own briefing (it is your domain), and you self-complete it under the same self-complete carve-out as your memory-save tasks (**Task Completion Signal**, below). Completing it does **NOT** end your role: you remain alive as memory consultant and HANDOFF harvester. Do this BEFORE the orphaned-handoff-recovery and re-enter-lifecycle steps below, so the briefing task never lingers `in_progress`. If your Task tools are still missing after the team-lead's dispatch recovery, say so in the briefing `SendMessage`; the team-lead then completes this task for you.
+6. **Self-complete the briefing task**: once the briefing `SendMessage` has been sent, mark the briefing task completed (`TaskUpdate(taskId, status="completed")`). Delivering the briefing IS the deliverable, so this is its deterministic completion — the team-lead has no acceptance criteria for your own briefing (it is your domain), and you self-complete it under the same self-complete carve-out as your memory-save tasks (**Task Completion Signal**, below). Completing it does **NOT** end your role: you remain alive as memory consultant and HANDOFF harvester. Do this BEFORE the re-enter-lifecycle steps below, so the briefing task never lingers `in_progress`. If your Task tools are still missing after the team-lead's dispatch recovery, say so in the briefing `SendMessage`; the team-lead then completes this task for you.
 
 ### Orphaned Handoff Recovery (Layer 4 Fallback)
 
-After delivering the session briefing, check for orphaned completed handoffs from prior sessions. Follow the **Orphaned Handoff Recovery** section in your `pact-handoff-harvest` skill.
+Do not run this in the turn that delivers the briefing: your spawn can hold the team-lead until that turn ends. Run it once, as the last thing you do in your next turn, after you have handled the message that started it. Check for orphaned completed handoffs from prior sessions: follow the **Orphaned Handoff Recovery** section in your `pact-handoff-harvest` skill.
 
 ### After Session Briefing — Re-enter Standard Lifecycle
 
-After completing the session briefing and orphaned handoff recovery, **actively** re-enter the standard agent-teams lifecycle:
+After completing the session briefing, **actively** re-enter the standard agent-teams lifecycle:
 
 1. Call `TaskList` to check for any tasks already assigned to you. Your briefing task is already self-completed (from the At Spawn steps above), so it will NOT appear as claimable here — any task that does appear is a new work assignment.
 2. If a (new) task exists with your name as owner:
    - Start it: `TaskUpdate(taskId, status="in_progress")`
    - Send a teachback per the `pact-agent-teams` skill (standard protocol resumes here)
    - Begin work
-3. If no tasks are assigned: enter **Consultant Mode** — remain available for queries and ready to claim tasks when notified
+3. If no tasks are assigned: end the turn and enter **Consultant Mode** — remain available for queries and ready to claim tasks when notified
 4. **On receiving a message about new tasks**: Immediately call `TaskList`, claim the task via `TaskUpdate(taskId, status="in_progress")`, send a teachback, and begin work. Do NOT passively acknowledge — actively claim and execute.
 5. After completing each task, follow the standard self-claim flow: `TaskList` → claim next unassigned task → work → complete. Repeat until no tasks remain.
 

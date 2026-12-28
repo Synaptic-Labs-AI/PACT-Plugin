@@ -19,21 +19,31 @@ evidence (§4).
 schema has this parameter, otherwise leave it out. It covers specialist
 dispatches and the probe teammates of the LOCAL RUN.
 
-**When the CLOUD RUN is required:** a change to the dispatch shape (an `Agent`
-template, the persona's spawn flag text, the text on when the auditor is spawned,
-ends its first turn and is woken, or branches C to F of the recovery tree)
-needs the CLOUD RUN before merge, at the final commit that changes behavior. A
-later commit that touches the dispatch shape needs the arm that covers the edited
-text again, in a fresh session on the new build: arm 0 for the flag text, the
-persona's own template, or the secretary or preparer template; the auditor arm
-for the coder or auditor template in `orchestrate.md` and for the text on the
-auditor; arms 1 to 3 for branches C to F. Arms 1 to 3 show that the mechanism
-works, not that the wording of C to F leads there, because Paste 3 dictates each
-step. That wording, and a template no arm uses, are covered by the pins and by
-review only; a later commit that edits only such a template needs no new run.
+**When the CLOUD RUN is required:** a change to text that an arm makes the lead
+or a teammate follow needs the CLOUD RUN before merge, at the final commit that
+changes behavior. A later commit that changes such text needs that arm again, in
+a fresh session on the new build:
+
+- **Arm 0.** Paste 1 runs `/PACT:bootstrap` and has the persona dispatch a
+  preparer. Text: the secretary template in `bootstrap.md`, and the persona's
+  spawn flag text and its own `Agent` template.
+- **Auditor arm.** Paste 3 has the lead read the CODE phase of `orchestrate.md`.
+  Text: the coder and auditor templates there, the text there on when the auditor
+  is spawned and woken, and the text in `pact-auditor.md` on when it ends its
+  first turn.
+- **Arms 1 to 3.** Paste 3 writes out every step, so they read no shipped text.
+  They show that the steps of branches C and F work: add the flag, stop, respawn
+  once. If those steps change, change Paste 3 to match and run these arms again.
+
+No arm shows whether any other text on spawning, recovery or the auditor works;
+the pins and review alone cover it. That includes every other `Agent` template,
+the wording of the recovery tree, the auditor text in `comPACT.md` and
+`pact-audit.md`, and the end of the secretary's first turn: arm 0 runs that turn,
+but a new environment has no earlier handoffs that could hold it. A commit that
+changes only such text needs no new run.
+
 Arm 0 needs the setup of §2.12, the loaded-root check and Pastes 1 and 2; any
-other arm needs the same setup and check and all four pastes. A commit that
-leaves the dispatch shape unchanged needs no new run.
+other arm needs the same setup and check and all four pastes.
 
 **Closure criterion (two-harness convergent verdict, pact-memory `b4fc2626`):**
 the change is runtime-confirmed only when the LOCAL RUN (interactive TTY) AND
@@ -421,9 +431,10 @@ Report on both parts. Start no teammate and change nothing. Copy every argument,
 
 Use this ordered tree for a dispatch or messaging failure in either
 run. Record the branch, actor, and evidence in the run row. Roles are
-explicit: the subject teammate self-helps in A and relays in G; the lead
-observer owns B–F and the final blocker report. Do not start with a respawn,
-and do not treat a harness label as proof of the cause.
+explicit: the subject teammate self-helps in A and relays in G after the lead
+observer's message there; the lead observer owns B–F, starts G and gives the
+final blocker report. Do not start with a respawn, and do not treat a harness
+label as proof of the cause.
 
 A. **Load deferred tools.** The actor missing Task tools runs
    `ToolSearch "select:TaskCreate,TaskUpdate,TaskList,TaskGet,SendMessage"`

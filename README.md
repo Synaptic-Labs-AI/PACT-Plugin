@@ -414,7 +414,7 @@ are present.
 
 **When the lead has the task tools but a teammate does not, or when the spawn shape is uncertain, use this ordered recovery tree.** Do not infer the cause from a harness label or start with a respawn.
 
-Roles are explicit: the affected teammate self-helps in A and relays in G; the lead owns B–F and the final blocker report.
+Roles are explicit: the affected teammate self-helps in A and relays in G after the lead's message there; the lead owns B–F, starts G and gives the final blocker report.
 
 A. **Load deferred tools.** The actor missing Task tools runs `ToolSearch "select:TaskCreate,TaskUpdate,TaskList,TaskGet,SendMessage"` when it has not already run. If a teammate's tools load, it continues without a respawn. If they remain absent, the teammate reports the exact missing tools and load result to its lead when messaging permits, then stops implementation work and idles while the lead continues below. The lead's own successful ToolSearch proves only the lead's tool surface, never the teammate's.
 B. **Check the lead session.** The lead checks its own four Task tools. If they are missing, the lead fixes the session opt-in/settings and must start the required new session. Never respawn a teammate for this cause; the teammate does not restart the session.

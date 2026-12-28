@@ -5,16 +5,19 @@ preserved non-TTY evidence (#1658/#1309/#1774). Every Agent(...) dispatch site
 is named, team-scoped and ToolSearch-enabled, and carries the spawn flag rule:
 `run_in_background: false` when the live Agent schema has that parameter,
 otherwise left out. A site is any call of a tool named Agent with an argument, in
-any tracked file an agent loads. "Agent" touching its bracket, with any prefix or
-marks, is always a call. With a space between, it is a call only when the brackets
-hold a quote, "=", ":", "<" or a parameter name that is not also an English word;
-other brackets are prose. A subagent_type outside a call must be pinned. NOT SEEN: a
+the scanned files: the tracked Markdown directly in the plugin's agents/, commands/,
+protocols/, reference/ and templates/ folders, in each skill's folder and its
+references/, and the plugin and root READMEs. "Agent" touching its bracket, with any
+prefix or marks, is always a call. With a space between, it is a call only when the
+brackets hold a quote, "=", ":", "<" or a parameter name that is not also an English
+word; other brackets are prose. A subagent_type outside a call must be pinned. NOT SEEN: a
 spawn that writes neither "Agent(" nor subagent_type. The counted baseline fails when
 the finder goes blind. The only exempt calls are the peer-review cold reviewer and
 the mentions pinned by file and exact text. The recovery tree A–H is held once, and
-each of its seven sections is compared whole with it and its own introduction. No
-shipped text may steer the lead back to a spawn without the flag or tie the flag
-to an old runtime.
+each of its seven sections is compared whole with it and its own introduction; the
+settings text after it in the root README may say nothing about agents. No scanned
+file, and no current part of the live-probe runbook, may steer the lead back to a spawn
+without the flag or tie the flag to an old runtime.
 Used by: the full-suite merge gate (`cd pact-plugin && python3 -m pytest -q`,
 no path argument).
 
@@ -75,7 +78,7 @@ _AGENT_TEAMS_SKILL = _PLUGIN_ROOT / "skills" / "pact-agent-teams" / "SKILL.md"
 _COMPLETION_AUTHORITY = _PLUGIN_ROOT / "protocols" / "pact-completion-authority.md"
 _RUNBOOK = _TESTS_DIR / "runbooks" / "non-tty-harness-probe.md"
 _STATE_RECOVERY = _PLUGIN_ROOT / "protocols" / "pact-state-recovery.md"
-# Everything shipped that an agent loads or opens, plus both READMEs.
+# The six folders in SURFACE_GLOBS, plus both READMEs.
 _SHIPPED_FILES = sorted(
     {path for pattern in SURFACE_GLOBS for path in _tracked_surface(pattern)}
     | {_PLUGIN_README, _ROOT_README})
@@ -136,7 +139,7 @@ EXPECTED_AGENT_SITES = {
 }
 
 # Recovery branches A to H, held once. Each copy's section is compared whole, from its
-# heading to the next: its introduction, this tree, and what follows it.
+# heading to the end of H: its introduction, then this tree.
 _RECOVERY_TREE = (
     "A. **Load deferred tools.** The actor missing Task tools runs `ToolSearch "
     '"select:TaskCreate,TaskUpdate,TaskList,TaskGet,SendMessage"` when it has not already run. If '
@@ -187,10 +190,11 @@ _RECOVERY_TREE = (
 
 _RECOVERY_INTRO = (
     "Use this ordered tree for a dispatch or messaging failure. Roles are explicit: the affected "
-    "teammate self-helps in A and relays in G; the lead owns B–F and the final blocker report. Do "
-    "not start with a respawn, and do not treat a harness label as proof of the cause."
+    "teammate self-helps in A and relays in G after the lead's message there; the lead owns B–F, "
+    "starts G and gives the final blocker report. Do not start with a respawn, and do not treat a "
+    "harness label as proof of the cause."
 )
-# Copies whose introduction differs, and the one copy with text after the tree.
+# Copies whose introduction differs.
 _OWN_RECOVERY_INTROS = {
     "persona": (
         "After your first spawn in a session, the secretary included — and after any subsequent "
@@ -202,7 +206,8 @@ _OWN_RECOVERY_INTROS = {
         '"work around". Branch on the evidence you observe, never on an assumed cause or a '
         'harness label. Use this ordered tree; do not instruct the teammate to "make do" and do '
         "not start with a respawn. Roles are explicit: the affected teammate self-helps in A "
-        "and relays in G; the lead owns B–F and the final blocker report."),
+        "and relays in G after the lead's message there; the lead owns B–F, starts G and gives "
+        "the final blocker report."),
     "root README": (
         "**Symptom.** Every attempt to start a specialist is refused, and the refusal blames a "
         "missing task assignment. Creating that task is itself impossible, because the tools "
@@ -221,55 +226,21 @@ _OWN_RECOVERY_INTROS = {
         "**When the lead has the task tools but a teammate does not, or when the spawn shape is "
         "uncertain, use this ordered recovery tree.** Do not infer the cause from a harness "
         "label or start with a respawn. Roles are explicit: the affected teammate self-helps in "
-        "A and relays in G; the lead owns B–F and the final blocker report."),
+        "A and relays in G after the lead's message there; the lead owns B–F, starts G and "
+        "gives the final blocker report."),
     "runbook diagnostics": (
         "(A–H) Use this ordered tree for a dispatch or messaging failure in either run. Record "
         "the branch, actor, and evidence in the run row. Roles are explicit: the subject "
-        "teammate self-helps in A and relays in G; the lead observer owns B–F and the final "
-        "blocker report. Do not start with a respawn, and do not treat a harness label as proof "
-        "of the cause."),
+        "teammate self-helps in A and relays in G after the lead observer's message there; the "
+        "lead observer owns B–F, starts G and gives the final blocker report. Do not start with "
+        "a respawn, and do not treat a harness label as proof of the cause."),
 }
-_RECOVERY_TAILS = {
-    "root README": (
-        "**The setting.** Add `CLAUDE_CODE_ENABLE_TODO_TOOLS` to the `env` block of your "
-        "`~/.claude/settings.json`, alongside the Agent Teams setting, then start a new "
-        'session: ```json { "env": { "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "1", '
-        '"CLAUDE_CODE_ENABLE_TODO_TOOLS": "1" } } ``` The value is the string `"1"`, which is '
-        "the form measured to work. **Why the Agent Teams setting does not cover this.** The "
-        "two values gate different things, and one does not replace the other. "
-        "`CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS` enables Agent Teams. "
-        "`CLAUDE_CODE_ENABLE_TODO_TOOLS` restores the task tools. A session with Agent Teams "
-        "enabled and no task tools shows the symptom above. That is why the Agent Teams setting "
-        'did not prevent it. **Where this comes from.** The vendor documents the gate: "In '
-        "Claude Code v2.1.233 and later, the following tools aren't available on Opus 4.8, "
-        "Sonnet 5, Fable 5, Mythos 5, or later versions of those families unless you opt in: "
-        '`TodoWrite`, `TaskCreate`, `TaskGet`, `TaskUpdate`, and `TaskList`." See [Task tool '
-        "availability](https://code.claude.com/docs/en/tools-reference#task-tool-availability), "
-        "which records other opt-in routes as well. This page gives the `env` block, because it "
-        "persists across sessions. **If you set `DISABLE_GROWTHBOOK` on earlier advice, it is "
-        "retired, and it is not neutral.** With `CLAUDE_CODE_ENABLE_TODO_TOOLS` absent, that "
-        "setting forces the declared default, and the declared default withholds the tools. So "
-        "it reproduces the symptom above rather than only failing to help. It is not the one "
-        "setting that does this. `DISABLE_TELEMETRY` reaches the same declared default by a "
-        "different route. Those are two known routes, and not a full list. **Setting "
-        "`CLAUDE_CODE_ENABLE_TODO_TOOLS` is the remedy. Removal of a retired setting is "
-        "hygiene.** The two together are measured to work, so a reader who sets the new value "
-        "and keeps a retired setting is safe. A reader who removes a retired setting and sets "
-        "nothing can stay blocked, because a second route reaches the same default. The retired "
-        "setting is blunt: it stops the remote configuration channel of Claude Code fully, each "
-        "remotely-controlled option reverts to its built-in default, and Remote Control stops "
-        "working. That channel is also the fastest route the vendor has to send a mitigation "
-        "between releases. It is not a standing recommendation, so remove it. If you set it "
-        "deliberately to close the remote-configuration channel, keep it and set "
-        "`CLAUDE_CODE_ENABLE_TODO_TOOLS` as well, because what you keep is one cause of the "
-        "symptom above. **To remove a setting.** To find out whether you still need a setting, "
-        "delete that entry, **start a new shell, and start a new session from that shell**, "
-        "then run the check above. All three steps matter, because environment values propagate "
-        "asymmetrically: a value added to `settings.json` reaches processes that are already "
-        "running, but removing it does not retract it from them; a value set in a shell profile "
-        "only affects shells started afterwards; and a value exported by hand in a live shell "
-        "survives both. Deleting the line and re-testing in place tells you nothing."),
-}
+# The root README goes on after the tree with the settings text. That may be reworded,
+# but spawning, replacing a teammate and the flag belong to the tree. The words are a
+# tripwire: "start it again until the tools load" would pass.
+_ABOUT_AGENTS = re.compile(
+    r"spawn|teammate|specialist|\bagents?\b(?! teams)|(?<!feature )flag|background|foreground|taskstop",
+    re.IGNORECASE)
 
 _ROOT_FIRST_SPAWN_SUMMARY = (
     "— From the orchestrator persona (§11 Agent Teams Dispatch): after the first spawn in a "
@@ -294,18 +265,21 @@ _STALE_SCHEMA_CLAIMS = (
 
 # Wording that sent the lead back to a spawn without the flag, or tied the flag
 # to an old runtime, matched within one paragraph. The two common phrases count
-# only in a paragraph about spawning. Each pattern has a removed phrase that it
-# must still catch.
+# only in a paragraph about spawning. Each pattern has a phrase it must still catch,
+# copied from the text that was removed, with backticks stripped.
 _ABOUT_SPAWNING = r"^(?=.*(?:spawn|dispatch|teammate|Task tools)).*"
 _STALE_STEERING = (
     (r"flagless", "follow the current named flagless contract"),
     (_ABOUT_SPAWNING + r"older[ \w-]{0,12}(?:non-TTY|runtime|environment|harness)",
-     "For an older non-TTY runtime, the teammate never applies it"),
+     "For an older non-TTY runtime exhibiting the #1658 symptom, only the lead follows the "
+     "single operational legacy note in pact-plugin/README.md; the teammate never applies "
+     "legacy dispatch."),
     (_ABOUT_SPAWNING + r"legacy[- ](?:only|branch|note|dispatch|non-TTY)",
-     "For Agent Team dispatch, the ordered legacy branch only when every guard matches"),
+     "For Agent Team dispatch, follow the current named flagless contract, or the ordered "
+     "legacy branch only when every guard matches; schema presence alone selects neither."),
     (r"spawn-mode cause", "rather than inferring a spawn-mode cause"),
     (r"schema presence alone", "schema presence alone selects neither"),
-    (r"execution-mode argument", "Do not add an execution-mode argument"),
+    (r"execution-mode argument", "do not add an execution-mode argument"),
     (r"expressibility, not necessity", "Schema presence is expressibility, not necessity"),
 )
 
@@ -652,12 +626,12 @@ class TestCurrentRecoveryContract:
         regions = _current_recovery_regions()
         assert len(regions) == 7
         for name, region in regions.items():
-            whole = (
-                _OWN_RECOVERY_INTROS.get(name, _RECOVERY_INTRO),
-                _RECOVERY_TREE,
-                _RECOVERY_TAILS.get(name, ""),
-            )
-            assert _collapsed(region) == " ".join(whole).strip(), name
+            whole = f"{_OWN_RECOVERY_INTROS.get(name, _RECOVERY_INTRO)} {_RECOVERY_TREE}"
+            text = _collapsed(region)
+            if name == "root README":
+                text, after = text[:len(whole)], text[len(whole):]
+            assert text == whole, name
+        assert not _ABOUT_AGENTS.findall(after), "text on agents belongs in the tree, not after it"
 
     def test_root_first_spawn_summary_is_kept_whole(self):
         summary = _collapsed(_root_first_spawn_summary(_read(_ROOT_README)))
@@ -792,21 +766,28 @@ class TestCurrentProbeArms:
      "cadence within that turn. When the cadence is exhausted, SET the same wait again and end "
      "the turn."),
     ("protocols/pact-audit.md",
-     "SET intentional_wait (reason awaiting_coder_output, resolver lead) and end the first turn "
-     "without polling: the auditor's spawn can hold the orchestrator until that turn ends, and "
-     "no coder can start work while it is held. The first wake is the orchestrator's SendMessage "
-     "once the auditor's spawn has returned and at least one coder teachback has been accepted, "
-     "whichever comes last; each later wake is the orchestrator's stage-ready relay. No PACT "
-     "hook sends a message, so do not end a turn with a background process as the route back; "
-     "backgrounding a long command is fine while the auditor stays in its turn and polls it. On "
-     "each wake, CLEAR the wait. If there is no output yet, poll git status --porcelain on a "
-     "bounded cadence within that turn; when the cadence is exhausted, SET the same wait again "
-     "and end the turn."),
+     "Wait for coders to produce initial output before observing. SET intentional_wait (reason "
+     "awaiting_coder_output, resolver lead) and end the first turn without polling: the "
+     "auditor's spawn can hold the orchestrator until that turn ends, and no coder can start "
+     "work while it is held. The first wake is the orchestrator's SendMessage once the auditor's "
+     "spawn has returned and at least one coder teachback has been accepted, whichever comes "
+     "last; each later wake is the orchestrator's stage-ready relay. No PACT hook sends a "
+     "message, so do not end a turn with a background process as the route back; backgrounding a "
+     "long command is fine while the auditor stays in its turn and polls it. On each wake, CLEAR "
+     "the wait. If there is no output yet, poll git status --porcelain on a bounded cadence "
+     "within that turn; when the cadence is exhausted, SET the same wait again and end the turn."),
     ("commands/orchestrate.md",
      "The auditor ends its first turn after warm-up and waits for you. Once its spawn has "
      "returned and you have accepted at least one coder teachback, whichever comes last, send it "
      'a wake-signal SendMessage: "coders started — observe their work now." One wake covers '
-     "teachbacks accepted together."),
+     "teachbacks accepted together. When a coder reports stage-ready, send a wake-signal "
+     'SendMessage to the concurrent auditor: "coder staged — observe the staged diff now." Send '
+     "this on every stage-ready, including for later commits in the same phase. Pass through "
+     "whatever the coder's stage-ready message claimed about the staged work — counts, paths, "
+     "what it says it did not touch, anything it corrected — labelled as claims for the auditor "
+     "to verify against the diff, not as findings. Forward what the coder already wrote rather "
+     "than composing a summary; if that would delay the wake, send the wake line first and the "
+     "claims after."),
     ("commands/orchestrate.md",
      "Follow the standard dispatch pattern (TaskCreate + TaskUpdate + the phase's canonical "
      "dispatch form)."),
@@ -822,6 +803,33 @@ class TestCurrentProbeArms:
      "Unless you skip the auditor (see [Auditor Dispatch](#auditor-dispatch)), create its task "
      "once the coder tasks exist, and put its Agent call in the same message as the first coder "
      "Agent call."),
+    ("commands/orchestrate.md",
+     "**Concurrent-audit coverage check**: unless you output the **Auditor skipped** line and "
+     "its reason is still valid, before dispatching TEST, confirm ONE of"),
+    ("commands/orchestrate.md",
+     "3. The auditor's Agent call. Step 6 of the coder steps above sends it with the first "
+     "coder; use the same form if you spawn an auditor later:"),
+    ("commands/orchestrate.md",
+     "Spawn multiple coders in parallel (multiple Agent calls in one response)."),
+    ("commands/comPACT.md",
+     "Spawn all specialists in parallel (multiple Agent calls in one response)."),
+    ("commands/peer-review.md",
+     "Spawn all warm reviewers in parallel (multiple Agent calls in one response); the cold "
+     "reviewer's spawn joins that response per the Cold Reviewer Lane."),
+    ("commands/plan-mode.md",
+     "NOTE: Spawn all consultants in parallel."),
+    ("commands/rePACT.md",
+     "For multi-domain: spawn multiple specialists in parallel."),
+    ("protocols/pact-audit.md",
+     "The auditor is **non-blocking**: never hold the workflow waiting for its verdict. Absence "
+     'of audit_summary is not a verdict — do not read silence as GREEN, as RED, or as "no '
+     'findings," and never write or overwrite a verdict on inferred silence. Nor is absence a '
+     "guarantee that a verdict is still coming: a concurrent auditor can be waiting on a wake it "
+     "never received."),
+    ("agents/pact-auditor.md",
+     "Triggered by: an orchestrator message, OR all coder tasks showing completed in TaskList — "
+     "the second is a state you check, not a message that arrives; read TaskList while in a turn "
+     "rather than waiting on it."),
     # The first spawn is checked, and may be replaced once or relayed for.
     ("agents/pact-orchestrator.md",
      "you do NOT complete it unless branch G of First-spawn verification (§11) applies to the "
@@ -829,8 +837,9 @@ class TestCurrentProbeArms:
     ("agents/pact-orchestrator.md",
      "After your first spawn in a session, the secretary included — and after any subsequent spawn"),
     ("agents/pact-secretary.md",
-     "If your Task tools are still missing after the team-lead's dispatch recovery, say so in the "
-     "briefing SendMessage; the team-lead then completes this task for you."),
+     "Do this BEFORE the re-enter-lifecycle steps below, so the briefing task never lingers "
+     "in_progress. If your Task tools are still missing after the team-lead's dispatch recovery, "
+     "say so in the briefing SendMessage; the team-lead then completes this task for you."),
     ("commands/bootstrap.md",
      "One exception: when the secretary still lacks Task tools and branch G of the persona's "
      "First-spawn verification applies, complete the briefing task yourself once the briefing arrives."),
@@ -844,17 +853,28 @@ class TestCurrentProbeArms:
      "If spawned specialists report Task tools missing, follow [current Agent Team dispatch "
      "recovery](#current-agent-team-dispatch-recovery) below, which includes the spawn flag check."),
     ("commands/comPACT.md",
-     "**Concurrent-audit coverage check**: when you dispatched an auditor, do the check of "
-     "this name in [orchestrate.md](orchestrate.md) after the last commit and before the next "
-     "step, where that text says before TEST."),
+     "**Concurrent-audit coverage check**: unless you output the **Auditor skipped** line and "
+     "its reason is still valid, do the check of this name in [orchestrate.md](orchestrate.md) "
+     "after the last commit and before the next step, where that text says before TEST."),
     ("protocols/pact-audit.md",
-     "Before dispatching TEST, or before you close a comPACT, confirm one of: audit_summary is "
-     "present, or an audit has been dispatched against the committed artifact. If neither holds, "
-     "spawn an auditor if none can be reached, SendMessage the auditor the committed SHA to "
-     "audit, then proceed."),
+     "Unless you output the **Auditor skipped** line and its reason is still valid, before "
+     "dispatching TEST, or before you close a comPACT, confirm one of: audit_summary is present, "
+     "or an audit has been dispatched against the committed artifact. If neither holds, spawn an "
+     "auditor if none can be reached, SendMessage the auditor the committed SHA to audit, then "
+     "proceed."),
     ("commands/orchestrate.md",
      "If neither holds, spawn an auditor if none can be reached, SendMessage the auditor the "
      "committed SHA to audit, then proceed."),
+    ("agents/pact-secretary.md",
+     "Do not run this in the turn that delivers the briefing: your spawn can hold the team-lead "
+     "until that turn ends. Run it once, as the last thing you do in your next turn, after you "
+     "have handled the message that started it. Check for orphaned completed handoffs from prior "
+     "sessions: follow the **Orphaned Handoff Recovery** section in your pact-handoff-harvest "
+     "skill. ### After Session Briefing — Re-enter Standard Lifecycle After completing the "
+     "session briefing, **actively** re-enter the standard agent-teams lifecycle:"),
+    ("agents/pact-secretary.md",
+     "3. If no tasks are assigned: end the turn and enter **Consultant Mode** — remain available "
+     "for queries and ready to claim tasks when notified"),
     # What decides the live run, and with it the merge.
     ("tests/runbooks/non-tty-harness-probe.md",
      "the change is runtime-confirmed only when the LOCAL RUN (interactive TTY) AND the CLOUD "
@@ -942,19 +962,24 @@ class TestCurrentProbeArms:
      "Pastes 1 and 3 do not say what will be reported or judged, because that would lead the "
      "lead to the answer the arms test for."),
     ("tests/runbooks/non-tty-harness-probe.md",
-     "**When the CLOUD RUN is required:** a change to the dispatch shape (an Agent template, the "
-     "persona's spawn flag text, the text on when the auditor is spawned, ends its first turn "
-     "and is woken, or branches C to F of the recovery tree) needs the CLOUD RUN before merge, "
-     "at the final commit that changes behavior. A later commit that touches the dispatch shape "
-     "needs the arm that covers the edited text again, in a fresh session on the new build: arm "
-     "0 for the flag text, the persona's own template, or the secretary or preparer template; "
-     "the auditor arm for the coder or auditor template in orchestrate.md and for the text on "
-     "the auditor; arms 1 to 3 for branches C to F. Arms 1 to 3 show that the mechanism works, "
-     "not that the wording of C to F leads there, because Paste 3 dictates each step. That "
-     "wording, and a template no arm uses, are covered by the pins and by review only; a later "
-     "commit that edits only such a template needs no new run. Arm 0 needs the setup of §2.12, "
-     "the loaded-root check and Pastes 1 and 2; any other arm needs the same setup and check and "
-     "all four pastes. A commit that leaves the dispatch shape unchanged needs no new run."),
+     "**When the CLOUD RUN is required:** a change to text that an arm makes the lead or a "
+     "teammate follow needs the CLOUD RUN before merge, at the final commit that changes "
+     "behavior. A later commit that changes such text needs that arm again, in a fresh session "
+     "on the new build: - **Arm 0.** Paste 1 runs /PACT:bootstrap and has the persona dispatch a "
+     "preparer. Text: the secretary template in bootstrap.md, and the persona's spawn flag text "
+     "and its own Agent template. - **Auditor arm.** Paste 3 has the lead read the CODE phase of "
+     "orchestrate.md. Text: the coder and auditor templates there, the text there on when the "
+     "auditor is spawned and woken, and the text in pact-auditor.md on when it ends its first "
+     "turn. - **Arms 1 to 3.** Paste 3 writes out every step, so they read no shipped text. They "
+     "show that the steps of branches C and F work: add the flag, stop, respawn once. If those "
+     "steps change, change Paste 3 to match and run these arms again. No arm shows whether any "
+     "other text on spawning, recovery or the auditor works; the pins and review alone cover it. "
+     "That includes every other Agent template, the wording of the recovery tree, the auditor "
+     "text in comPACT.md and pact-audit.md, and the end of the secretary's first turn: arm 0 "
+     "runs that turn, but a new environment has no earlier handoffs that could hold it. A commit "
+     "that changes only such text needs no new run. Arm 0 needs the setup of §2.12, the "
+     "loaded-root check and Pastes 1 and 2; any other arm needs the same setup and check and all "
+     "four pastes."),
     ("tests/runbooks/non-tty-harness-probe.md",
      "For a failure inferred from missing output, run a matched positive control beside it on "
      "the same launcher and build: the lead's ToolSearch + TaskList checks session tool "

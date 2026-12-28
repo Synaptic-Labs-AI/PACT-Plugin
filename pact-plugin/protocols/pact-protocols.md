@@ -2105,7 +2105,7 @@ The auditor uses signal-based completion rather than standard HANDOFF:
 
 The auditor is **non-blocking**: never hold the workflow waiting for its verdict. Absence of `audit_summary` is not a verdict — do not read silence as GREEN, as RED, or as "no findings," and never write or overwrite a verdict on inferred silence. Nor is absence a guarantee that a verdict is still coming: a concurrent auditor can be waiting on a wake it never received.
 
-Treat absence as a prompt to act, not to conclude. Before dispatching TEST, or before you close a comPACT, confirm one of: `audit_summary` is present, or an audit has been dispatched against the committed artifact. If neither holds, spawn an auditor if none can be reached, `SendMessage` the auditor the committed SHA to audit, then proceed.
+Treat absence as a prompt to act, not to conclude. Unless you output the **Auditor skipped** line and its reason is still valid, before dispatching TEST, or before you close a comPACT, confirm one of: `audit_summary` is present, or an audit has been dispatched against the committed artifact. If neither holds, spawn an auditor if none can be reached, `SendMessage` the auditor the committed SHA to audit, then proceed.
 
 The team-lead retains the authority to override an auditor verdict (a `TaskUpdate` that rewrites `audit_summary`), and that override is made safe rather than blocked. When a lead `TaskUpdate` overwrites an auditor-authored verdict, the lifecycle gate preserves the auditor's original to `metadata.audit_summary_authored`, routes the lead's value to `metadata.lead_close_note`, and emits an `audit_summary_overwrite` advisory (severity-escalated when the override lowers the verdict, e.g. RED→GREEN). The verdict is therefore never silently lost; a consumer reading the authoritative auditor signal should prefer `metadata.audit_summary_authored` when present. This front-line discipline (never overwrite on inferred silence) reduces how often the gate fires — the gate is the durable backstop, not a substitute for the discipline.
 
@@ -2145,7 +2145,7 @@ You — the team-lead — are the **only** actor who marks teammate-owned tasks 
 
 ### Dispatch recovery
 
-Use this ordered tree for a dispatch or messaging failure. Roles are explicit: the affected teammate self-helps in A and relays in G; the lead owns B–F and the final blocker report. Do not start with a respawn, and do not treat a harness label as proof of the cause.
+Use this ordered tree for a dispatch or messaging failure. Roles are explicit: the affected teammate self-helps in A and relays in G after the lead's message there; the lead owns B–F, starts G and gives the final blocker report. Do not start with a respawn, and do not treat a harness label as proof of the cause.
 
 A. **Load deferred tools.** The actor missing Task tools runs `ToolSearch "select:TaskCreate,TaskUpdate,TaskList,TaskGet,SendMessage"` when it has not already run. If a teammate's tools load, it continues without a respawn. If they remain absent, the teammate reports the exact missing tools and load result to its lead when messaging permits, then stops implementation work and idles while the lead continues below. The lead's own successful ToolSearch proves only the lead's tool surface, never the teammate's.
 B. **Check the lead session.** The lead checks its own four Task tools. If they are missing, the lead fixes the session opt-in/settings and must start the required new session. Never respawn a teammate for this cause; the teammate does not restart the session.
