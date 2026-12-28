@@ -2359,6 +2359,11 @@ def select_next(
             "cap": cap,
         }
     trusted = {author.lower() for author in policy["trusted_authors"]}
+    create_enabled = "create" in policy["motions"]
+    proposal_norm = normalize_title(proposal) if isinstance(proposal, str) else ""
+    open_alert_keys = {
+        key for key in (alert_item_key(alert) for alert in alerts) if key is not None
+    }
     owned = owned_pr_numbers(ledger)
     pr_by_number: dict[int, dict] = {}
     for entry in prs:
@@ -2402,9 +2407,35 @@ def select_next(
             for key in pr_origin_item_keys(number)
         )
 
+    def origin_item_eligible(item_key: str) -> bool:
+        if item_key.startswith("create:"):
+            return (
+                create_enabled
+                and bool(proposal_norm)
+                and create_item_key(proposal_norm) == item_key
+            )
+        if item_key.startswith("main-red:"):
+            if "main-red" not in policy["motions"]:
+                return False
+            if main_health.get("state") != "red":
+                return False
+            tip = main_health.get("tip") or default_tip
+            return item_key == f"main-red:{tip}"
+        if item_key.startswith("climb:"):
+            if "climb" not in policy["motions"]:
+                return False
+            return item_key in {
+                f"climb:{target.get('id')}"
+                for target in (policy.get("climb_targets") or [])
+            }
+        if item_key.startswith("security:alert:"):
+            return item_key in open_alert_keys
+        return True
+
     def pr_origin_parked_answered(number: int) -> bool:
         return any(
             not key.startswith(("issue:", "pr:"))
+            and origin_item_eligible(key)
             and parked_answered(key, ledger)
             for key in pr_origin_item_keys(number)
         )
@@ -2482,9 +2513,6 @@ def select_next(
             open_issue_numbers.add(int(entry.get("number")))
         except (TypeError, ValueError):
             pass
-    open_alert_keys = {
-        key for key in (alert_item_key(alert) for alert in alerts) if key is not None
-    }
 
     def skip_reason(item_key: str):
         if parked_unanswered(item_key, ledger):
@@ -2613,8 +2641,6 @@ def select_next(
 
     sorted_issues = sorted(issues, key=lambda entry: int(entry.get("number", 0)))
     sorted_prs = sorted(prs, key=lambda entry: int(entry.get("number", 0)))
-    create_enabled = "create" in policy["motions"]
-    proposal_norm = normalize_title(proposal) if isinstance(proposal, str) else ""
 
     for motion in policy["motions"]:
         if motion == "main-red":
@@ -3406,20 +3432,83 @@ def _manifest_kind(path: str) -> str:
 
 
 def _parse_go_replace_pairs(body: str):
+    """Parse one go.mod replace directive into (entries, ok).
+
+    Each entry is ``(left_key, target)`` keyed by the replaced (left-hand)
+    module and its optional version, with the normalized full right-hand
+    target (``module:<name>@<version>`` or ``path:<normalized path>``).
+    """
     text = re.sub(r"\s+//.*$", "", body.strip()).strip()
     match = re.match(r"^(.+?)\s*=>\s*(.+)$", text)
     if match is None:
         return [], False
-    pairs = []
-    for side in (match.group(1), match.group(2)):
-        tokens = side.split()
-        if len(tokens) == 1:
-            continue
-        if len(tokens) == 2 and tokens[1].startswith("v"):
-            pairs.append((_go_module_identity(tokens[0]), tokens[1].lstrip("vV")))
-            continue
+    left_tokens = match.group(1).split()
+    right_tokens = match.group(2).split()
+    if not (1 <= len(left_tokens) <= 2) or not (1 <= len(right_tokens) <= 2):
         return [], False
-    return pairs, True
+    left_module = _go_module_identity(left_tokens[0])
+    if (
+        not left_module
+        or left_module.startswith((".", "/"))
+        or any(ch.isspace() for ch in left_module)
+    ):
+        return [], False
+    left_version = None
+    if len(left_tokens) == 2:
+        if not left_tokens[1].startswith(("v", "V")):
+            return [], False
+        left_version = left_tokens[1].lstrip("vV")
+        if not left_version:
+            return [], False
+    left_key = (
+        f"{left_module}@{left_version}" if left_version else left_module
+    )
+    right_name = right_tokens[0]
+    if len(right_tokens) == 1:
+        if right_name.startswith(("./", "../", "/")) or right_name in (".", ".."):
+            target = "path:" + posixpath.normpath(right_name)
+        else:
+            module = _go_module_identity(right_name)
+            if not module or any(ch.isspace() for ch in module):
+                return [], False
+            target = f"module:{module}"
+    else:
+        if not right_tokens[1].startswith(("v", "V")):
+            return [], False
+        right_version = right_tokens[1].lstrip("vV")
+        if not right_version:
+            return [], False
+        module = _go_module_identity(right_name)
+        if not module or any(ch.isspace() for ch in module):
+            return [], False
+        target = f"module:{module}@{right_version}"
+    return [(left_key, target)], True
+
+
+def _record_go_replace(pairs, entries) -> None:
+    if not entries or not isinstance(pairs, _DependencyPairs):
+        return
+    try:
+        table = json.loads(pairs.source_tables.get("go_mod.replace", "{}"))
+    except json.JSONDecodeError:
+        table = {}
+    if not isinstance(table, dict):
+        table = {}
+    for left_key, target in entries:
+        module, sep, version = left_key.partition("@")
+        left_version = version if sep else None
+        pairs.record_source(module, left_version, target)
+        bucket = table.setdefault(left_key, [])
+        if not isinstance(bucket, list):
+            bucket = []
+            table[left_key] = bucket
+        if target not in bucket:
+            bucket.append(target)
+    pairs.source_tables["go_mod.replace"] = json.dumps(
+        {key: sorted(value) for key, value in sorted(table.items())},
+        sort_keys=True,
+        separators=(",", ":"),
+    )
 
 
 def _go_retract_entry_ok(text: str) -> bool:
@@ -3677,6 +3766,32 @@ def _parse_requirements_option_line(text: str):
     return True, True, token
 
 
+def _parse_go_sum_line(stripped: str):
+    """(pairs, h1_hashes, ok) for one go.sum line."""
+    if not stripped or stripped.startswith("#") or stripped.startswith("//"):
+        return [], [], True
+    tokens = stripped.split()
+    if len(tokens) >= 3 and tokens[1].startswith("v"):
+        name = tokens[0]
+        version = tokens[1]
+        if version.endswith("/go.mod"):
+            version = version[: -len("/go.mod")]
+        hashes = tokens[2:]
+        if hashes and (
+            all(tok.startswith("h1:") for tok in hashes)
+            or (
+                hashes[0] == "go.mod"
+                and all(tok.startswith("h1:") for tok in hashes[1:])
+            )
+        ):
+            return (
+                [(_go_module_identity(name), version.lstrip("vV"))],
+                [tok for tok in hashes if tok.startswith("h1:")],
+                True,
+            )
+    return [], [], False
+
+
 def _parse_manifest_line(line: str, kind: str, path: str | None = None):
     """(pairs, ok) for one go.mod/go.sum/requirements line.
 
@@ -3687,22 +3802,8 @@ def _parse_manifest_line(line: str, kind: str, path: str | None = None):
     if not stripped or stripped.startswith("#") or stripped.startswith("//"):
         return [], True
     if kind == "go_sum":
-        tokens = stripped.split()
-        if len(tokens) >= 3 and tokens[1].startswith("v"):
-            name = tokens[0]
-            version = tokens[1]
-            if version.endswith("/go.mod"):
-                version = version[: -len("/go.mod")]
-            hashes = tokens[2:]
-            if hashes and (
-                all(tok.startswith("h1:") for tok in hashes)
-                or (
-                    hashes[0] == "go.mod"
-                    and all(tok.startswith("h1:") for tok in hashes[1:])
-                )
-            ):
-                return [(_go_module_identity(name), version.lstrip("vV"))], True
-        return [], False
+        pairs, _hashes, ok = _parse_go_sum_line(stripped)
+        return pairs, ok
     if kind == "go_mod":
         if _GO_BLOCK_OPEN_RE.match(stripped) or _GO_BLOCK_CLOSE_RE.match(stripped):
             return [], True
@@ -3710,12 +3811,14 @@ def _parse_manifest_line(line: str, kind: str, path: str | None = None):
             return [], True
         replace_match = re.match(r"^replace\s+(.*)$", stripped)
         if replace_match:
-            return _parse_go_replace_pairs(replace_match.group(1))
+            _, ok = _parse_go_replace_pairs(replace_match.group(1))
+            return [], ok
         retract_match = re.match(r"^retract\s+(.*)$", stripped)
         if retract_match:
             return [], _go_retract_entry_ok(retract_match.group(1))
         if "=>" in stripped:
-            return _parse_go_replace_pairs(stripped)
+            _, ok = _parse_go_replace_pairs(stripped)
+            return [], ok
         if stripped.startswith("[") and stripped.endswith("]"):
             return [], _go_retract_entry_ok(stripped)
         if _GO_RETRACT_VERSION_RE.match(stripped):
@@ -3795,7 +3898,9 @@ def _manifest_pairs_for_lines(lines, kind: str, path: str | None = None):
     if kind not in _LINE_MANIFEST_KINDS:
         return {}, True
     pairs: dict[str, list[str | None]] = (
-        _DependencyPairs() if kind == "requirements" else {}
+        _DependencyPairs()
+        if kind in ("requirements", "go_sum", "go_mod")
+        else {}
     )
     unparseable = False
     go_block = None
@@ -3824,8 +3929,7 @@ def _manifest_pairs_for_lines(lines, kind: str, path: str | None = None):
                     if not ok:
                         unparseable = True
                         continue
-                    for name, version in parsed:
-                        pairs.setdefault(name, []).append(version)
+                    _record_go_replace(pairs, parsed)
                     continue
                 if go_block == "retract":
                     if not _go_retract_entry_ok(stripped):
@@ -3841,7 +3945,25 @@ def _manifest_pairs_for_lines(lines, kind: str, path: str | None = None):
             if match:
                 go_block = match.group(1)
                 continue
-        parsed, ok = _parse_manifest_line(line, kind, path=path)
+            replace_body = None
+            if not stripped.startswith("//"):
+                replace_match = re.match(r"^replace\s+(.*)$", stripped)
+                if replace_match:
+                    replace_body = replace_match.group(1)
+                elif "=>" in stripped:
+                    replace_body = stripped
+            if replace_body is not None:
+                parsed, ok = _parse_go_replace_pairs(replace_body)
+                if not ok:
+                    unparseable = True
+                    continue
+                _record_go_replace(pairs, parsed)
+                continue
+        if kind == "go_sum":
+            parsed, hashes, ok = _parse_go_sum_line(line.strip())
+        else:
+            parsed, ok = _parse_manifest_line(line, kind, path=path)
+            hashes = []
         if not ok:
             unparseable = True
             continue
@@ -3854,6 +3976,8 @@ def _manifest_pairs_for_lines(lines, kind: str, path: str | None = None):
             pairs.setdefault(name, []).append(version)
             if source:
                 pairs.record_source(name, version, source)
+            for digest in hashes:
+                pairs.record_hash(name, version, digest)
     if kind == "go_mod" and go_block is not None:
         unparseable = True
     if kind == "requirements":
@@ -4091,6 +4215,7 @@ class _DependencyPairs(dict):
     def __init__(self, values=None):
         super().__init__(values or {})
         self.provenance: dict[str, dict[object, list[str]]] = {}
+        self.hashes: dict[str, dict[object, list[str]]] = {}
         self.edges: dict[str, dict[str, str]] = {}
         self.declared_targets: dict[str, set[str]] = {}
         self.override_refs: dict[str, set[str]] = {}
@@ -4105,11 +4230,23 @@ class _DependencyPairs(dict):
         if source not in bucket:
             bucket.append(source)
 
+    def record_hash(self, name: str, version, digest: str | None) -> None:
+        if not isinstance(digest, str) or not digest:
+            return
+        per_name = self.hashes.setdefault(name, {})
+        bucket = per_name.setdefault(version, [])
+        if digest not in bucket:
+            bucket.append(digest)
+
     def copy_sources(self, other) -> None:
         for name, versions in getattr(other, "provenance", {}).items():
             for version, values in versions.items():
                 for source in values:
                     self.record_source(name, version, source)
+        for name, versions in getattr(other, "hashes", {}).items():
+            for version, values in versions.items():
+                for digest in values:
+                    self.record_hash(name, version, digest)
 
     def record_edge(self, snapshot_key: str | None, dependency: str, version: str) -> None:
         if not snapshot_key or not dependency or not version:
@@ -4252,7 +4389,7 @@ def _normalize_source_version_tokens(source: str, versions) -> str:
     )
     for token in tokens:
         text = re.sub(
-            rf"(?<![0-9.])(?:[vV])?{re.escape(token)}(?![0-9]|\.[0-9])",
+            rf"(?<![0-9.])(?:[vV])?{re.escape(token)}(?![0-9])",
             "<version>",
             text,
         )
@@ -4446,10 +4583,12 @@ def _requirement_item_source(item) -> str | None:
     text = text.split(";", 1)[0].strip()
     if not text:
         return None
+    is_editable = False
     if text.startswith("-"):
         target = _editable_requirement_target(text)
         if target is None:
             return None
+        is_editable = True
         target = _strip_requirement_comment(target.strip())
         if len(target) >= 2 and target[0] in ("'", '"') and target[-1] == target[0]:
             target = target[1:-1].strip()
@@ -4465,6 +4604,14 @@ def _requirement_item_source(item) -> str | None:
         or scheme_match.group(1).lower() in ("git", "hg", "svn", "bzr")
     ):
         return _canonical_lock_source(text)
+    if is_editable:
+        local_path = unquote(
+            text.split("#", 1)[0].split("?", 1)[0]
+        ).strip()
+        if local_path:
+            normalized = posixpath.normpath(local_path)
+            if normalized and normalized != ".":
+                return normalized
     return None
 
 
@@ -4622,6 +4769,8 @@ def _compare_dependency_maps(old_pairs, new_pairs, *, strict_identity: bool = Fa
     major = False
     old_sources = getattr(old_pairs, "provenance", None) or {}
     new_sources = getattr(new_pairs, "provenance", None) or {}
+    old_hashes = getattr(old_pairs, "hashes", None) or {}
+    new_hashes = getattr(new_pairs, "hashes", None) or {}
     old_edges = getattr(old_pairs, "edges", None) or {}
     new_edges = getattr(new_pairs, "edges", None) or {}
     for dep_name, new_raw in new_pairs.items():
@@ -4641,6 +4790,17 @@ def _compare_dependency_maps(old_pairs, new_pairs, *, strict_identity: bool = Fa
             major = True
         old_set = set(old_versions)
         new_set = set(new_versions)
+        old_dep_hashes = old_hashes.get(dep_name, {})
+        new_dep_hashes = new_hashes.get(dep_name, {})
+        shared_hash_versions = set(old_set & new_set)
+        if old_has_none and new_has_none:
+            shared_hash_versions.add(None)
+        for hash_version in shared_hash_versions:
+            if set(old_dep_hashes.get(hash_version, ())) != set(
+                new_dep_hashes.get(hash_version, ())
+            ):
+                major = True
+                break
         old_dep_sources = _alias_self_free_sources(
             dep_name, old_sources.get(dep_name, {})
         )
@@ -4716,15 +4876,21 @@ def _compare_dependency_maps(old_pairs, new_pairs, *, strict_identity: bool = Fa
                     }
                     for version in new_set
                 }
+                old_non_shared = old_set - shared_versions
+                new_non_shared = new_set - shared_versions
                 if (
-                    not shared_versions
-                    and old_set
-                    and new_set
+                    old_non_shared
+                    and new_non_shared
+                    and len(old_non_shared) == len(new_non_shared)
                     and None not in old_set
                     and None not in new_set
                 ):
-                    old_ranked = sorted(old_set, key=_version_key)
-                    new_ranked = sorted(new_set, key=_version_key)
+                    old_ranked = sorted(
+                        old_non_shared, key=_version_key
+                    )
+                    new_ranked = sorted(
+                        new_non_shared, key=_version_key
+                    )
                     for old_version, new_version in zip(
                         old_ranked, new_ranked
                     ):
@@ -5562,6 +5728,14 @@ def _parse_npm_lock_content(text: str, *, prior=None):
                 packages_pairs.record_source(
                     name, parsed, _canonical_lock_source(resolved)
                 )
+            integrity = entry.get("integrity")
+            if integrity is not None and not isinstance(integrity, str):
+                bad = True
+            elif isinstance(integrity, str):
+                if not integrity.strip():
+                    bad = True
+                else:
+                    packages_pairs.record_hash(name, parsed, integrity.strip())
     elif prior is not None and len(prior) >= 3:
         prior_link_entries = prior[2]
     for prior_path, prior_target in prior_link_entries.items():
@@ -5616,6 +5790,20 @@ def _parse_npm_lock_content(text: str, *, prior=None):
                                     parsed,
                                     _canonical_lock_source(resolved),
                                 )
+                            integrity = entry.get("integrity")
+                            if integrity is not None and not isinstance(
+                                integrity, str
+                            ):
+                                bad = True
+                            elif isinstance(integrity, str):
+                                if not integrity.strip():
+                                    bad = True
+                                else:
+                                    dependencies_pairs.record_hash(
+                                        pair_name,
+                                        parsed,
+                                        integrity.strip(),
+                                    )
                             if parsed is None and version.strip().lower().startswith(
                                 _SPEC_PROTOCOL_PREFIXES
                             ):
@@ -5646,6 +5834,10 @@ def _parse_npm_lock_content(text: str, *, prior=None):
             {name: list(values) for name, values in packages_pairs.items()}
         )
         merged.copy_sources(packages_pairs)
+        for hash_name, hash_versions in dependencies_pairs.hashes.items():
+            for version_key, hash_values in hash_versions.items():
+                for digest in hash_values:
+                    merged.record_hash(hash_name, version_key, digest)
         for name, values in dependencies_pairs.items():
             legacy_protocol = dependencies_protocol_sources.get(name, [])
             suppress_protocol_none = False
@@ -5880,6 +6072,14 @@ def _parse_cargo_lock_content(text: str):
             bad = True
         elif isinstance(source, str):
             pairs.record_source(dep_key, parsed, _canonical_lock_source(source))
+        checksum = entry.get("checksum")
+        if checksum is not None and not isinstance(checksum, str):
+            bad = True
+        elif isinstance(checksum, str):
+            if not checksum.strip():
+                bad = True
+            else:
+                pairs.record_hash(dep_key, parsed, checksum.strip())
     return pairs, bad
 
 
@@ -5967,6 +6167,7 @@ def _parse_yarn_content(text: str):
         "resolved": None,
         "saw_resolved": False,
         "berry_resolution": False,
+        "hashes": [],
         "indent": 0,
     }
     header_indent = None
@@ -5990,12 +6191,17 @@ def _parse_yarn_content(text: str):
                         state["version"],
                         source,
                     )
+                for digest in state["hashes"]:
+                    pairs.record_hash(
+                        state["name"], state["version"], digest
+                    )
         state["name"] = None
         state["version"] = None
         state["saw_version"] = False
         state["resolved"] = None
         state["saw_resolved"] = False
         state["berry_resolution"] = False
+        state["hashes"] = []
 
     for raw_line in text.splitlines():
         if not raw_line.strip() or raw_line.lstrip().startswith("#"):
@@ -6006,6 +6212,9 @@ def _parse_yarn_content(text: str):
             continue
         if metadata_indent is not None and indent <= metadata_indent:
             metadata_indent = None
+        if stripped in ("integrity:", "checksum:"):
+            bad = True
+            continue
         if stripped.endswith(":"):
             header = stripped[:-1].strip()
             if header == "__metadata" or header.startswith("__metadata"):
@@ -6051,6 +6260,16 @@ def _parse_yarn_content(text: str):
                     state["resolved"] = value
                     state["berry_resolution"] = bool(berry_resolution_match)
                 state["saw_resolved"] = True
+            continue
+        if re.match(r"^(?:integrity|checksum)(?:\s*:|\s|$)", stripped):
+            integrity_match = re.match(r"^integrity\s+(.+)$", stripped)
+            checksum_match = re.match(r"^checksum\s*:\s*(.+)$", stripped)
+            hash_match = integrity_match or checksum_match
+            value = hash_match.group(1).strip().strip("'\"") if hash_match else ""
+            if not value:
+                bad = True
+            else:
+                state["hashes"].append(value)
             continue
         match = _YARN_VERSION_RE.match(stripped)
         if match is None:
@@ -6230,7 +6449,9 @@ def _pnpm_strip_peer_suffix(version_text: str) -> str:
 def _pnpm_dep_value_source(value: str) -> str | None:
     text = _strip_pnpm_quotes(value)
     if _pnpm_protocol_version_text(text):
-        return _canonical_lock_source(text)
+        return _canonical_lock_source(
+            _pnpm_normalize_descriptor_peer_suffix(text)
+        )
     return None
 
 
@@ -6335,6 +6556,18 @@ def _pnpm_map_entry_ok(stripped: str, *, allow_flow: bool = False) -> bool:
 
 
 _PNPM_GIT_HOSTS = frozenset({"github.com", "gitlab.com", "bitbucket.org"})
+_PNPM_GIT_HOSTNAME_RE = re.compile(
+    r"^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?"
+    r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+$"
+)
+
+
+def _pnpm_is_git_host(name: str) -> bool:
+    lowered = name.strip().lower()
+    return (
+        lowered in _PNPM_GIT_HOSTS
+        or _PNPM_GIT_HOSTNAME_RE.fullmatch(lowered) is not None
+    )
 
 
 def _pnpm_protocol_version_text(text: str) -> bool:
@@ -6398,9 +6631,11 @@ def _pnpm_package_header_info(key: str):
                 git_version_text = _pnpm_strip_descriptor_peer_suffix(
                     raw_version_text
                 )
+                segments = git_version_text.split("/")
                 if (
-                    name.lower() in _PNPM_GIT_HOSTS
-                    and git_version_text.count("/") >= 2
+                    _pnpm_is_git_host(name)
+                    and len(segments) >= 3
+                    and all(segments)
                     and not any(ch.isspace() for ch in git_version_text)
                 ):
                     host_repo, _, revision = git_version_text.rpartition("/")
@@ -6502,7 +6737,9 @@ def _pnpm_value_identity(value: str):
     name, version, is_header, malformed, descriptor = (
         _pnpm_package_header_info(text)
     )
-    if is_header and not malformed and name:
+    if is_header:
+        if malformed or not name:
+            return False, None, []
         if descriptor:
             return True, version, [descriptor] + patch_sources
         if version is not None and _PNPM_ALIAS_NAME_RE.fullmatch(name):
@@ -7848,9 +8085,27 @@ def _parse_poetry_lock_content(text: str, *, uv: bool = False):
                 is_local = True
             elif develop is not False:
                 bad = True
+        files_hashes = []
+        files = entry.get("files")
+        if files is not None:
+            if not isinstance(files, list):
+                bad = True
+            else:
+                for item in files:
+                    if not isinstance(item, dict):
+                        bad = True
+                        continue
+                    digest = item.get("hash")
+                    if not isinstance(digest, str) or not digest.strip():
+                        bad = True
+                        continue
+                    if digest.strip() not in files_hashes:
+                        files_hashes.append(digest.strip())
         if is_local:
             pairs.setdefault(key, []).append(None)
             pairs.record_source(key, None, source_identity)
+            for digest in files_hashes:
+                pairs.record_hash(key, None, digest)
             continue
         version = entry.get("version")
         if not isinstance(version, str):
@@ -7862,6 +8117,8 @@ def _parse_poetry_lock_content(text: str, *, uv: bool = False):
             continue
         pairs.setdefault(key, []).append(parsed)
         pairs.record_source(key, parsed, source_identity)
+        for digest in files_hashes:
+            pairs.record_hash(key, parsed, digest)
     return pairs, bad
 
 
@@ -9078,6 +9335,9 @@ def cmd_job(ctx: Context, args):
     root = ctx.state_root()
     _require_lease_readonly(root, args.token, utcnow())
     _record_rows_with_lease(root, args.token, [])
+    prefetched_open_prs = None
+    if args.opens_pr or args.pr is not None:
+        prefetched_open_prs = _fetch_open_prs(ctx.repo)
     with _locked(root):
         now = utcnow()
         state = _read_state_unlocked(root)
@@ -9171,7 +9431,12 @@ def cmd_job(ctx: Context, args):
                 bool(record.get("opens_pr")) and not existing_opens_pr
             ) or (record.get("pr") != existing_pr)
         if needs_cap_check:
-            open_prs = _fetch_open_prs(ctx.repo)
+            open_prs = prefetched_open_prs
+            if open_prs is None:
+                raise FactError(
+                    "gh_unreadable",
+                    "open PR cap check requires a pre-lock fetch",
+                )
             now = utcnow()
             _lease_guard(state, args.token, now)
             cap = cap_counts(policy["effective"], ledger, open_prs)
