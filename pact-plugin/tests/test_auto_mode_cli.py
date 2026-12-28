@@ -313,6 +313,20 @@ class TestPolicyReads:
         assert proc.returncode == 1
         assert payload["reasons"] == ["policy_malformed"]
 
+    def test_huge_integer_policy_is_policy_malformed_exit_1(self, tmp_path):
+        repo, main_sha = _setup_repo(tmp_path)
+        h = Harness(tmp_path, repo, _state(main_sha))
+        _git(repo, "checkout", "-b", "hugepolicy")
+        _write(
+            repo,
+            ".pact/auto-mode.toml",
+            _policy_text(extra="huge = " + "9" * 5000 + "\n"),
+        )
+        _commit(repo, "huge integer policy")
+        proc, payload = h.run("status", policy_ref="hugepolicy")
+        assert proc.returncode == 1, (proc.stdout, proc.stderr)
+        assert payload["reasons"] == ["policy_malformed"]
+
     def test_malformed_policy_glob_is_policy_malformed_exit_1(self, tmp_path):
         repo, main_sha = _setup_repo(tmp_path)
         h = Harness(tmp_path, repo, _state(main_sha))
