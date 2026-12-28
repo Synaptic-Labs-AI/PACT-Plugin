@@ -504,7 +504,9 @@ def _rule_fault(args: str, around: str) -> str | None:
         ruled = re.search(rf"{SPAWN_FLAG}\s*(?:,|\Z)", code) and (
             around.strip() == f"# {_FENCED_RULE}" or re.sub(r"^\d+\. ", "", _plain(around))
             in (_INLINE_RULE, f"{_INLINE_RULE} {_PERSONA_TAIL}"))
-    return None if ruled else "the flag's condition is missing, reworded or not alone"
+    return None if ruled else (
+        "the flag's condition is missing, reworded or not alone, or a value in a fenced "
+        "call is neither quoted nor free of spaces")
 
 
 def _sites_with_citation(lines: list[str], pattern: re.Pattern) -> list[tuple[int, bool]]:
@@ -885,18 +887,19 @@ def test_a_failed_pin_shows_where_the_text_parts(text, shown):
      "coder teachback, whichever comes last, and again on every stage-ready, as **Dispatch "
      "auditor** in [orchestrate.md](orchestrate.md) describes."),
     ("commands/orchestrate.md",
-     "6. Unless you skip the auditor, first do steps 1 and 2 of **Dispatch auditor** below. If "
-     "an auditor is still running, send it a message naming the new task before you give any "
-     "coder work. Otherwise put its Agent call in the same message as the first coder Agent "
-     "call, or, when no coder needs a spawn, send it by itself before you give the reused "
-     "coders their work. Spawn each coder with the canonical dispatch form:"),
+     "6. Unless you skip the auditor, first do steps 1 and 2 of **Dispatch auditor** below, and "
+     "then one of these: - An auditor is still running: send it a message naming the new task "
+     "before you give any coder work. - No auditor is running: send its Agent call before you "
+     "give any reused coder its work, in the same message as the first coder Agent call, or by "
+     "itself when no coder needs a spawn. Whether or not you skip the auditor, spawn each coder "
+     "that is not already running with the canonical dispatch form:"),
     ("commands/comPACT.md",
      "If coders work in this comPACT, then unless you skip the auditor (see [Auditor "
-     "Dispatch](#auditor-dispatch)), create its task once the coder tasks exist. If an auditor "
-     "is still running, send it a message naming the new task before you give any coder work, "
-     "and wake it the same way as a new one. Otherwise put its Agent call in the same message as "
-     "the first coder Agent call, or, when no coder needs a spawn, send it by itself before you "
-     "give the reused coders their work."),
+     "Dispatch](#auditor-dispatch)), create its task once the coder tasks exist, and then do one "
+     "of these: - An auditor is still running: send it a message naming the new task before you "
+     "give any coder work, and wake it the same way as a new one. - No auditor is running: send "
+     "its Agent call before you give any reused coder its work, in the same message as the first "
+     "coder Agent call, or by itself when no coder needs a spawn."),
     ("commands/orchestrate.md",
      "**Concurrent-audit coverage check**: unless you output the **Auditor skipped** line and "
      "its reason is still valid, before dispatching TEST, confirm ONE of"),
@@ -986,13 +989,15 @@ def test_a_failed_pin_shows_where_the_text_parts(text, shown):
      "staggered 1 teammate per turn, the secretary last and only as the paragraph on it below "
      "says. For each active teammate:"),
     ("commands/wrap-up.md",
-     "The secretary is included in the loop. Stop it LAST. If step 6 sent it a propagate "
-     "request, stop it only after it has reported the sync_status: if no report has come when "
-     "its turn in the loop arrives, send it one reminder and end your turn; if your next turn "
-     "brings none, stop it and tell the user that the Working Memory block may not be updated. "
-     "**If step 5 took its cannot-confirm branch**, the secretary may still be mid-harvest: stop "
-     "it all the same, and say so in the report, so an undrained journal is visible rather than "
-     "silent. EXPECTED post-state:"),
+     "The secretary is included in the loop if it is running. Stop it LAST. If step 6 sent it a "
+     "propagate request, stop it only after it has reported the sync_status of the sync that "
+     "request asked for; one it reported before the request does not count. If no such report "
+     "has come when its turn in the loop arrives, send it one reminder and end your turn; if "
+     "your next turn brings none, stop it and tell the user that the Working Memory block may "
+     "not be updated. If it is not running, send no reminder; if such a report is missing, tell "
+     "the user the same. **If step 5 took its cannot-confirm branch**, the secretary may still "
+     "be mid-harvest: stop it all the same, and say so in the report, so an undrained journal is "
+     "visible rather than silent. EXPECTED post-state:"),
     # What decides the live run, and with it the merge.
     ("tests/runbooks/non-tty-harness-probe.md",
      "the change is runtime-confirmed only when the LOCAL RUN (interactive TTY) AND the CLOUD "

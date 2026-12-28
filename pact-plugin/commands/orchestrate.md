@@ -807,7 +807,11 @@ JSON
 {"session_dir":"{session_dir}","exact":{"type":"agent_dispatch","task_id":"{taskId}","agent":"{coder-name}","phase":"CODE"}}
 JSON
    ```
-6. Unless you skip the auditor, first do steps 1 and 2 of **Dispatch auditor** below. If an auditor is still running, send it a message naming the new task before you give any coder work. Otherwise put its `Agent` call in the same message as the first coder `Agent` call, or, when no coder needs a spawn, send it by itself before you give the reused coders their work. Spawn each coder with the canonical dispatch form:
+6. Unless you skip the auditor, first do steps 1 and 2 of **Dispatch auditor** below, and then one of these:
+   - An auditor is still running: send it a message naming the new task before you give any coder work.
+   - No auditor is running: send its `Agent` call before you give any reused coder its work, in the same message as the first coder `Agent` call, or by itself when no coder needs a spawn.
+
+   Whether or not you skip the auditor, spawn each coder that is not already running with the canonical dispatch form:
 
 ```
 Agent(

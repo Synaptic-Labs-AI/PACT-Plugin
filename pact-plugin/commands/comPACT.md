@@ -248,7 +248,9 @@ The `Agent()` `prompt` does NOT change shape — the Teachback-Gated Dispatch is
 
 ## Invocation
 
-If coders work in this comPACT, then unless you skip the auditor (see [Auditor Dispatch](#auditor-dispatch)), create its task once the coder tasks exist. If an auditor is still running, send it a message naming the new task before you give any coder work, and wake it the same way as a new one. Otherwise put its `Agent` call in the same message as the first coder `Agent` call, or, when no coder needs a spawn, send it by itself before you give the reused coders their work.
+If coders work in this comPACT, then unless you skip the auditor (see [Auditor Dispatch](#auditor-dispatch)), create its task once the coder tasks exist, and then do one of these:
+- An auditor is still running: send it a message naming the new task before you give any coder work, and wake it the same way as a new one.
+- No auditor is running: send its `Agent` call before you give any reused coder its work, in the same message as the first coder `Agent` call, or by itself when no coder needs a spawn.
 
 ### Multiple Specialists Concurrently (Default)
 
