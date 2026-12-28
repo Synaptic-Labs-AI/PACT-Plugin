@@ -109,6 +109,7 @@ SHUTDOWN_LOOP_CALL = 'For each active teammate:\n  TaskStop("{teammate_name}")'
 # ---------------------------------------------------------------------------
 
 EXPECTED_COMMANDS = {
+    "auto-mode",
     "bootstrap",
     "comPACT",
     "imPACT",

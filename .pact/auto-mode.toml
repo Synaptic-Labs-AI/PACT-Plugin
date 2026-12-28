@@ -1,0 +1,44 @@
+# PACT-native auto-mode policy for PACT-Plugin.
+# Read by pact-plugin/scripts/auto_mode.py only from the default-branch tip, never the worktree copy.
+
+schema_version = 1
+motions = ["main-red", "bugs", "security", "backlog", "stack", "climb", "create"]
+open_pr_cap = 10
+trusted_authors = ["michael-wojcik", "cursor[bot]"]
+security_source = "issues"
+security_label = "type: security"
+judges = [
+  ".pact/auto-mode.toml",
+  ".claude-plugin/**",
+  "dev/**",
+  "testing/**",
+  "pact-plugin/skills/**",
+  "pact-plugin/commands/**",
+  "pact-plugin/protocols/**",
+  "pact-plugin/agents/**",
+  "pact-plugin/reference/**",
+  "pact-plugin/templates/**",
+  "pact-plugin/bin/**",
+]
+boundary_extra_paths = ["docs/**", "bench/**"]
+rules = [
+  "Every PR is reviewed with /PACT:peer-review until merge-ready.",
+  "No AI attribution in commits, PRs, issues or releases; attribution is solely the repository owner.",
+  "docs/ working artifacts stay untracked; never commit docs/.",
+  "A plugin version bump lands with its change in the same PR (the five release files plus a CHANGELOG section); release-file and version-bump changes are boundary:releases and always parked for the owner, never auto-merged.",
+  "A protocol edit mirrors the identical change into pact-plugin/protocols/pact-protocols.md in the same commit.",
+]
+main_red_local_checks = true
+
+[motion_labels]
+bugs = ["type: bug", "bug"]
+security = ["type: security"]
+backlog = []
+stack = ["dependencies"]
+
+[[checks]]
+name = "lint-gate"
+run = "PATH=\"$PWD/.venv/bin:$PATH\" bash scripts/verify-local-lint-gate.sh"
+paths = ["scripts/**", "pact-plugin/**"]
+timeout_seconds = 600
+

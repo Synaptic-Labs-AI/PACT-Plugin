@@ -70,7 +70,7 @@ NOTE_LINE = (
 # Each README's host-requirement line, verbatim.
 HOST_LINE = (
     "> **Host requirement:** the host's shell must be able to reach the Claude config directory (`~/.claude`, or `$CLAUDE_CONFIG_DIR` when set), including its `agent-memory`, `teams`, `tasks`, `pact-sessions` and `protocols` directories and, on a default install, its `plugins` directory, because PACT's instructions read those from the shell. "
-    "With `CLAUDE_CONFIG_DIR` set, the shell must also reach `~/.claude/pact-memory`, where the memory database stays, and `~/.claude/pact-backlog`, where the cross-session backlog stays. "
+    "With `CLAUDE_CONFIG_DIR` set, the shell must also reach `~/.claude/pact-memory`, where the memory database stays, and `~/.claude/pact-backlog`, where the cross-session backlog stays, and `~/.claude/pact-auto-mode`, where auto-mode state stays. "
     "Agent-memory writes use the file tools, not the shell. "
     "PACT does not support a host whose shell cannot reach these directories. "
     "`CLAUDE_CONFIG_DIR` must be an absolute path, because PACT's shell commands do not expand a leading `~` in it."
@@ -218,7 +218,7 @@ def test_note_matches_where_the_code_puts_each_path(tmp_path, monkeypatch):
     """The note's classification is a claim about the resolvers. Resolve each with
     CLAUDE_CONFIG_DIR set elsewhere, then compare with each shipped README's note."""
     from scripts.config import get_memory_dir
-    from shared.paths import get_backlog_dir
+    from shared.paths import get_auto_mode_dir, get_backlog_dir
     import shared.actor_identity as actor_identity
     import shared.cloud_roster as cloud_roster
     import shared.pact_context as pact_context
@@ -247,7 +247,14 @@ def test_note_matches_where_the_code_puts_each_path(tmp_path, monkeypatch):
     backlog = get_backlog_dir()
     assert backlog.is_relative_to(home_root), (
         f"the backlog resolves to {backlog}, outside {home_root}; the host requirement says it stays under ~/.claude")
-    host_names = {get_memory_dir().relative_to(home_root).parts[0], backlog.relative_to(home_root).parts[0]}
+    auto_mode = get_auto_mode_dir()
+    assert auto_mode.is_relative_to(home_root), (
+        f"auto-mode state resolves to {auto_mode}, outside {home_root}; the host requirement says it stays under ~/.claude")
+    host_names = {
+        get_memory_dir().relative_to(home_root).parts[0],
+        backlog.relative_to(home_root).parts[0],
+        auto_mode.relative_to(home_root).parts[0],
+    }
 
     tracking = track_files.get_tracking_dir()
     assert tracking.is_relative_to(config_dir), (

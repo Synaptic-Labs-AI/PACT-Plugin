@@ -1,0 +1,2377 @@
+"""Structural and prose pins for commands/auto-mode.md.
+
+The R18 answer table, the stop-before-merge clause, the never-merge section,
+the argument-hint and the command's script surface are LLM-loaded instruction
+prose: the only executable contract for them is a pin. Each of the 15 answer
+rows is pinned separately against its own table row, so a literal that
+survives only in a neighbouring row or in the preamble cannot satisfy it.
+The mutation arms at the bottom delete or invert each row's anchor in memory
+and assert THAT row's arm reds, so these pins fail when the clause they
+protect is removed rather than merely when a token disappears from the file.
+"""
+
+import re
+from pathlib import Path
+
+import pytest
+
+PLUGIN_ROOT = Path(__file__).resolve().parent.parent
+REPO_ROOT = PLUGIN_ROOT.parent
+COMMAND = PLUGIN_ROOT / "commands" / "auto-mode.md"
+SCRIPT = PLUGIN_ROOT / "scripts" / "auto_mode.py"
+
+ANSWER_HEADER = ("#", "Workflow checkpoint", "Fixed auto-mode answer")
+
+# Tokens that would mean auto-mode is trying to merge, close, delete or
+# force-write on the remote. Covers the gh verbs, the GraphQL merge mutations,
+# local branch deletion and REST delete shapes.
+FORBIDDEN_NO_MERGE_TOKENS = (
+    "gh pr merge",
+    "gh pr close",
+    "gh pr reopen",
+    "gh pr edit",
+    "git push",
+    "enqueuePullRequest",
+    "deleteBranchOnMerge",
+    '"pr", "merge"',
+    "'pr', 'merge'",
+    "mergePullRequest",
+    "pullRequestMerge",
+    "git branch -D",
+    "git branch -d",
+    "gh api -X DELETE",
+    "-XDELETE",
+    '-X", "DELETE"',
+    "'-X', 'DELETE'",
+)
+
+# The command legitimately documents the step-8 publish push, so its arm
+# applies the same list without the bare `git push` token and pins the exact
+# allowed push invocations separately. The script keeps the full list.
+FORBIDDEN_COMMAND_TOKENS = tuple(
+    token for token in FORBIDDEN_NO_MERGE_TOKENS if token != "git push"
+)
+ALLOWED_COMMAND_PUSHES = (
+    "git push -u origin auto-mode/<motion>-<item-slug>",
+    'git push origin "HEAD:$head_ref"',
+)
+ROW1_OWNER_ANSWER_FIRST_LITERAL = "Apply the latest `owner_answer` first"
+ROW14_SLUG_LITERAL = (
+    "the slug appends an 8-hex SHA-256 of `item_key` to its readable form (step 4), "
+    "so distinct item keys differ except on a low-probability 8-hex prefix collision, "
+    "which lands here as an existing branch"
+)
+ROW14_CHECKOUT_LITERAL = (
+    "when the question fires for this item's own prior auto-mode branch "
+    "(a closed-unmerged retry whose worktree is gone), answer **Check out existing "
+    "branch** and continue; **park** only for an unexpected collision (an existing "
+    "branch that is not this item's own prior auto-mode branch), including a slug "
+    "collision."
+)
+ROW1_STATE_OPTION_LITERALS = (
+    "`PENDING APPROVAL` offers `Overwrite existing plan` / `Rename new plan` / `Cancel`",
+    "`APPROVED` offers `Overwrite (plan not yet started)` / `Cancel`",
+    "`IN_PROGRESS` offers `Overwrite anyway` / `Cancel` (a `SUPERSEDED` plan asks no question)",
+)
+STEP6_STATE_SPECIFIC_SENTENCE = (
+    "At the existing-plan question, apply the latest `owner_answer` first when it "
+    "unambiguously matches one of the question's state-specific options "
+    "(`PENDING APPROVAL`: `Overwrite existing plan` / `Rename new plan` / `Cancel`; "
+    "`APPROVED`: `Overwrite (plan not yet started)` / `Cancel`; "
+    "`IN_PROGRESS`: `Overwrite anyway` / `Cancel`); otherwise, apply the reuse rule:"
+)
+STEP6_PLAN_LITERALS = (
+    "record the existing plan file's path with the same `job` call plus "
+    '`--stage planned --plan-path "<path>"` before parking',
+    STEP6_STATE_SPECIFIC_SENTENCE,
+    "an unanswered parked item is skipped by `select` until the owner answers, and the answered run applies that answer first (or reuses the recorded plan when the answer matches no option)",
+    "park at row 1 only when no plan path can be recorded",
+)
+ROUND17_ROW5_LITERALS = (
+    '**"comPACT (Recommended)"** only when variety is Low (4\u20136) and the work is a single domain',
+    'a Low (4\u20136) multi-domain task answers **"Full orchestrate"**',
+)
+ROUND17_STEP4_LITERAL = "or an `issue:<n>` item carrying an owned open PR"
+ROUND17_STEP8_LITERALS = (
+    "**First publish (new-PR items with no PR yet).** Before starting peer-review, push the job branch to origin from the job worktree with the job-branch push command shown under Publish first below, so peer-review's Step 2 creates the PR from the pushed branch.",
+    "Step 8's order is: first publish, then peer-review, then Publish first for any later commits before the review that produces the verdict, then record `stage: reviewed` with the reviewed head and base, then `check`, `review` and `gate`.",
+)
+ROUND17_PROSE_LITERALS = (
+    ROUND17_STEP4_LITERAL,
+    *ROUND17_STEP8_LITERALS,
+    *ROUND17_ROW5_LITERALS,
+)
+
+# Per-row contract: (checkpoint literals, answer literals, forbidden answer
+# literals). Literals are exact substrings as they appear in the row's cell;
+# they come from architecture section 7 and the shipped command text.
+ROW_SPECS = {
+    1: {
+        "checkpoint": (
+            "PENDING APPROVAL",
+            "APPROVED",
+            "IN_PROGRESS",
+            "overwrite/rename/cancel",
+        ),
+        "answer": (
+            "**Park** only when no `plan_path` is available and none can be recorded",
+            "resumed job",
+            "recorded plan path",
+            "skips this question",
+            "continues from the plan",
+            "`plan_path` from a prior job",
+            "record the existing plan file's path with the same `job` call (`--stage planned --plan-path \"<path>\"`) before parking",
+            "the next run's `select` payload carries that `plan_path`",
+            "when the latest `owner_answer` unambiguously matches one of the question's options, apply that answer instead of parking",
+            ROW1_OWNER_ANSWER_FIRST_LITERAL,
+            *ROW1_STATE_OPTION_LITERALS,
+        ),
+    },
+    2: {
+        "checkpoint": ("Open Questions > Require User Decision", "decision questions"),
+        "answer": (
+            "policy `rules`",
+            "item's plan",
+            "latest owner answer on the select item's `owner_answer` field",
+            "or, on resume, the job view's `owner_answer` field",
+            "recorded owner answers",
+            "otherwise **park**",
+        ),
+    },
+    3: {
+        "checkpoint": ('"await user approval or feedback"',),
+        "answer": (
+            "**Implicit approval of the plan plan-mode recommends**",
+            "proceed to orchestrate/comPACT",
+        ),
+    },
+    4: {
+        "checkpoint": ("recommends an alternative command",),
+        "answer": ("**Follow the recommendation**", "hand off to comPACT"),
+    },
+    5: {
+        "checkpoint": (
+            '"This task appears routine. Which workflow?"',
+            '"comPACT (Recommended)"',
+            '"Full orchestrate"',
+        ),
+        "answer": (
+            '**"comPACT (Recommended)"**',
+            "variety Low (4\u20136) \u2192 comPACT",
+            "higher \u2192 orchestrate",
+            *ROUND17_ROW5_LITERALS,
+        ),
+    },
+    6: {
+        "checkpoint": ('"Which specialist should handle this task?"',),
+        "answer": ("**Park**", "do not guess a specialist"),
+    },
+    7: {
+        "checkpoint": (
+            '"Work committed. What next?"',
+            '"Yes, create PR"',
+            '"Continue working"',
+            '"Pause work for now"',
+        ),
+        "answer": ('**"Yes, create PR"**', "invoke peer-review"),
+    },
+    8: {
+        "checkpoint": (
+            '"Would you like to review the minor and future recommendations?"',
+            '"Yes" / "No"',
+        ),
+        "answer": ('**"Yes"**.',),
+    },
+    9: {
+        "checkpoint": ('"Yes" / "No" / "More context"',),
+        "answer": ('**"Yes"** (fix it).',),
+    },
+    10: {
+        "checkpoint": (
+            '"Create GitHub issue" / "Skip" / "Address now" / "More context"',
+        ),
+        "answer": ('**"Address now"** (fix it in this PR).',),
+    },
+    11: {
+        "checkpoint": (
+            '"Decline it" / "Run one more verify-only re-review round"',
+        ),
+        "answer": (
+            '**"Run one more verify-only re-review round"**',
+            "once per finding per review round",
+            "**park**",
+        ),
+    },
+    12: {
+        "checkpoint": ("reviewer open_questions and cold open-questions rows",),
+        "answer": (
+            "Record a disposition from the plan, policy or evidence when settled",
+            "otherwise **park**",
+        ),
+    },
+    13: {
+        "checkpoint": (
+            "Step 7 Merge Authorization checkpoint",
+            '"Yes, merge" / "Continue reviewing" / "Pause work for now"',
+        ),
+        "answer": (
+            "**Do not ask; stop before the checkpoint.**",
+            "Record the review verdict and run `gate`",
+            "on `allow`, park the PR for the owner's merge",
+            'Never choose "Yes, merge"',
+        ),
+        "forbidden_answer": (
+            '**"Yes, merge"**',
+            "Always choose",
+        ),
+    },
+    14: {
+        "checkpoint": ("worktree-setup branch-already-exists question",),
+        "answer": (
+            "Avoided in practice by deterministic branch names (`auto-mode/<motion>-<slug>`)",
+            ROW14_SLUG_LITERAL,
+            "unexpected collision",
+            "**park**",
+            ROW14_CHECKOUT_LITERAL,
+        ),
+    },
+    15: {
+        "checkpoint": ("Any other `AskUserQuestion`",),
+        "answer": ("**Park**.",),
+    },
+}
+
+
+def _split_cells(line: str) -> list[str]:
+    parts = line.strip().split("|")
+    if parts and parts[0].strip() == "":
+        parts = parts[1:]
+    if parts and parts[-1].strip() == "":
+        parts = parts[:-1]
+    return [cell.strip() for cell in parts]
+
+
+def _answer_rows(text: str) -> dict[int, dict[str, str]]:
+    """Parse the R18 answer table into {row number: {'checkpoint', 'answer'}}."""
+    lines = text.splitlines()
+    rows: dict[int, dict[str, str]] = {}
+    in_table = False
+    for line in lines:
+        if not line.lstrip().startswith("|"):
+            if in_table:
+                break
+            continue
+        cells = _split_cells(line)
+        if tuple(cells) == ANSWER_HEADER:
+            in_table = True
+            continue
+        if not in_table:
+            continue
+        if all(set(cell) <= {"-", ":"} for cell in cells):
+            continue
+        if len(cells) != 3 or not cells[0].isdigit():
+            raise AssertionError(f"malformed answer-table row: {line!r}")
+        number = int(cells[0])
+        if number in rows:
+            raise AssertionError(f"duplicate answer-table row {number}")
+        rows[number] = {"checkpoint": cells[1], "answer": cells[2]}
+    return rows
+
+
+def _row_violations(text: str, number: int) -> list[str]:
+    spec = ROW_SPECS[number]
+    rows = _answer_rows(text)
+    if number not in rows:
+        return [f"row {number}: missing from the answer table"]
+    row = rows[number]
+    problems: list[str] = []
+    for literal in spec["checkpoint"]:
+        if literal not in row["checkpoint"]:
+            problems.append(
+                f"row {number} checkpoint: missing literal {literal!r}"
+            )
+    for literal in spec["answer"]:
+        if literal not in row["answer"]:
+            problems.append(f"row {number} answer: missing literal {literal!r}")
+    for literal in spec.get("forbidden_answer", ()):
+        if literal in row["answer"]:
+            problems.append(
+                f"row {number} answer: forbidden literal {literal!r} present"
+            )
+    return problems
+
+
+def _mutate_row(text: str, number: int, old: str, new: str) -> str:
+    """Replace `old` with `new` only inside the line for answer row `number`."""
+    lines = text.splitlines()
+    changed = False
+    for index, line in enumerate(lines):
+        if not line.lstrip().startswith("|"):
+            continue
+        cells = _split_cells(line)
+        if len(cells) == 3 and cells[0].isdigit() and int(cells[0]) == number:
+            if old not in line:
+                raise AssertionError(f"row {number} does not contain {old!r}")
+            lines[index] = line.replace(old, new)
+            changed = True
+            break
+    if not changed:
+        raise AssertionError(f"answer row {number} not found")
+    out = "\n".join(lines)
+    if text.endswith("\n"):
+        out += "\n"
+    return out
+
+
+def _frontmatter(text: str) -> list[str]:
+    lines = text.splitlines()
+    assert lines and lines[0] == "---", "command must open with a YAML frontmatter delimiter"
+    closing = [i for i in range(1, len(lines)) if lines[i] == "---"]
+    assert closing, "command frontmatter must close with a --- delimiter"
+    return lines[1 : closing[0]]
+
+
+class TestCommandFrontmatter:
+    def test_frontmatter_has_description_and_exact_argument_hint(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        frontmatter = _frontmatter(text)
+        descriptions = [
+            line for line in frontmatter if line.startswith("description:")
+        ]
+        assert len(descriptions) == 1
+        assert descriptions[0].split(":", 1)[1].strip()
+        hints = [line for line in frontmatter if line.startswith("argument-hint:")]
+        assert hints == ['argument-hint: "[status | dry-run | answer <item> <text>]"']
+        hint_value = hints[0].split(":", 1)[1].strip().strip('"')
+        assert "dry-run" in hint_value
+        assert not hint_value.rstrip("]").rstrip().endswith("-")
+
+    def test_hyphenated_command_name_and_underscored_script_path(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        assert COMMAND.name == "auto-mode.md"
+        assert "auto-mode.py" not in text
+        assert "auto_mode.md" not in text
+        assert '{plugin_root}/scripts/auto_mode.py' in text
+
+
+class TestArgumentModesAndScriptSurface:
+    def test_reads_arguments_and_pins_the_three_argument_modes(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        assert "$ARGUMENTS" in text
+        assert 'python3 "{plugin_root}/scripts/auto_mode.py" status' in text
+        assert 'python3 "{plugin_root}/scripts/auto_mode.py" dry-run' in text
+        assert (
+            'python3 "{plugin_root}/scripts/auto_mode.py" answer --item <item> '
+            '--text "<text>"'
+        ) not in text
+        assert (
+            'python3 "{plugin_root}/scripts/auto_mode.py" answer --item <item> '
+            '--text="$(cat <<\'PACT_AUTO_MODE_ANSWER_EOF\''
+        ) in text
+
+    def test_run_loop_names_the_deterministic_subcommands(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        for invocation in (
+            'python3 "{plugin_root}/scripts/auto_mode.py" begin',
+            'python3 "{plugin_root}/scripts/auto_mode.py" select',
+            'python3 "{plugin_root}/scripts/auto_mode.py" job --token <t> --item <item_key>',
+            'python3 "{plugin_root}/scripts/auto_mode.py" check --token <t> --pr <n>',
+            'python3 "{plugin_root}/scripts/auto_mode.py" review --token <t> --pr <n>',
+            'python3 "{plugin_root}/scripts/auto_mode.py" gate --token <t> --pr <n>',
+            'python3 "{plugin_root}/scripts/auto_mode.py" park --token <t> --item <key>',
+            'python3 "{plugin_root}/scripts/auto_mode.py" job-end --token <t> --job <job_id>',
+            'python3 "{plugin_root}/scripts/auto_mode.py" digest',
+            'python3 "{plugin_root}/scripts/auto_mode.py" end --token <t>',
+        ):
+            assert invocation in text, invocation
+
+    def test_referenced_workflow_files_exist(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        for relative in (
+            "commands/plan-mode.md",
+            "commands/orchestrate.md",
+            "commands/comPACT.md",
+            "commands/peer-review.md",
+            "skills/worktree-setup/SKILL.md",
+        ):
+            assert f"{{plugin_root}}/{relative}" in text, relative
+            assert (PLUGIN_ROOT / relative).is_file(), relative
+
+
+class TestCommandProseContracts:
+    def test_no_forbidden_placeholders_or_spawn_syntax(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        for forbidden in (
+            "~/.claude",
+            "CLAUDE_PLUGIN_ROOT",
+            "Agent(",
+            "backlog.py",
+            "follow the steps for [Teachback-Gated Dispatch]",
+        ):
+            assert forbidden not in text, forbidden
+        assert "{plugin_root}" in text
+
+    def test_loop_stops_before_merge_authorization_checkpoint(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        assert text.count("stopping before Step 7 (Merge Authorization)") == 1
+
+    def test_never_merge_section_pins_the_destructive_boundaries(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        assert "## Never merge" in text
+        for clause in (
+            "Auto-mode never merges a PR, never pushes to the default branch, "
+            "never closes a PR, and never deletes a branch.",
+            "Pushing the job branch (new-PR item) or the PR head branch "
+            "(PR-sourced item) during step 8's first publish (before peer-review "
+            "starts) and step 8's publish step is allowed and required; no other "
+            "push is.",
+            "Never run a merge, never present or choose a merge-authorization prompt, "
+            "and stop peer-review before its Merge Authorization checkpoint.",
+            "A merge-ready PR stays open and is reported in the digest for the owner to merge.",
+        ):
+            assert clause in text, clause
+
+    @pytest.mark.parametrize("target", [COMMAND, SCRIPT], ids=["command", "script"])
+    def test_no_merge_or_remote_write_command_in_command_or_script(self, target):
+        text = target.read_text(encoding="utf-8")
+        present = (
+            _forbidden_present(text)
+            if target == SCRIPT
+            else _command_forbidden_present(text)
+        )
+        assert present == [], (target.name, present)
+
+    @pytest.mark.parametrize("token", FORBIDDEN_NO_MERGE_TOKENS)
+    def test_each_no_merge_denylist_token_reds_the_script_pin(self, token):
+        script_text = SCRIPT.read_text(encoding="utf-8")
+        assert _forbidden_present(script_text) == []
+        mutated = script_text + "\n# probe: " + token + "\n"
+        assert token in _forbidden_present(mutated)
+
+    def test_command_allows_only_the_two_publish_push_invocations(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        assert sorted(_command_push_invocations(text)) == sorted(
+            ALLOWED_COMMAND_PUSHES
+        )
+        assert _command_push_violations(text) == []
+        assert "git push origin HEAD:<headRefName>" not in text
+        assert "HEAD:<headRefName>" not in text
+
+    @pytest.mark.parametrize("separator", [" ", "  ", "\t"])
+    def test_command_backticked_push_whitespace_variants_red_the_push_pin(
+        self, separator
+    ):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text + f"\nRun `git{separator}push origin main`.\n"
+        assert _command_push_violations(mutated)
+        assert sorted(_command_push_invocations(mutated)) != sorted(
+            ALLOWED_COMMAND_PUSHES
+        )
+
+    def test_command_default_branch_push_reds_the_push_pin(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text + "\nRun `git push origin main`.\n"
+        assert _command_push_violations(mutated)
+        assert sorted(_command_push_invocations(mutated)) != sorted(
+            ALLOWED_COMMAND_PUSHES
+        )
+        bare = text + "\nRun git push origin main.\n"
+        assert "non-backticked git push mention" in " ".join(
+            _command_push_violations(bare)
+        )
+        assert _command_push_invocations(bare) == _command_push_invocations(text)
+
+    def test_command_gh_pr_merge_reds_the_forbidden_pin(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        assert _command_forbidden_present(text) == []
+        mutated = text + "\ngh pr merge 1\n"
+        assert _command_forbidden_present(mutated) == ["gh pr merge"]
+
+    def test_never_merge_push_allowance_and_default_branch_ban_red_on_inversion(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        clause = (
+            "Pushing the job branch (new-PR item) or the PR head branch "
+            "(PR-sourced item) during step 8's first publish (before peer-review "
+            "starts) and step 8's publish step is allowed and required; no other "
+            "push is."
+        )
+        assert clause in text
+        assert "never pushes to the default branch" in text
+        inverted = text.replace(clause, "Pushing any branch at any time is allowed.", 1)
+        assert inverted != text and clause not in inverted
+        weakened = text.replace(
+            "never pushes to the default branch", "may push the default branch", 1
+        )
+        assert weakened != text
+        assert "never pushes to the default branch" not in weakened
+
+
+def _forbidden_present(text: str) -> list[str]:
+    return [token for token in FORBIDDEN_NO_MERGE_TOKENS if token in text]
+
+
+def _command_forbidden_present(text: str) -> list[str]:
+    return [token for token in FORBIDDEN_COMMAND_TOKENS if token in text]
+
+
+def _command_push_invocations(text: str) -> list[str]:
+    """Every backticked git-push invocation literal (whitespace variants included)."""
+    return re.findall(r"`([^`]*git\s+push[^`]*)`", text)
+
+
+def _non_backticked_push_mentions(text: str) -> list[str]:
+    """Every `git push` mention outside inline code spans and fenced blocks."""
+    mentions: list[str] = []
+    in_fence = False
+    for line in text.splitlines():
+        if line.lstrip().startswith("```"):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            if re.search(r"\bgit\s+push\b", line):
+                mentions.append(line.strip())
+            continue
+        spans: list[tuple[int, int]] = []
+        open_at = None
+        for index, char in enumerate(line):
+            if char != "`":
+                continue
+            if open_at is None:
+                open_at = index
+            else:
+                spans.append((open_at, index))
+                open_at = None
+        for match in re.finditer(r"\bgit\s+push\b", line):
+            if not any(start <= match.start() < end for start, end in spans):
+                mentions.append(line[match.start() :].strip())
+    return mentions
+
+
+def _command_push_violations(text: str) -> list[str]:
+    problems: list[str] = []
+    for push in _command_push_invocations(text):
+        if push not in ALLOWED_COMMAND_PUSHES:
+            problems.append(f"unexpected push invocation: {push!r}")
+        if re.search(r"\b(?:main|master)\b|--force|(?<!\w)-f\b", push):
+            problems.append(f"push targets the default branch or forces: {push!r}")
+    for mention in _non_backticked_push_mentions(text):
+        problems.append(f"non-backticked git push mention: {mention!r}")
+    return problems
+
+
+def _numbered_step(text: str, number: int) -> str:
+    """Text of one numbered run-loop step, from its heading to the next step."""
+    lines = text.splitlines()
+    start = next(
+        (i for i, line in enumerate(lines) if re.match(rf"^{number}\. \*\*", line)),
+        None,
+    )
+    assert start is not None, f"run-loop step {number} not found"
+    collected = []
+    for line in lines[start:]:
+        if collected and (re.match(r"^\d+\. \*\*", line) or line.startswith("## ")):
+            break
+        collected.append(line)
+    return "\n".join(collected)
+
+
+def _step8_call_order(text: str) -> list[str]:
+    """Order of the publish/check/review/gate markers inside run-loop step 8."""
+    block = _numbered_step(text, 8)
+    markers = (
+        ("publish", "**Publish first.**"),
+        ("check", " check --token <t> --pr <n>"),
+        ("review", " review --token <t> --pr <n> --head <reviewed-head>"),
+        ("gate", " gate --token <t> --pr <n>"),
+    )
+    found = []
+    for name, marker in markers:
+        index = block.find(marker)
+        assert index != -1, f"step 8 is missing the {name} marker"
+        found.append((index, name))
+    return [name for _, name in sorted(found)]
+
+
+def _swap_step8_gate_before_checks(text: str) -> str:
+    """In-memory mutation: move the step-8 gate invocation above check/review."""
+    lines = text.splitlines()
+    start = next(i for i, ln in enumerate(lines) if re.match(r"^8\. \*\*", ln))
+    end = next(i for i, ln in enumerate(lines) if re.match(r"^9\. \*\*", ln))
+    check_idx = gate_idx = None
+    for i in range(start, end):
+        if "check --token <t> --pr <n>" in lines[i]:
+            check_idx = i
+        if "gate --token <t> --pr <n>" in lines[i]:
+            gate_idx = i
+    assert check_idx is not None and gate_idx is not None and gate_idx > check_idx
+    gate_line = lines.pop(gate_idx)
+    lines.insert(check_idx, gate_line)
+    return "\n".join(lines) + "\n"
+
+
+def _move_step8_publish_after_check(text: str) -> str:
+    """In-memory mutation: move the step-8 publish bullet below the check call."""
+    lines = text.splitlines()
+    start = next(i for i, ln in enumerate(lines) if re.match(r"^8\. \*\*", ln))
+    end = next(i for i, ln in enumerate(lines) if re.match(r"^9\. \*\*", ln))
+    pub_idx = check_idx = None
+    for i in range(start, end):
+        if "**Publish first.**" in lines[i]:
+            pub_idx = i
+        if "check --token <t> --pr <n>" in lines[i]:
+            check_idx = i
+    assert pub_idx is not None and check_idx is not None
+    pub_line = lines.pop(pub_idx)
+    if pub_idx < check_idx:
+        check_idx -= 1
+    lines.insert(check_idx + 1, pub_line)
+    return "\n".join(lines) + "\n"
+
+
+UNATTENDED_TEACHBACK_CLAUSE = (
+    "The orchestrator still creates Task A and Task B for each specialist dispatch "
+    "and performs the lead-side teachback acceptance and completion steps unattended, "
+    "with no human prompts for PACT's own task machinery."
+)
+
+
+class TestAnswerTablePins:
+    def test_answer_table_has_exactly_rows_1_through_15(self):
+        rows = _answer_rows(COMMAND.read_text(encoding="utf-8"))
+        assert sorted(rows) == list(range(1, 16))
+
+    def test_preamble_parks_unlisted_and_undecidable_checkpoints(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        assert "Any checkpoint not listed here" in text
+        assert "parks the item (`park --needs owner`) and ends the job" in text
+
+    @pytest.mark.parametrize("number", sorted(ROW_SPECS))
+    def test_answer_row_pin(self, number):
+        problems = _row_violations(COMMAND.read_text(encoding="utf-8"), number)
+        assert problems == []
+
+
+class TestAnswerTableMutationArms:
+    @pytest.mark.parametrize("number", sorted(ROW_SPECS))
+    def test_deleting_row_anchor_reds_only_that_row(self, number):
+        text = COMMAND.read_text(encoding="utf-8")
+        baseline = {row: _row_violations(text, row) for row in ROW_SPECS}
+        assert baseline[number] == [], (
+            f"row {number} is already broken before the mutation, so a red "
+            f"cannot be attributed to the deleted anchor: {baseline[number]}"
+        )
+        anchor = ROW_SPECS[number]["answer"][0]
+        mutated = _mutate_row(text, number, anchor, "")
+        assert _row_violations(mutated, number), (
+            f"deleting {anchor!r} from row {number} did not red its arm"
+        )
+        for other in ROW_SPECS:
+            if other == number:
+                continue
+            after = _row_violations(mutated, other)
+            assert after == baseline[other], (
+                f"row {number} mutation changed row {other}'s diagnostics "
+                f"from {baseline[other]!r} to {after!r}; a non-empty baseline "
+                f"means row {other} was already broken before this mutation "
+                f"and the red must not be attributed to row {number}"
+            )
+
+    def test_row_13_stop_clause_reds_under_delete_and_invert(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        assert _row_violations(text, 13) == [], (
+            "row 13 is already broken before any mutation"
+        )
+        anchor = "**Do not ask; stop before the checkpoint.**"
+        deleted = _mutate_row(text, 13, anchor, "")
+        assert any("stop before the checkpoint" in p for p in _row_violations(deleted, 13))
+        inverted = _mutate_row(text, 13, anchor, '**"Yes, merge"**')
+        problems = _row_violations(inverted, 13)
+        assert any("stop before the checkpoint" in p for p in problems)
+        assert any("forbidden" in p for p in problems)
+        never_choose = _mutate_row(text, 13, "Never choose", "Always choose")
+        assert any("Never choose" in p for p in _row_violations(never_choose, 13))
+
+    def test_row_14_checkout_existing_branch_and_slug_red_on_delete(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        assert _row_violations(text, 14) == []
+        for literal in (ROW14_CHECKOUT_LITERAL, ROW14_SLUG_LITERAL):
+            mutated = _mutate_row(text, 14, literal, "")
+            assert mutated != text
+            problems = _row_violations(mutated, 14)
+            assert any("missing literal" in problem for problem in problems), literal
+
+
+class TestRunLoopOrderAndUnattendedPins:
+    def test_step8_publishes_then_check_review_gate(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        assert _step8_call_order(text) == ["publish", "check", "review", "gate"]
+
+    def test_swapping_gate_before_check_review_reds_the_order_pin(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = _swap_step8_gate_before_checks(text)
+        assert _step8_call_order(mutated) == ["publish", "gate", "check", "review"]
+
+    def test_moving_publish_after_check_reds_the_order_pin(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = _move_step8_publish_after_check(text)
+        assert _step8_call_order(mutated) == ["check", "publish", "review", "gate"]
+
+    def test_unattended_teachback_clause_is_pinned(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        assert UNATTENDED_TEACHBACK_CLAUSE in text
+        inverted = text.replace(
+            "with no human prompts for PACT's own task machinery.",
+            "with a human prompt for every teachback gate.",
+            1,
+        )
+        assert inverted != text
+        assert UNATTENDED_TEACHBACK_CLAUSE not in inverted
+
+
+class TestRound2CommandPins:
+    def test_step3_pins_the_default_base_rule(self):
+        block = _numbered_step(COMMAND.read_text(encoding="utf-8"), 3)
+        assert (
+            "Only PRs whose base is the repository's default branch are selectable in v1"
+            in block
+        )
+        assert "skipped with reason `non_default_base`" in block
+
+    def test_step4_pins_the_trusted_pr_head_fetch(self):
+        block = _numbered_step(COMMAND.read_text(encoding="utf-8"), 4)
+        assert "git fetch origin refs/pull/<n>/head" in block
+        assert (
+            "the script never fetches a PR head, and `check --pr` exits 3 "
+            "`ref_unreadable` while the head commit is absent"
+        ) in block
+        assert 'reuse it — `git -C "<path>" checkout --detach <head_sha>`' in block
+
+    def test_step6_pins_plan_path_reuse(self):
+        block = _numbered_step(COMMAND.read_text(encoding="utf-8"), 6)
+        assert (
+            "When the `select` payload or the resume job view carries a `plan_path` "
+            "for this item, reuse that plan and continue from it — skip the "
+            "existing-plan question (answer table row 1)."
+        ) in block
+
+    def test_step8_pins_reviewed_head_flag_and_receiptless_refusal(self):
+        block = _numbered_step(COMMAND.read_text(encoding="utf-8"), 8)
+        assert (
+            '--stage reviewed --pr <n> --head <reviewed-head> --base <reviewed-base> '
+            '--review-doc "<path>"'
+            in block
+        )
+        assert (
+            "review --token <t> --pr <n> --head <reviewed-head> "
+            "--base <reviewed-base> "
+            '--verdict <merge-ready|changes-requested> --review-doc "<path>"'
+        ) in block
+        assert (
+            "A `moved_head` or `moved_base` exit 1 means the live PR head or "
+            "base tip is not the reviewed head: no receipt is written"
+        ) in block
+
+    def test_reading_output_pins_check_env_and_review_head_exit(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        assert (
+            "`review --head` exit 1 with `moved_head` or `moved_base` writes no "
+            "receipt"
+        ) in text
+        assert (
+            "Policy checks run with `PACT_AUTO_MODE_BASE_SHA` and "
+            "`PACT_AUTO_MODE_HEAD_SHA` set to the base and head commits under test"
+        ) in text
+        assert "instruction-tests" not in text
+        assert (
+            "the shipped `instruction-tests` check diffs against "
+            "`PACT_AUTO_MODE_BASE_SHA` rather than a local branch ref"
+        ) not in text
+        assert (
+            "For `check --main`, the base equals the tip, so the diff is empty and passes."
+        ) not in text
+
+
+ANSWER_HEREDOC_BLOCK = (
+    'python3 "{plugin_root}/scripts/auto_mode.py" answer --item <item> '
+    '--text="$(cat <<\'PACT_AUTO_MODE_ANSWER_EOF\'\n'
+    "<the owner answer, literally>\n"
+    "PACT_AUTO_MODE_ANSWER_EOF\n"
+    ')"'
+)
+ANSWER_MODE_LITERALS = (
+    "the answer text is untrusted",
+    "never write it inside double quotes or an unquoted expansion",
+    "start from `PACT_AUTO_MODE_ANSWER_EOF` and while any answer line equals it, append a suffix until none does",
+    "write the text to a file with a file tool",
+    '`--text="$(cat "<path>")"` so the shell never parses it',
+    ANSWER_HEREDOC_BLOCK,
+)
+STEP8_PUBLISH_LITERALS = (
+    "**Publish first.**",
+    "Pushing the job branch or the PR head branch is allowed and required here; never push the default branch, merge, close a PR, or delete a branch.",
+    "git push -u origin auto-mode/<motion>-<item-slug>",
+    'git push origin "HEAD:$head_ref"',
+    "if the push fails, or the PR comes from a fork or you lack write access, park the item with `--needs access`",
+    "Then read the live PR head (`gh pr view <n> --json headRefOid`) and confirm it equals the worktree HEAD",
+    "The reviewed head is the live PR head commit the final review covered",
+    "which equals the worktree HEAD after a successful push",
+    "A local-only commit is not a reviewed head until it is published.",
+)
+STEP8_RECOVERY_LITERALS = (
+    "when the worktree HEAD is a local commit not yet pushed (it differs from the live PR head), publish it as in step 8, re-run peer-review at the new head, and re-run `check` and `review`; when the live PR head is a commit the worktree lacks, fetch the live PR head as in step 4 (`git fetch origin refs/pull/<n>/head` or the PR's head ref); for a new-PR item keep the job branch checked out and move it to the live head (`git -C \"<worktree>\" checkout auto-mode/<motion>-<item-slug>`, then `git -C \"<worktree>\" reset --hard <live_head>`), while for a PR-sourced item check out the detached worktree at the live head (`git -C \"<worktree>\" checkout --detach <live_head>`), then re-run peer-review's review at the live PR head and `check` and `review` again",
+    "When the worktree HEAD is a local commit the PR head lacks, publish it as above, re-run peer-review at the new head, and re-run `check` and `review`; when the live PR head is a commit the worktree lacks, fetch the live PR head as in step 4 (`git fetch origin refs/pull/<n>/head` or the PR's head ref); for a new-PR item keep the job branch checked out and move it to the live head (`git -C \"<worktree>\" checkout auto-mode/<motion>-<item-slug>`, then `git -C \"<worktree>\" reset --hard <live_head>`), while for a PR-sourced item check out the detached worktree at the live head (`git -C \"<worktree>\" checkout --detach <live_head>`), then re-run peer-review at the live PR head and `check` and `review` again with the new reviewed head",
+    "publishing first as above: when the worktree HEAD is a local commit not yet on the PR head, push it and re-run peer-review at the new head; when the live PR head is a commit the worktree lacks, fetch the live PR head as in step 4 (`git fetch origin refs/pull/<n>/head` or the PR's head ref); for a new-PR item keep the job branch checked out and move it to the live head (`git -C \"<worktree>\" checkout auto-mode/<motion>-<item-slug>`, then `git -C \"<worktree>\" reset --hard <live_head>`), while for a PR-sourced item check out the detached worktree at the live head (`git -C \"<worktree>\" checkout --detach <live_head>`), then re-run peer-review at the live PR head and publish any commits it makes",
+    "If the worktree HEAD is ahead of the live PR head (a local unpublished commit), publish it as in step 8, re-run peer-review at the new head, then `check` and `review`",
+)
+
+
+def _answer_mode_block(text: str) -> str:
+    start = text.index("- **`answer <item> <text>`**")
+    end = text.index("- Any other argument", start)
+    return text[start:end]
+
+
+def _answer_mode_violations(text: str) -> list[str]:
+    block = _answer_mode_block(text)
+    problems = [literal for literal in ANSWER_MODE_LITERALS if literal not in block]
+    if 'answer --item <item> --text "<text>"' in block:
+        problems.append("unsafe double-quoted answer form present")
+    return problems
+
+
+def _step8_publish_violations(text: str) -> list[str]:
+    block = _numbered_step(text, 8)
+    return [literal for literal in STEP8_PUBLISH_LITERALS if literal not in block]
+
+
+def _step8_recovery_violations(text: str) -> list[str]:
+    return [literal for literal in STEP8_RECOVERY_LITERALS if literal not in text]
+
+
+class TestRound3CommandPins:
+    def test_answer_mode_pins_quoted_heredoc_and_untrusted_text(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        assert _answer_mode_violations(text) == []
+
+    @pytest.mark.parametrize("literal", ANSWER_MODE_LITERALS)
+    def test_deleting_answer_mode_literal_reds_the_pin(self, literal):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace(literal, "", 1)
+        assert mutated != text
+        assert literal in _answer_mode_violations(mutated)
+
+    def test_replacing_answer_heredoc_with_double_quoted_text_reds(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace(
+            ANSWER_HEREDOC_BLOCK,
+            'python3 "{plugin_root}/scripts/auto_mode.py" answer --item <item> '
+            '--text "<text>"',
+            1,
+        )
+        assert mutated != text
+        assert "unsafe double-quoted answer form present" in _answer_mode_violations(
+            mutated
+        )
+
+    def test_step8_publish_literals_are_pinned(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        assert _step8_publish_violations(text) == []
+
+    @pytest.mark.parametrize("literal", STEP8_PUBLISH_LITERALS)
+    def test_deleting_step8_publish_literal_reds_the_pin(self, literal):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace(literal, "", 1)
+        assert mutated != text
+        assert literal in _step8_publish_violations(mutated)
+
+    def test_inverting_reviewed_head_to_local_commit_reds_the_pin(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        clause = "The reviewed head is the live PR head commit the final review covered"
+        mutated = text.replace(
+            clause,
+            "The reviewed head is the local worktree commit before any publish",
+            1,
+        )
+        assert mutated != text
+        assert clause in _step8_publish_violations(mutated)
+
+    def test_moved_head_recovery_wording_is_pinned(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        assert _step8_recovery_violations(text) == []
+
+    @pytest.mark.parametrize("literal", STEP8_RECOVERY_LITERALS)
+    def test_deleting_recovery_literal_reds_the_pin(self, literal):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace(literal, "", 1)
+        assert mutated != text
+        assert literal in _step8_recovery_violations(mutated)
+
+    def test_row1_plan_recording_and_owner_answer_red_on_delete(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        for literal in (
+            "record the existing plan file's path with the same `job` call (`--stage planned --plan-path \"<path>\"`) before parking",
+            "when the latest `owner_answer` unambiguously matches one of the question's options, apply that answer instead of parking",
+            ROW1_OWNER_ANSWER_FIRST_LITERAL,
+            *ROW1_STATE_OPTION_LITERALS,
+        ):
+            assert literal in _answer_rows(text)[1]["answer"]
+            mutated = _mutate_row(text, 1, literal, "")
+            assert _row_violations(mutated, 1), literal
+
+    def test_step6_pins_recording_existing_plan_before_parking(self):
+        problems = _step6_plan_literal_violations(
+            COMMAND.read_text(encoding="utf-8")
+        )
+        assert problems == []
+
+    def test_round15_state_option_labels_are_unique_and_deletion_arms_red(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        for literal in (*ROW1_STATE_OPTION_LITERALS, STEP6_STATE_SPECIFIC_SENTENCE):
+            assert text.count(literal) == 1, literal
+        for literal in ROW1_STATE_OPTION_LITERALS:
+            mutated = _mutate_row(text, 1, literal, "")
+            assert mutated != text
+            assert _row_violations(mutated, 1), literal
+        mutated = text.replace(STEP6_STATE_SPECIFIC_SENTENCE, "", 1)
+        assert mutated != text
+        assert STEP6_STATE_SPECIFIC_SENTENCE in _step6_plan_literal_violations(mutated)
+
+    def test_deleting_step6_plan_recording_clause_reds_the_pin(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        assert _step6_duplicate_violations(text) == []
+        literal = (
+            "record the existing plan file's path with the same `job` call plus "
+            '`--stage planned --plan-path "<path>"` before parking'
+        )
+        assert literal in _numbered_step(text, 6)
+        mutated = text.replace(literal, "", 1)
+        problems = _step6_duplicate_violations(mutated)
+        assert any("--plan-path count is not 2" in problem for problem in problems), (
+            problems
+        )
+
+
+REVIEWED_BASE_LITERALS = (
+    "Before starting peer-review, capture the reviewed base",
+    "base_ref=$(gh pr view <n> --json baseRefName --jq .baseRefName)",
+    "base_ref=$(gh repo view --json defaultBranchRef --jq .defaultBranchRef.name)",
+    'gh api "repos/{owner}/{repo}/git/ref/heads/$base_ref" --jq .object.sha',
+    "keep that SHA as `<reviewed-base>`",
+    "The reviewed base is `<reviewed-base>`, the base branch tip captured before peer-review started",
+    "`review --base <reviewed-base>` compares it with the live base tip and exits 1 `moved_base` when the base moved during the review.",
+    "--head <reviewed-head> --base <reviewed-base>",
+)
+HEAD_REF_PUSH_LITERALS = (
+    "head_ref=$(gh pr view <n> --json headRefName --jq .headRefName)",
+    'git check-ref-format --branch "$head_ref"',
+    "when it fails, park the item with `--needs access` and end the job",
+    "gh pr view <n> --json headRepositoryOwner,headRepository",
+    'git push origin "HEAD:$head_ref"',
+)
+ITEM_SLUG_LITERALS = (
+    "Define `<item-slug>` deterministically from `item_key` with a safe charset",
+    "lowercase, replace every run of characters outside `[a-z0-9]` with `-`, trim leading and trailing `-` (falling back to `item` when that leaves no characters)",
+    "then append `-` and the first 8 lowercase hex characters of the SHA-256 of the raw `item_key` bytes (`printf '%s' \"$item_key\" | shasum -a 256 | cut -c1-8`, or `sha256sum` where `shasum` is unavailable) so distinct item keys get different slugs except on a low-probability 8-hex (32-bit) prefix collision (`issue:123` → `issue-123-<8hex>`, `pr:9` → `pr-9-<8hex>`, and `climb:perf_1` versus `climb:perf-1` get different 8-hex suffixes)",
+    "— never from the title.",
+    '--branch auto-mode/<motion>-<item-slug> --worktree "<abs path>"',
+    "`--opens-pr --stage planned --branch auto-mode/<motion>-<item-slug>`",
+)
+STEP4_BRANCH_EXISTS_LITERAL = (
+    "A deterministic branch name per item means a retry reuses the prior attempt's "
+    "branch: when branch `auto-mode/<motion>-<item-slug>` already exists for this item "
+    "(a closed-unmerged retry whose prior worktree is gone), answer worktree-setup's "
+    "branch-already-exists question with **Check out existing branch** and continue "
+    "in the resulting worktree; park the item only for an unexpected collision — an "
+    "existing branch that is not this item's own prior auto-mode branch (answer table row 14)."
+)
+ORCHESTRATOR_AUTHORED_LITERALS = (
+    "Text passed as an option value — `select --proposal=`, `park --tried=` and `park --recommendation=` — is orchestrator-authored",
+    "write it yourself and never interpolate issue, PR, comment or other repository-derived text into it",
+    "repository-derived text reaches the script only through the quoted-heredoc rules in Arguments and step 5",
+)
+MOVED_BASE_SUFFIX = (
+    "when the base moved during the review (`moved_base`), capture the new base tip "
+    "as `<reviewed-base>`, re-run peer-review against the new base tip, record the job "
+    "again with `--stage reviewed --pr <n> --head <reviewed-head> --base "
+    "<reviewed-base> --review-doc \"<path>\"`, then `check` and `review` again"
+)
+MOVED_BASE_DENY_CLAUSE = (
+    "on a moved base, capture the new base tip as `<reviewed-base>`, re-run "
+    "peer-review against the new base tip, record the job again with `--stage "
+    "reviewed --pr <n> --head <reviewed-head> --base <reviewed-base> --review-doc "
+    "\"<path>\"`, and re-run the review with `--base <reviewed-base>`"
+)
+RESUME_REVIEWED_BASE_POINTER = (
+    "`<reviewed-base>` is the job's recorded `base_sha` (not a fresh read of the "
+    "live base tip)"
+)
+RESUME_MOVED_BASE_CLAUSE = (
+    "when the base moved — including when the job's recorded `base_sha` differs "
+    "from the live base tip — treat it as `moved_base`: capture the new base tip as "
+    "`<reviewed-base>`, re-run peer-review against the new base tip, record the job "
+    "again with `--stage reviewed --pr <n> --head <reviewed-head> --base "
+    "<reviewed-base> --review-doc \"<path>\"`, then re-run `check` and `review` "
+    "passing `--base <reviewed-base>`"
+)
+
+
+def _line_containing(text: str, needle: str) -> str:
+    for line in text.splitlines():
+        if needle in line:
+            return line
+    return ""
+
+
+def _reviewed_base_violations(text: str) -> list[str]:
+    block = _numbered_step(text, 8)
+    problems = [literal for literal in REVIEWED_BASE_LITERALS if literal not in block]
+    if "git push origin HEAD:<headRefName>" in text:
+        problems.append("old unquoted PR head push literal present")
+    return problems
+
+
+def _head_ref_push_violations(text: str) -> list[str]:
+    block = _numbered_step(text, 8)
+    problems = [literal for literal in HEAD_REF_PUSH_LITERALS if literal not in block]
+    if "git push origin HEAD:<headRefName>" in text:
+        problems.append("old unquoted PR head push literal present")
+    return problems
+
+
+def _moved_base_recovery_violations(text: str) -> list[str]:
+    problems: list[str] = []
+    output_line = _line_containing(text, "`review --head` exit 1 with `moved_head`")
+    if MOVED_BASE_SUFFIX not in output_line:
+        problems.append("reading-output moved_base recovery missing")
+    review_line = _line_containing(
+        text, "review --token <t> --pr <n> --head <reviewed-head>"
+    )
+    if MOVED_BASE_SUFFIX not in review_line:
+        problems.append("step8 review moved_base recovery missing")
+    deny_line = _line_containing(text, "`deny` whose `reasons` include `moved_head`")
+    if MOVED_BASE_DENY_CLAUSE not in deny_line:
+        problems.append("step8 deny moved_base recovery missing")
+    resume_line = next(
+        (line for line in text.splitlines() if line.startswith("- `reviewed` —")), ""
+    )
+    if RESUME_REVIEWED_BASE_POINTER not in resume_line:
+        problems.append("resume reviewed-base pointer missing")
+    if RESUME_MOVED_BASE_CLAUSE not in resume_line:
+        problems.append("resume moved_base recovery missing")
+    return problems
+
+
+def _item_slug_violations(text: str) -> list[str]:
+    problems: list[str] = []
+    step4 = _numbered_step(text, 4)
+    for literal in ITEM_SLUG_LITERALS[:4]:
+        if literal not in step4:
+            problems.append(f"step 4 missing item-slug literal: {literal!r}")
+    if STEP4_BRANCH_EXISTS_LITERAL not in step4:
+        problems.append(
+            "step 4 missing Check out existing branch literal: "
+            f"{STEP4_BRANCH_EXISTS_LITERAL!r}"
+        )
+    step5 = _numbered_step(text, 5)
+    for literal in ITEM_SLUG_LITERALS[4:]:
+        if literal not in step5:
+            problems.append(f"step 5 missing item-slug literal: {literal!r}")
+    if "--branch <branch>" in step5:
+        problems.append("old --branch <branch> placeholder present in step 5")
+    return problems
+
+
+def _placeholder_rule_violations(text: str) -> list[str]:
+    return [
+        literal for literal in ORCHESTRATOR_AUTHORED_LITERALS if literal not in text
+    ]
+
+
+def _step6_duplicate_violations(text: str) -> list[str]:
+    block = _numbered_step(text, 6).rstrip()
+    problems: list[str] = []
+    if not block.endswith("park at row 1 only when no plan path can be recorded."):
+        problems.append("step 6 does not end at the row-1 sentence")
+    if block.count('--stage planned --plan-path "<path>"') != 2:
+        problems.append("step 6 --plan-path count is not 2")
+    if "Record the plan path with the same" in block:
+        problems.append("duplicate step-6 sentence present")
+    return problems
+
+
+def _step6_plan_literal_violations(text: str) -> list[str]:
+    block = _numbered_step(text, 6)
+    return [literal for literal in STEP6_PLAN_LITERALS if literal not in block]
+
+
+class TestRound4CommandPins:
+    def test_reviewed_base_capture_and_review_flags_are_pinned(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        assert _reviewed_base_violations(text) == []
+
+    @pytest.mark.parametrize("literal", REVIEWED_BASE_LITERALS)
+    def test_deleting_reviewed_base_literal_reds_the_pin(self, literal):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace(literal, "")
+        assert mutated != text
+        assert literal in _reviewed_base_violations(mutated)
+
+    def test_head_ref_push_validation_and_quoting_are_pinned(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        assert _head_ref_push_violations(text) == []
+
+    @pytest.mark.parametrize("literal", HEAD_REF_PUSH_LITERALS)
+    def test_deleting_head_ref_push_literal_reds_the_pin(self, literal):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace(literal, "", 1)
+        assert mutated != text
+        assert literal in _head_ref_push_violations(mutated)
+
+    def test_old_unquoted_head_ref_push_reds_the_pin(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text + "\nRun `git push origin HEAD:<headRefName>`.\n"
+        assert "old unquoted PR head push literal present" in _head_ref_push_violations(
+            mutated
+        )
+
+    def test_moved_base_recovery_wording_is_pinned(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        assert _moved_base_recovery_violations(text) == []
+
+    def test_deleting_moved_base_recovery_clauses_reds(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        no_suffix = text.replace(MOVED_BASE_SUFFIX, "", 2)
+        assert no_suffix != text
+        problems = _moved_base_recovery_violations(no_suffix)
+        assert "reading-output moved_base recovery missing" in problems
+        assert "step8 review moved_base recovery missing" in problems
+        no_deny = text.replace(MOVED_BASE_DENY_CLAUSE, "", 1)
+        assert "step8 deny moved_base recovery missing" in _moved_base_recovery_violations(
+            no_deny
+        )
+        no_resume = text.replace(RESUME_MOVED_BASE_CLAUSE, "", 1)
+        assert "resume moved_base recovery missing" in _moved_base_recovery_violations(
+            no_resume
+        )
+        no_pointer = text.replace(RESUME_REVIEWED_BASE_POINTER, "", 1)
+        assert "resume reviewed-base pointer missing" in _moved_base_recovery_violations(
+            no_pointer
+        )
+
+    def test_item_slug_definition_and_branch_use_are_pinned(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        assert _item_slug_violations(text) == []
+
+    def test_item_slug_definition_and_branch_inversion_reds(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace(
+            "Define `<item-slug>` deterministically from `item_key` with a safe charset",
+            "Define `<item-slug>` from the item title",
+            1,
+        )
+        assert "step 4 missing item-slug literal" in " ".join(
+            _item_slug_violations(mutated)
+        )
+        deleted_slug = text.replace(ITEM_SLUG_LITERALS[2], "", 1)
+        assert deleted_slug != text
+        assert any(
+            "step 4 missing item-slug literal" in problem
+            for problem in _item_slug_violations(deleted_slug)
+        )
+        deleted_branch = text.replace(STEP4_BRANCH_EXISTS_LITERAL, "", 1)
+        assert deleted_branch != text
+        assert any(
+            "step 4 missing Check out existing branch literal" in problem
+            for problem in _item_slug_violations(deleted_branch)
+        )
+        mutated = text.replace(
+            '--branch auto-mode/<motion>-<item-slug> --worktree "<abs path>"',
+            '--branch <branch> --worktree "<abs path>"',
+            1,
+        )
+        problems = _item_slug_violations(mutated)
+        assert "old --branch <branch> placeholder present in step 5" in problems
+
+    def test_orchestrator_authored_placeholder_rule_is_pinned(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        assert _placeholder_rule_violations(text) == []
+
+    def test_inverting_placeholder_rule_reds(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace("is orchestrator-authored", "is repository-derived", 1)
+        assert ORCHESTRATOR_AUTHORED_LITERALS[0] in _placeholder_rule_violations(
+            mutated
+        )
+        mutated2 = text.replace(ORCHESTRATOR_AUTHORED_LITERALS[1], "", 1)
+        assert ORCHESTRATOR_AUTHORED_LITERALS[1] in _placeholder_rule_violations(
+            mutated2
+        )
+
+    def test_step6_has_no_duplicate_plan_path_sentence(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        assert _step6_duplicate_violations(text) == []
+
+    def test_appending_duplicate_step6_sentence_reds_the_pin(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace(
+            "park at row 1 only when no plan path can be recorded.\n",
+            "park at row 1 only when no plan path can be recorded. "
+            "Record the plan path with the same `job` call plus "
+            '`--stage planned --plan-path "<path>"`.\n',
+            1,
+        )
+        assert mutated != text
+        assert _step6_duplicate_violations(mutated)
+
+
+ORCHESTRATOR_TEXT_HEREDOC_BLOCK = (
+    'python3 "{plugin_root}/scripts/auto_mode.py" park --token <t> --item <key> '
+    '--needs owner --tried="$(cat <<\'PACT_AUTO_MODE_TEXT_EOF\'\n'
+    "<what was done, literally>\n"
+    "PACT_AUTO_MODE_TEXT_EOF\n"
+    ')" --recommendation="$(cat <<\'PACT_AUTO_MODE_TEXT_EOF\'\n'
+    "<what a person should do, literally>\n"
+    "PACT_AUTO_MODE_TEXT_EOF\n"
+    ')"'
+)
+EQUALS_FORM_LITERALS = (
+    'pass it in the equals form (`--flag="<text>"`) so text beginning with `-` is not parsed as an option',
+    'Pass it in the equals form (`--text="$(...)"`), which is required so answer text beginning with `-` is not parsed as an option',
+    'Pass `--title` in the equals form (`--title="$(...)"`), which is required so title text beginning with `-` is not parsed as an option',
+    'pass that file through a quoted command substitution in the equals form (`--title="$(cat "<path>")"`) so the shell never parses the title',
+    'answer --item <item> --text="$(cat <<\'PACT_AUTO_MODE_ANSWER_EOF\'',
+    'job --token <t> --item <item_key> --motion <motion> --stage planned --title="$(cat <<\'PACT_AUTO_MODE_TITLE_EOF\'',
+    'never as a plain double-quoted string — double quotes still expand backticks and `$(...)` and break on a literal quote; pass that text through a quoted heredoc or a file read (see step 3): pick a quoted delimiter line that does not occur in it (start from `PACT_AUTO_MODE_TEXT_EOF` and while any line equals it, append a suffix until none does)',
+    'Orchestrator-authored option text — the `--proposal`, `--tried` and `--recommendation` values — is passed in the equals form as a quoted-heredoc or file-read substitution, never as a plain double-quoted string: choose a quoted delimiter line that does not occur in the text (start from `PACT_AUTO_MODE_TEXT_EOF` and while any line equals it, append a suffix until none does), or write the text to a file with a file tool and pass `--flag="$(cat "<path>")"`.',
+    ORCHESTRATOR_TEXT_HEREDOC_BLOCK,
+    'with `--tried` and `--recommendation` passed in the shell-safe equals form of the orchestrator-authored option-text rule (quoted heredoc or file read; use `--needs owner` when no `boundary:` reason is present)',
+    'with `--tried` and `--recommendation` in the shell-safe equals form of the orchestrator-authored option-text rule (use `boundary` for a boundary refusal or boundary judgment, `owner` otherwise)',
+    '--text="$(cat "<path>")"',
+    '--title="$(cat "<path>")"',
+)
+FORBIDDEN_SEPARATE_TOKEN_FLAGS = (
+    '--text "$(',
+    '--title "$(',
+    '--proposal "',
+    '--tried "',
+    '--recommendation "',
+    '--reason "',
+)
+FORBIDDEN_PLAIN_QUOTED_TEXT_EXAMPLES = (
+    '--proposal="<one-line idea>"',
+    'select --proposal="<idea>"',
+    '--tried="<what was done>"',
+    '--recommendation="<what a person should do>"',
+)
+UNTRUSTED_TEXT_FLAG_RE = re.compile(
+    r"--(text|title|proposal|tried|recommendation)(?![A-Za-z0-9_-])(.?)"
+)
+PUBLISH_BEFORE_VERDICT_LITERALS = (
+    "its remediation commits (answer rows 8\u201310) are local, so publish the worktree HEAD to the PR head branch (Publish first below) after those commits and before the verify-only re-review round (row 11) or any review that produces the verdict, so the cold reviewer reviews the pushed head rather than an older live PR head",
+    "The reviewed head is the live PR head commit the final review covered \u2014 the commit `gh pr view <n> --json headRefOid` returns after the publish, which equals the worktree HEAD after a successful push.",
+)
+OLD_REVIEWED_HEAD_CLAIM = "peer-review actually reviewed after the publish"
+VERDICT_ORDER_CLAUSE = (
+    "before the verify-only re-review round (row 11) or any review that produces the verdict"
+)
+PUBLISH_FIRST_ANCHOR = "**Publish first.**"
+EXIT3_SENTENCE = (
+    "On any stop after `begin` while a lease is held, release the lease with `end --token <t>` before stopping (where `<t>` is the `token` from `begin`; before `begin` there is no lease to release), unless the error is `state_unwritable`; `end` does not read policy, so it works even when the policy is malformed or unreadable. On any exit 3: report `error` and `detail` and stop."
+)
+LEASE_RENEWAL_SENTENCE = (
+    "the review and gate calls refresh the lease as they write ledger rows, so the lease "
+    "TTL does not bound the loop"
+)
+OLD_EXIT3_LEASE_LOST = "the error is not `lease_lost` or `state_unwritable`"
+OLD_LEASE_ATTRIBUTION = "step 1's `heartbeat`"
+QUOTED_PATH_LITERALS = (
+    '--stage planned --plan-path "<path>"',
+    '--review-doc "<path>"',
+    '--worktree "<abs path>"',
+    '--pr <n> --stage implemented --worktree "<abs path>"',
+    'git -C "<path>" checkout --detach <head_sha>',
+    'git worktree remove --force "<path>"',
+    'git worktree add --detach "<path>" <head_sha>',
+    'git worktree add --detach "<main-checkout>/.worktrees/auto-mode-pr-<n>" <head_sha>',
+    "under the main checkout's `.worktrees/` directory as an absolute path",
+    '--text="$(cat "<path>")"',
+    '--title="$(cat "<path>")"',
+)
+UNQUOTED_PATH_FORMS = (
+    "--stage planned --plan-path <path>",
+    "--review-doc <path>",
+    "--worktree <abs path>",
+    "cat <path>",
+    "git -C .worktrees/auto-mode-pr-<n>",
+    "remove --force <path>",
+)
+
+
+def _equals_form_violations(text: str) -> list[str]:
+    problems = [literal for literal in EQUALS_FORM_LITERALS if literal not in text]
+    for token in FORBIDDEN_SEPARATE_TOKEN_FLAGS:
+        if token in text:
+            problems.append(f"separate-token flag form present: {token!r}")
+    for match in UNTRUSTED_TEXT_FLAG_RE.finditer(text):
+        if match.group(2) in ("=", "`", ""):
+            continue
+        problems.append(
+            f"untrusted-text flag is not in the equals form: {match.group(0)!r}"
+        )
+    for example in FORBIDDEN_PLAIN_QUOTED_TEXT_EXAMPLES:
+        if example in text:
+            problems.append(
+                f"old plain double-quoted option example present: {example!r}"
+            )
+    if text.count('--tried="$(cat <<\'PACT_AUTO_MODE_TEXT_EOF\'') != 1:
+        problems.append("park --tried heredoc example is not present once")
+    if text.count('--recommendation="$(cat <<\'PACT_AUTO_MODE_TEXT_EOF\'') != 1:
+        problems.append("park --recommendation heredoc example is not present once")
+    return problems
+
+
+def _publish_before_verdict_violations(text: str) -> list[str]:
+    problems = [
+        literal for literal in PUBLISH_BEFORE_VERDICT_LITERALS if literal not in text
+    ]
+    if OLD_REVIEWED_HEAD_CLAIM in text:
+        problems.append("old reviewed-head claim present")
+    block = _numbered_step(text, 8)
+    if VERDICT_ORDER_CLAUSE not in block or PUBLISH_FIRST_ANCHOR not in block:
+        problems.append("step 8 is missing the verdict-order or publish anchor")
+    elif block.index(VERDICT_ORDER_CLAUSE) > block.index(PUBLISH_FIRST_ANCHOR):
+        problems.append("publish-before-verdict sentence does not precede the Publish first bullet")
+    return problems
+
+
+def _exit3_and_lease_violations(text: str) -> list[str]:
+    problems: list[str] = []
+    exit3 = _line_containing(text, "On any exit 3:")
+    if EXIT3_SENTENCE not in exit3:
+        problems.append(EXIT3_SENTENCE)
+    if "lease_lost" in exit3:
+        problems.append("exit-3 sentence names lease_lost")
+    if OLD_EXIT3_LEASE_LOST in text:
+        problems.append("old exit-3 lease_lost exclusion present")
+    if "`state_unwritable`" not in exit3:
+        problems.append("exit-3 state_unwritable exception missing")
+    if "where `<t>` is the `token` from `begin`" not in exit3:
+        problems.append("exit-3 does not explain <t>")
+    if "before `begin` there is no lease to release" not in exit3:
+        problems.append("exit-3 does not state the before-begin case")
+    lease_line = _line_containing(text, "There is no automatic retry cap for this loop")
+    if LEASE_RENEWAL_SENTENCE not in lease_line:
+        problems.append(LEASE_RENEWAL_SENTENCE)
+    if OLD_LEASE_ATTRIBUTION in text:
+        problems.append("old step 1's heartbeat lease attribution present")
+    return problems
+
+
+def _quoted_path_violations(text: str) -> list[str]:
+    problems = [literal for literal in QUOTED_PATH_LITERALS if literal not in text]
+    for token in UNQUOTED_PATH_FORMS:
+        if token in text:
+            problems.append(f"unquoted path placeholder present: {token!r}")
+    if text.count('--review-doc "<path>"') != 11:
+        problems.append("--review-doc quoted placeholder count is not 11")
+    if text.count('--worktree "<abs path>"') != 2:
+        problems.append("--worktree quoted placeholder count is not 2")
+    if text.count('--stage planned --plan-path "<path>"') != 3:
+        problems.append("--plan-path quoted placeholder count is not 3")
+    return problems
+
+
+class TestRound5CommandPins:
+    def test_equals_form_requirement_and_flags_are_pinned(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        assert _equals_form_violations(text) == []
+
+    @pytest.mark.parametrize("literal", EQUALS_FORM_LITERALS)
+    def test_deleting_equals_form_literal_reds_the_pin(self, literal):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace(literal, "", 1)
+        assert mutated != text
+        assert literal in _equals_form_violations(mutated)
+
+    def test_reintroducing_separate_token_flag_form_reds(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text + '\nRun `select --proposal "<idea>"`.\n'
+        assert mutated != text
+        problems = _equals_form_violations(mutated)
+        assert any("separate-token flag form present" in p for p in problems)
+        assert any("not in the equals form" in p for p in problems)
+        reintroduced = text + '\nRun `select --proposal="<idea>"`.\n'
+        assert any(
+            "old plain double-quoted option example present" in p
+            for p in _equals_form_violations(reintroduced)
+        )
+        appended = text + '\nRun `answer --item issue:1 --text "$(cat <<\'EOF\'`.\n'
+        assert any("separate-token flag form present" in p for p in _equals_form_violations(appended))
+        assert any("not in the equals form" in p for p in _equals_form_violations(appended))
+        bare_title = text.replace(
+            '--title="$(cat <<\'PACT_AUTO_MODE_TITLE_EOF\'',
+            '--title "$(cat <<\'PACT_AUTO_MODE_TITLE_EOF\'',
+            1,
+        )
+        assert bare_title != text
+        assert any(
+            "not in the equals form" in p
+            for p in _equals_form_violations(bare_title)
+        )
+
+    def test_publish_before_verdict_and_reviewed_head_are_pinned(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        assert _publish_before_verdict_violations(text) == []
+
+    @pytest.mark.parametrize("literal", PUBLISH_BEFORE_VERDICT_LITERALS)
+    def test_deleting_publish_before_verdict_literal_reds(self, literal):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace(literal, "", 1)
+        assert mutated != text
+        assert literal in _publish_before_verdict_violations(mutated)
+
+    def test_inverting_reviewed_head_and_verdict_order_reds(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        old_claim = text.replace(
+            "The reviewed head is the live PR head commit the final review covered",
+            "The reviewed head is the live PR head commit peer-review actually reviewed after the publish",
+            1,
+        )
+        assert old_claim != text
+        problems = _publish_before_verdict_violations(old_claim)
+        assert PUBLISH_BEFORE_VERDICT_LITERALS[1] in problems
+        assert "old reviewed-head claim present" in problems
+        sentence = PUBLISH_BEFORE_VERDICT_LITERALS[0]
+        line = _line_containing(text, sentence)
+        moved = text.replace(line, line.replace(sentence, ""), 1)
+        lines = moved.splitlines()
+        pub_idx = next(i for i, ln in enumerate(lines) if PUBLISH_FIRST_ANCHOR in ln)
+        lines.insert(pub_idx + 1, sentence)
+        reordered = "\n".join(lines) + "\n"
+        assert any(
+            "does not precede the Publish first bullet" in p
+            for p in _publish_before_verdict_violations(reordered)
+        )
+
+    def test_exit3_and_lease_renewal_are_pinned(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        assert _exit3_and_lease_violations(text) == []
+
+    @pytest.mark.parametrize("literal", (EXIT3_SENTENCE, LEASE_RENEWAL_SENTENCE))
+    def test_deleting_exit3_or_lease_sentence_reds(self, literal):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace(literal, "", 1)
+        assert mutated != text
+        assert literal in _exit3_and_lease_violations(mutated)
+
+    def test_exit3_lease_lost_and_heartbeat_attribution_reds(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        lease_lost = text.replace(
+            "unless the error is `state_unwritable`",
+            "unless the error is not `lease_lost` or `state_unwritable`",
+            1,
+        )
+        assert lease_lost != text
+        problems = _exit3_and_lease_violations(lease_lost)
+        assert "exit-3 sentence names lease_lost" in problems
+        assert "old exit-3 lease_lost exclusion present" in problems
+        heartbeat = text.replace(
+            LEASE_RENEWAL_SENTENCE,
+            "step 1's `heartbeat` renews the lease, so the lease TTL does not bound the loop",
+            1,
+        )
+        assert heartbeat != text
+        problems = _exit3_and_lease_violations(heartbeat)
+        assert LEASE_RENEWAL_SENTENCE in problems
+        assert "old step 1's heartbeat lease attribution present" in problems
+        unexplained = text.replace(
+            "where `<t>` is the `token` from `begin`; before `begin` there is no lease to release",
+            "when one is held",
+            1,
+        )
+        assert unexplained != text
+        problems = _exit3_and_lease_violations(unexplained)
+        assert "exit-3 does not explain <t>" in problems
+        assert "exit-3 does not state the before-begin case" in problems
+
+    def test_quoted_path_placeholders_and_absolute_worktree_are_pinned(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        assert _quoted_path_violations(text) == []
+
+    @pytest.mark.parametrize("literal", QUOTED_PATH_LITERALS)
+    def test_deleting_quoted_path_literal_reds(self, literal):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace(literal, "")
+        assert mutated != text
+        assert literal in _quoted_path_violations(mutated)
+
+    def test_unquoting_path_placeholders_reds(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        unquoted_worktree = text.replace('--worktree "<abs path>"', "--worktree <abs path>")
+        assert unquoted_worktree != text
+        problems = _quoted_path_violations(unquoted_worktree)
+        assert '--worktree "<abs path>"' in problems
+        assert any("unquoted path placeholder present" in p for p in problems)
+        relative_worktree = text.replace(
+            'git worktree add --detach "<main-checkout>/.worktrees/auto-mode-pr-<n>" <head_sha>',
+            "git -C .worktrees/auto-mode-pr-<n> checkout --detach <head_sha>",
+            1,
+        )
+        problems = _quoted_path_violations(relative_worktree)
+        assert (
+            'git worktree add --detach "<main-checkout>/.worktrees/auto-mode-pr-<n>" <head_sha>'
+            in problems
+        )
+        assert any("git -C .worktrees/auto-mode-pr-<n>" in p for p in problems)
+        unquoted_cat = text.replace(
+            '--title="$(cat "<path>")"',
+            '--title="$(cat <path>)"',
+            1,
+        )
+        assert unquoted_cat != text
+        problems = _quoted_path_violations(unquoted_cat)
+        assert '--title="$(cat "<path>")"' in problems
+        assert any("cat <path>" in p for p in problems)
+        unquoted_review_doc = text.replace('--review-doc "<path>"', "--review-doc <path>")
+        problems = _quoted_path_violations(unquoted_review_doc)
+        assert '--review-doc "<path>"' in problems
+        assert any("unquoted path placeholder present" in p for p in problems)
+
+
+RESUME_FALLBACK_BULLET = (
+    "- No recognised `stage` — restart at plan-mode (step 6) in its worktree when one exists; "
+    "otherwise re-run the job from selection."
+)
+OLD_RESUME_FALLBACK_POINTER = "No recorded pointer"
+
+
+def _resume_section(text: str) -> str:
+    start = text.index("## Resume")
+    end = text.index("## Answer table", start)
+    return text[start:end]
+
+
+def _resume_fallback_violations(text: str) -> list[str]:
+    problems: list[str] = []
+    resume = _resume_section(text)
+    bullets = [line for line in resume.splitlines() if line.startswith("- ")]
+    if not bullets or bullets[-1] != RESUME_FALLBACK_BULLET:
+        problems.append(RESUME_FALLBACK_BULLET)
+    if OLD_RESUME_FALLBACK_POINTER in text:
+        problems.append("old 'No recorded pointer' wording present")
+    return problems
+
+
+class TestRound8CommandPins:
+    def test_resume_fallback_bullet_is_pinned_as_last_resume_bullet(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        assert _resume_fallback_violations(text) == []
+
+    def test_deleting_resume_fallback_bullet_reds_the_pin(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace(RESUME_FALLBACK_BULLET, "", 1)
+        assert mutated != text
+        assert RESUME_FALLBACK_BULLET in _resume_fallback_violations(mutated)
+
+    def test_reverting_resume_fallback_to_no_recorded_pointer_reds_the_pin(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace("No recognised `stage`", OLD_RESUME_FALLBACK_POINTER, 1)
+        assert mutated != text
+        problems = _resume_fallback_violations(mutated)
+        assert RESUME_FALLBACK_BULLET in problems
+        assert "old 'No recorded pointer' wording present" in problems
+
+    def test_appending_no_recorded_pointer_wording_reds_the_pin(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text + "\n- No recorded pointer — restart at plan-mode (step 6).\n"
+        assert "old 'No recorded pointer' wording present" in _resume_fallback_violations(
+            mutated
+        )
+
+    def test_moving_resume_fallback_above_reviewed_reds_the_last_bullet_pin(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        lines = text.splitlines()
+        idx = lines.index(RESUME_FALLBACK_BULLET)
+        bullet = lines.pop(idx)
+        reviewed = next(
+            i for i, line in enumerate(lines) if line.startswith("- `reviewed` —")
+        )
+        lines.insert(reviewed, bullet)
+        mutated = "\n".join(lines) + "\n"
+        assert mutated != text
+        assert RESUME_FALLBACK_BULLET in _resume_fallback_violations(mutated)
+
+
+ROUND9_STEP6_PRODUCED_LITERAL = (
+    "When plan-mode produces a plan, record that plan file's path with the same "
+    "`job` call plus `--stage planned --plan-path \"<path>\"` as soon as the plan "
+    "exists, before continuing to step 7."
+)
+ROUND9_STEP8_RECORD_LITERAL = (
+    "Record `stage: reviewed`, the PR number, the reviewed head, the reviewed base "
+    "and the review document path with the same `job` call plus `--stage reviewed "
+    "--pr <n> --head <reviewed-head> --base <reviewed-base> --review-doc \"<path>\"`."
+)
+ROUND9_STEP8_RECORD_RESUME_CLAUSE = (
+    "so the recorded `head_sha`, `base_sha` and `review_doc` stay current for resume"
+)
+OLD_REVIEWED_RECORD_NO_BASE = (
+    '--stage reviewed --pr <n> --head <reviewed-head> --review-doc "<path>"'
+)
+ROUND9_RESUME_PLANNED_LITERAL = (
+    "- `planned` — with a recorded `plan_path`, continue at step 7 with that plan; "
+    "with no `plan_path`, run step 6 (do not skip plan-mode) and record the plan "
+    "path when plan-mode produces one."
+)
+OLD_RESUME_PLANNED_LITERAL = "- `planned` — continue at step 7 with the recorded plan."
+ROUND9_RESUME_REVIEWED_RECORD_LITERALS = (
+    "record the new reviewed head and base with `job --stage reviewed --pr <n> "
+    "--head <reviewed-head> --base <reviewed-base> --review-doc \"<path>\"`",
+    "and record the review again with `job --stage reviewed --pr <n> --head "
+    "<reviewed-head> --base <reviewed-base> --review-doc \"<path>\"`",
+)
+OLD_RESUME_REVIEWED_RECORD_LITERALS = (
+    "record the new reviewed head with `job --stage reviewed --pr <n> "
+    "--head <reviewed-head> --review-doc \"<path>\"`",
+    "and record the review again with `job --stage reviewed --pr <n> "
+    "--head <reviewed-head> --review-doc \"<path>\"`",
+)
+OLD_RESUME_REVIEWED_BASE_POINTER = (
+    "`<reviewed-base>` is the base tip captured as in step 8"
+)
+OLD_RESUME_MOVED_BASE_CLAUSE = (
+    "when the base moved, capture the new base tip as `<reviewed-base>`, re-run "
+    "peer-review against the new base tip, then re-run `check` and `review` "
+    "passing `--base <reviewed-base>`"
+)
+ROUND9_COMMAND_REMOVED_SENTENCES = (
+    "the shipped `instruction-tests` check diffs against "
+    "`PACT_AUTO_MODE_BASE_SHA` rather than a local branch ref",
+    "For `check --main`, the base equals the tip, so the diff is empty and passes.",
+)
+ROUND9_CHANGELOG_INSTRUCTION_TESTS_LITERALS = (
+    "The former `instruction-tests` check is removed",
+    "removing it also drops the old check's non-`.md` fail-closed limitation",
+)
+ROUND9_CHANGELOG_POLICY_LITERALS = (
+    "with one check, `lint-gate`",
+    "`boundary_extra_paths` lists `docs/**` and `bench/**`",
+)
+OLD_CHANGELOG_INSTRUCTION_TESTS_CLAUSE = (
+    "fail-closed NUL-delimited `instruction-tests` check"
+)
+
+
+def _round9_step6_produced_plan_violations(text: str) -> list[str]:
+    if ROUND9_STEP6_PRODUCED_LITERAL in _numbered_step(text, 6):
+        return []
+    return ["step 6 produced-plan recording missing"]
+
+
+def _round9_step8_record_violations(text: str) -> list[str]:
+    block = _numbered_step(text, 8)
+    problems: list[str] = []
+    if ROUND9_STEP8_RECORD_LITERAL not in block:
+        problems.append("step 8 reviewed-base record missing")
+    if ROUND9_STEP8_RECORD_RESUME_CLAUSE not in block:
+        problems.append("step 8 recorded-fields resume clause missing")
+    if "Do this on every review, including a re-review" not in block:
+        problems.append("step 8 re-review record clause missing")
+    if OLD_REVIEWED_RECORD_NO_BASE in text:
+        problems.append("old reviewed record without --base present")
+    return problems
+
+
+def _round9_resume_planned_violations(text: str) -> list[str]:
+    problems: list[str] = []
+    if ROUND9_RESUME_PLANNED_LITERAL not in _resume_section(text):
+        problems.append("resume planned bullet missing")
+    if OLD_RESUME_PLANNED_LITERAL in text:
+        problems.append("old resume planned wording present")
+    return problems
+
+
+def _round9_resume_reviewed_violations(text: str) -> list[str]:
+    line = next(
+        (ln for ln in text.splitlines() if ln.startswith("- `reviewed` —")), ""
+    )
+    problems = [
+        literal
+        for literal in ROUND9_RESUME_REVIEWED_RECORD_LITERALS
+        if literal not in line
+    ]
+    for old in OLD_RESUME_REVIEWED_RECORD_LITERALS:
+        if old in text:
+            problems.append(f"old resume reviewed record wording present: {old!r}")
+    return problems
+
+
+def _round9_command_removed_instruction_tests_violations(text: str) -> list[str]:
+    problems: list[str] = []
+    if "instruction-tests" in text:
+        problems.append("instruction-tests wording present in command")
+    for sentence in ROUND9_COMMAND_REMOVED_SENTENCES:
+        if sentence in text:
+            problems.append(
+                f"removed instruction-tests sentence present: {sentence!r}"
+            )
+    return problems
+
+
+def _round9_changelog_violations(text: str) -> list[str]:
+    problems = [
+        f"CHANGELOG missing instruction-tests removal clause: {literal!r}"
+        for literal in ROUND9_CHANGELOG_INSTRUCTION_TESTS_LITERALS
+        if literal not in text
+    ]
+    problems.extend(
+        f"CHANGELOG missing policy clause: {literal!r}"
+        for literal in ROUND9_CHANGELOG_POLICY_LITERALS
+        if literal not in text
+    )
+    if OLD_CHANGELOG_INSTRUCTION_TESTS_CLAUSE in text:
+        problems.append("old CHANGELOG instruction-tests check claim present")
+    return problems
+
+
+class TestRound9CommandPins:
+    def test_step6_produced_plan_recording_is_pinned(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        assert _round9_step6_produced_plan_violations(text) == []
+        deleted = text.replace(ROUND9_STEP6_PRODUCED_LITERAL, "", 1)
+        assert deleted != text
+        assert "step 6 produced-plan recording missing" in (
+            _round9_step6_produced_plan_violations(deleted)
+        )
+        assert "step 6 --plan-path count is not 2" in _step6_duplicate_violations(
+            deleted
+        )
+
+    def test_step8_reviewed_base_record_is_pinned(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        assert _round9_step8_record_violations(text) == []
+        deleted = text.replace(ROUND9_STEP8_RECORD_LITERAL, "", 1)
+        assert deleted != text
+        assert "step 8 reviewed-base record missing" in _round9_step8_record_violations(
+            deleted
+        )
+        old_form = text + "\n" + OLD_REVIEWED_RECORD_NO_BASE + "\n"
+        assert "old reviewed record without --base present" in (
+            _round9_step8_record_violations(old_form)
+        )
+        no_base = text.replace(
+            ROUND9_STEP8_RECORD_LITERAL,
+            ROUND9_STEP8_RECORD_LITERAL.replace(" --base <reviewed-base>", ""),
+            1,
+        )
+        assert no_base != text
+        assert "step 8 reviewed-base record missing" in _round9_step8_record_violations(
+            no_base
+        )
+        no_clause = text.replace(ROUND9_STEP8_RECORD_RESUME_CLAUSE, "", 1)
+        assert no_clause != text
+        assert "step 8 recorded-fields resume clause missing" in (
+            _round9_step8_record_violations(no_clause)
+        )
+
+    def test_resume_planned_bullet_is_pinned(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        assert _round9_resume_planned_violations(text) == []
+        deleted = text.replace(ROUND9_RESUME_PLANNED_LITERAL, "", 1)
+        assert deleted != text
+        assert "resume planned bullet missing" in _round9_resume_planned_violations(
+            deleted
+        )
+        reverted = text.replace(
+            ROUND9_RESUME_PLANNED_LITERAL, OLD_RESUME_PLANNED_LITERAL, 1
+        )
+        assert reverted != text
+        problems = _round9_resume_planned_violations(reverted)
+        assert "resume planned bullet missing" in problems
+        assert "old resume planned wording present" in problems
+
+    def test_resume_reviewed_recorded_base_and_moved_base_wording_is_pinned(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        assert _moved_base_recovery_violations(text) == []
+        assert _round9_resume_reviewed_violations(text) == []
+        reverted_pointer = text.replace(
+            RESUME_REVIEWED_BASE_POINTER, OLD_RESUME_REVIEWED_BASE_POINTER, 1
+        )
+        assert reverted_pointer != text
+        assert "resume reviewed-base pointer missing" in (
+            _moved_base_recovery_violations(reverted_pointer)
+        )
+        reverted_clause = text.replace(
+            RESUME_MOVED_BASE_CLAUSE, OLD_RESUME_MOVED_BASE_CLAUSE, 1
+        )
+        assert reverted_clause != text
+        assert "resume moved_base recovery missing" in (
+            _moved_base_recovery_violations(reverted_clause)
+        )
+        for literal in ROUND9_RESUME_REVIEWED_RECORD_LITERALS:
+            deleted = text.replace(literal, "", 1)
+            assert deleted != text
+            assert literal in _round9_resume_reviewed_violations(deleted)
+        for old in OLD_RESUME_REVIEWED_RECORD_LITERALS:
+            appended = text + "\n" + old + "\n"
+            assert any(
+                "old resume reviewed record wording present" in p
+                for p in _round9_resume_reviewed_violations(appended)
+            )
+
+    def test_command_drops_instruction_tests_wording_and_removed_sentences(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        assert _round9_command_removed_instruction_tests_violations(text) == []
+        policy_line = _line_containing(
+            text, "Policy checks run with `PACT_AUTO_MODE_BASE_SHA`"
+        )
+        assert policy_line == (
+            "Policy checks run with `PACT_AUTO_MODE_BASE_SHA` and "
+            "`PACT_AUTO_MODE_HEAD_SHA` set to the base and head commits under test."
+        )
+        for sentence in ROUND9_COMMAND_REMOVED_SENTENCES:
+            reverted = text + "\n" + sentence + "\n"
+            assert sentence in reverted
+            assert any(
+                "removed instruction-tests sentence present" in p
+                for p in _round9_command_removed_instruction_tests_violations(reverted)
+            )
+        revived = text + "\nRun the `instruction-tests` check.\n"
+        assert (
+            "instruction-tests wording present in command"
+            in _round9_command_removed_instruction_tests_violations(revived)
+        )
+
+    def test_changelog_records_instruction_tests_removal_and_policy_facts(self):
+        changelog = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+        assert _round9_changelog_violations(changelog) == []
+        for literal in (
+            *ROUND9_CHANGELOG_INSTRUCTION_TESTS_LITERALS,
+            *ROUND9_CHANGELOG_POLICY_LITERALS,
+        ):
+            mutated = changelog.replace(literal, "", 1)
+            assert mutated != changelog
+            problems = _round9_changelog_violations(mutated)
+            assert any(literal in problem for problem in problems)
+        old_claim = changelog + "\n- " + OLD_CHANGELOG_INSTRUCTION_TESTS_CLAUSE + "\n"
+        assert (
+            "old CHANGELOG instruction-tests check claim present"
+            in _round9_changelog_violations(old_claim)
+        )
+
+
+ROUND16_RECORDED_BASE_STEP8_LITERALS = (
+    "`check --pr` exit 1 with `moved_base` — the resolved recorded reviewed base differs from the live base tip, and no receipt is written: mirror the moved-base recovery — capture the new base tip as `<reviewed-base>`, re-run peer-review against the new base tip, record the job again with `--stage reviewed --pr <n> --head <reviewed-head> --base <reviewed-base> --review-doc \"<path>\"`, then re-run `check` and `review`.",
+    "`check --pr` exit 1 with `missing_recorded_base` — the PR has job rows but no unambiguous valid 40-hex recorded base: capture the base branch's live tip as `<reviewed-base>` and record the job with `--stage reviewed --pr <n> --head <reviewed-head> --base <reviewed-base> --review-doc \"<path>\"` using the reviewed head from the last review, then re-run `check` and `review`; when no review has run yet, capture the base tip, run peer-review at the live PR head, then record the job and re-run `check` and `review`; when no valid base can be recorded (for example conflicting recorded bases across open jobs), park the item with `--needs owner` (see the park branch below).",
+    "`review --head` exit 1 with `missing_recorded_base` — no receipt is written: record the reviewed base on the job — capture the base branch's live tip as `<reviewed-base>` and record the job with `--stage reviewed --pr <n> --head <reviewed-head> --base <reviewed-base> --review-doc \"<path>\"` using the reviewed head from the last review (when no review has run yet, capture the base tip, run peer-review at the live PR head, then record) — then re-run `check` and `review`; when no valid base can be recorded (for example conflicting recorded bases across open jobs), park the item with `--needs owner` (see the park branch below).",
+)
+ROUND16_RECORDED_BASE_OUTPUT_LITERALS = (
+    "A `moved_base` or `missing_recorded_base` exit 1 writes no receipt: recover as in step 8 — capture or record the reviewed base on the job and re-run `check` and `review`, parking with `--needs owner` when no valid base can be recorded.",
+    "A `missing_recorded_base` exit 1 writes no receipt too: record the reviewed base on the job and re-run `check` and `review` as in step 8.",
+)
+ROUND16_RECORDED_BASE_LITERALS = (
+    *ROUND16_RECORDED_BASE_STEP8_LITERALS,
+    *ROUND16_RECORDED_BASE_OUTPUT_LITERALS,
+)
+
+
+def _round16_recorded_base_violations(text: str) -> list[str]:
+    problems: list[str] = []
+    step8 = _numbered_step(text, 8)
+    for literal in ROUND16_RECORDED_BASE_STEP8_LITERALS:
+        if literal not in step8:
+            problems.append(literal)
+    check_output_line = _line_containing(
+        text, "`check --pr` exit 1 with `check_failed` continues"
+    )
+    if ROUND16_RECORDED_BASE_OUTPUT_LITERALS[0] not in check_output_line:
+        problems.append(ROUND16_RECORDED_BASE_OUTPUT_LITERALS[0])
+    review_output_line = _line_containing(
+        text, "`review --head` exit 1 with `moved_head`"
+    )
+    if ROUND16_RECORDED_BASE_OUTPUT_LITERALS[1] not in review_output_line:
+        problems.append(ROUND16_RECORDED_BASE_OUTPUT_LITERALS[1])
+    return problems
+
+
+class TestRound16CommandPins:
+    def test_recorded_base_recovery_wording_is_pinned(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        for literal in ROUND16_RECORDED_BASE_LITERALS:
+            assert text.count(literal) == 1, literal
+        assert _round16_recorded_base_violations(text) == []
+
+    @pytest.mark.parametrize("literal", ROUND16_RECORDED_BASE_LITERALS)
+    def test_deleting_recorded_base_recovery_literal_reds(self, literal):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace(literal, "", 1)
+        assert mutated != text
+        assert literal in _round16_recorded_base_violations(mutated)
+
+
+def _round17_prose_violations(text: str) -> list[str]:
+    problems: list[str] = []
+    step4 = _numbered_step(text, 4)
+    if ROUND17_STEP4_LITERAL not in step4:
+        problems.append(ROUND17_STEP4_LITERAL)
+    step8 = _numbered_step(text, 8)
+    for literal in ROUND17_STEP8_LITERALS:
+        if literal not in step8:
+            problems.append(literal)
+    row5 = _answer_rows(text).get(5, {}).get("answer", "")
+    for literal in ROUND17_ROW5_LITERALS:
+        if literal not in row5:
+            problems.append(literal)
+    return problems
+
+
+class TestRound17CommandPins:
+    def test_first_publish_order_row5_and_step4_prose_is_pinned(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        for literal in ROUND17_PROSE_LITERALS:
+            assert text.count(literal) == 1, literal
+        assert _round17_prose_violations(text) == []
+
+    @pytest.mark.parametrize("literal", ROUND17_PROSE_LITERALS)
+    def test_deleting_round17_prose_literal_reds(self, literal):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace(literal, "", 1)
+        assert mutated != text
+        assert literal in _round17_prose_violations(mutated)
+
+
+ROUND18_EQUAL_HEAD_LITERAL = (
+    "When the worktree HEAD equals the live PR head (`gh pr view <n> --json headRefOid`), there is nothing to push: skip the fork and write-access check and continue read-only to record `stage: reviewed`, then run `check`, `review` and `gate`."
+)
+ROUND18_DIFFERS_HEAD_LITERAL = r'''When the worktree HEAD differs from the live PR head, establish the ancestry direction before pushing: read the live PR head (`live_head=$(gh pr view <n> --json headRefOid --jq .headRefOid)`) and run `git merge-base --is-ancestor "$live_head" HEAD`. When that check fails (non-zero: the worktree lacks the live PR head, or the histories diverged), do not push; fetch the live PR head as in step 4 (`git fetch origin refs/pull/<n>/head` or the PR's head ref); for a new-PR item keep the job branch checked out and move it to the live head (`git -C "<worktree>" checkout auto-mode/<motion>-<item-slug>`, then `git -C "<worktree>" reset --hard <live_head>`), while for a PR-sourced item check out the detached worktree at the live head (`git -C "<worktree>" checkout --detach <live_head>`), then re-run peer-review at the live PR head and `check` and `review` again with the new reviewed head. Only when `git merge-base --is-ancestor "$live_head" HEAD` succeeds — the worktree HEAD is ahead of the live PR head, from local commits made during review — does the publish apply: for a new-PR item, push the job branch from the job worktree (the job-branch push command above) and create the PR if peer-review has not (peer-review Step 2); for a PR-sourced item, read the PR head branch into a shell variable (`head_ref=$(gh pr view <n> --json headRefName --jq .headRefName)`) and validate it (`git check-ref-format --branch "$head_ref"`; when it fails, park the item with `--needs access` and end the job); reject before pushing a `head_ref` that equals the default branch name (`default_branch=$(gh repo view --json defaultBranchRef --jq .defaultBranchRef.name)`), is literally `HEAD`, or begins with `refs/` (a full ref such as `refs/heads/main` would make the refspec address the default branch), parking the item with `--needs access` and ending the job in each case; read the PR's head repository (`head_repo=$(gh pr view <n> --json headRepositoryOwner,headRepository --jq '"\(.headRepositoryOwner.login)/\(.headRepository.name)"')`) and compare it with the current repository's slug (`repo_slug=$(gh repo view --json nameWithOwner --jq .nameWithOwner)`): when `$head_repo` equals `$repo_slug`, the PR is from this repository — push the new commit to that branch with a quoted refspec, for example `git push origin "HEAD:$head_ref"`; if the push fails, or the PR comes from a fork or you lack write access, park the item with `--needs access` (see the park branch below) and end the job. Then read the live PR head (`gh pr view <n> --json headRefOid`) and confirm it equals the worktree HEAD; when it still differs (someone else pushed), fetch the live PR head as in step 4 (`git fetch origin refs/pull/<n>/head` or the PR's head ref); for a new-PR item keep the job branch checked out and move it to the live head (`git -C "<worktree>" checkout auto-mode/<motion>-<item-slug>`, then `git -C "<worktree>" reset --hard <live_head>`), while for a PR-sourced item check out the detached worktree at the live head (`git -C "<worktree>" checkout --detach <live_head>`), then re-run peer-review at the live PR head.'''
+ROUND18_FORK_GATE_LITERALS = (
+    ROUND18_EQUAL_HEAD_LITERAL,
+    ROUND18_DIFFERS_HEAD_LITERAL,
+)
+
+
+def _round18_fork_gate_violations(text: str) -> list[str]:
+    step8 = _numbered_step(text, 8)
+    return [literal for literal in ROUND18_FORK_GATE_LITERALS if literal not in step8]
+
+
+class TestRound18CommandPins:
+    def test_equal_head_read_only_and_differs_gate_prose_is_pinned(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        for literal in ROUND18_FORK_GATE_LITERALS:
+            assert text.count(literal) == 1, literal
+        assert _round18_fork_gate_violations(text) == []
+
+    @pytest.mark.parametrize("literal", ROUND18_FORK_GATE_LITERALS)
+    def test_deleting_round18_fork_gate_literal_reds(self, literal):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace(literal, "", 1)
+        assert mutated != text
+        assert literal in _round18_fork_gate_violations(mutated)
+
+
+ROUND19_ANCESTRY_LITERALS = (
+    "When the worktree HEAD differs from the live PR head, establish the ancestry direction before pushing: read the live PR head (`live_head=$(gh pr view <n> --json headRefOid --jq .headRefOid)`) and run `git merge-base --is-ancestor \"$live_head\" HEAD`.",
+    "When that check fails (non-zero: the worktree lacks the live PR head, or the histories diverged), do not push; fetch the live PR head as in step 4 (`git fetch origin refs/pull/<n>/head` or the PR's head ref); for a new-PR item keep the job branch checked out and move it to the live head (`git -C \"<worktree>\" checkout auto-mode/<motion>-<item-slug>`, then `git -C \"<worktree>\" reset --hard <live_head>`), while for a PR-sourced item check out the detached worktree at the live head (`git -C \"<worktree>\" checkout --detach <live_head>`), then re-run peer-review at the live PR head and `check` and `review` again with the new reviewed head.",
+    "Only when `git merge-base --is-ancestor \"$live_head\" HEAD` succeeds — the worktree HEAD is ahead of the live PR head, from local commits made during review — does the publish apply:",
+    "live_head=$(gh pr view <n> --json headRefOid --jq .headRefOid)",
+)
+ROUND19_REFSPEC_LITERALS = (
+    "default_branch=$(gh repo view --json defaultBranchRef --jq .defaultBranchRef.name)",
+    "equals the default branch name",
+    "is literally `HEAD`",
+    "begins with `refs/`",
+)
+ROUND19_ORDER_LITERAL = "before the review that produces the verdict"
+ROUND19_PUBLISH_LITERALS = (
+    ROUND19_ORDER_LITERAL,
+    *ROUND19_ANCESTRY_LITERALS,
+    *ROUND19_REFSPEC_LITERALS,
+)
+
+
+def _round19_publish_violations(text: str) -> list[str]:
+    step8 = _numbered_step(text, 8)
+    return [literal for literal in ROUND19_PUBLISH_LITERALS if literal not in step8]
+
+
+class TestRound19CommandPins:
+    def test_ancestry_refspec_and_order_prose_is_pinned(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        for literal in ROUND19_PUBLISH_LITERALS:
+            assert text.count(literal) == 1, literal
+        assert _round19_publish_violations(text) == []
+
+    @pytest.mark.parametrize("literal", ROUND19_PUBLISH_LITERALS)
+    def test_deleting_round19_publish_literal_reds(self, literal):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace(literal, "", 1)
+        assert mutated != text
+        assert literal in _round19_publish_violations(mutated)
+
+
+ROUND20_PREREQ_LITERALS = (
+    "The repository must provide `.pact/auto-mode.toml` on its default branch: the subcommands that evaluate policy read it there, and for those subcommands a missing or unreadable file exits 3 `policy_unreadable`. Its schema: required `schema_version` (must be `1`), `motions`, `open_pr_cap`, `trusted_authors`, `checks`, `judges`, `boundary_extra_paths` and `rules`; optional `security_source`, `security_label`, `motion_labels`, `climb_targets` and `main_red_local_checks`; an unknown key or invalid value exits 1 `policy_malformed`. The `.pact/auto-mode.toml` in the PACT-Plugin repository is the shipped example of the exact shapes.",
+    "For `policy_unreadable`, tell the owner the repository must provide that file on its default branch (schema: required `schema_version`, `motions`, `open_pr_cap`, `trusted_authors`, `checks`, `judges`, `boundary_extra_paths`, `rules`; optional `security_source`, `security_label`, `motion_labels`, `climb_targets`, `main_red_local_checks`; the PACT-Plugin repository's `.pact/auto-mode.toml` is the example).",
+)
+ROUND20_NEW_PR_ANCESTRY_LITERALS = (
+    "For a new-PR item, when no PR exists yet, push the job branch from the job worktree — for example `git push -u origin auto-mode/<motion>-<item-slug>` — and create the PR if peer-review has not (peer-review Step 2).",
+    "For a new-PR item whose PR already exists, and for a PR-sourced item (the worktree is detached at `head_sha`), check the live PR head before pushing.",
+    "does the publish apply: for a new-PR item, push the job branch from the job worktree (the job-branch push command above) and create the PR if peer-review has not (peer-review Step 2); for a PR-sourced item,",
+)
+ROUND20_PROSE_LITERALS = (
+    *ROUND20_PREREQ_LITERALS,
+    *ROUND20_NEW_PR_ANCESTRY_LITERALS,
+)
+
+
+def _round20_prose_violations(text: str) -> list[str]:
+    problems: list[str] = []
+    if ROUND20_PREREQ_LITERALS[0] not in text:
+        problems.append(ROUND20_PREREQ_LITERALS[0])
+    step1 = _numbered_step(text, 1)
+    if ROUND20_PREREQ_LITERALS[1] not in step1:
+        problems.append(ROUND20_PREREQ_LITERALS[1])
+    step8 = _numbered_step(text, 8)
+    for literal in ROUND20_NEW_PR_ANCESTRY_LITERALS:
+        if literal not in step8:
+            problems.append(literal)
+    return problems
+
+
+class TestRound20CommandPins:
+    def test_prereq_doc_and_new_pr_ancestry_prose_is_pinned(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        for literal in ROUND20_PROSE_LITERALS:
+            assert text.count(literal) == 1, literal
+        assert _round20_prose_violations(text) == []
+
+    @pytest.mark.parametrize("literal", ROUND20_PROSE_LITERALS)
+    def test_deleting_round20_prose_literal_reds(self, literal):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace(literal, "", 1)
+        assert mutated != text
+        assert literal in _round20_prose_violations(mutated)
+
+
+ROUND21_CHECK_MAIN_LITERALS = (
+    "`check --main` exit 1 whose `reasons` include `check_failed` means the local main checks ran and are red: record it and continue the run.",
+    "`check --main` exit 1 whose `reasons` include `lease_lost` or `policy_malformed` stops the run: report the detail, release the lease with `end --token <t>` when one is held, and stop.",
+)
+ROUND21_POLICY_UNREADABLE_LITERAL = "The `policy_unreadable` detail is the raw `gh` error: `.pact/auto-mode.toml` may be absent from the default branch or the token may lack access."
+ROUND21_PROSE_LITERALS = (
+    *ROUND21_CHECK_MAIN_LITERALS,
+    ROUND21_POLICY_UNREADABLE_LITERAL,
+)
+
+
+def _round21_prose_violations(text: str) -> list[str]:
+    problems: list[str] = []
+    check_main_line = _line_containing(
+        text, "`check --main` exit 1 whose `reasons` include "
+    )
+    for literal in ROUND21_CHECK_MAIN_LITERALS:
+        if literal not in check_main_line:
+            problems.append(literal)
+    step1 = _numbered_step(text, 1)
+    if ROUND21_POLICY_UNREADABLE_LITERAL not in step1:
+        problems.append(ROUND21_POLICY_UNREADABLE_LITERAL)
+    return problems
+
+
+class TestRound21CommandPins:
+    def test_check_main_and_policy_unreadable_prose_is_pinned(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        for literal in ROUND21_PROSE_LITERALS:
+            assert text.count(literal) == 1, literal
+        assert _round21_prose_violations(text) == []
+
+    @pytest.mark.parametrize("literal", ROUND21_PROSE_LITERALS)
+    def test_deleting_round21_prose_literal_reds(self, literal):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace(literal, "", 1)
+        assert mutated != text
+        assert literal in _round21_prose_violations(mutated)
+
+
+ROUND22_EXIT1_POLICY_MALFORMED_LITERAL = "Any policy-reading subcommand can exit 1 with `reasons` containing `policy_malformed` (for example `select`, which then carries no `action`): report the detail, release the lease with `end --token <t>` when one is held, and stop."
+ROUND22_EXIT1_LEASE_LOST_LITERAL = "Any token-holding subcommand can exit 1 with `reasons` containing `lease_lost` (`check --pr`, `check --head/--base`, `review`, `gate`, and the lease-token commands `job`, `park`, `job-end`, `heartbeat`, `end`; `check --main` has its own bullet below): a `lease_lost` exit 1 stops the run (a stopping limit: report the detail and stop)."
+ROUND22_EXIT1_LITERALS = (
+    ROUND22_EXIT1_POLICY_MALFORMED_LITERAL,
+    ROUND22_EXIT1_LEASE_LOST_LITERAL,
+)
+ROUND22_OLD_EXIT1_LITERAL = "Any policy-reading subcommand can exit 1 with `reasons` containing `lease_lost` or `policy_malformed` (for example `select`, which then carries no `action`, `check --pr`, `review`, or `gate`): a `lease_lost` exit 1 stops the run (a stopping limit: report the detail and stop), and a `policy_malformed` exit 1 reports the detail and stops."
+ROUND22_JOB_WEDGE_LITERALS = (
+    "`job` exit 1 whose `reasons` include `motion_disabled` or `cap_reached` while updating an already-open job (a resumed job, or a recorded job getting a stage update) means a policy edit disabled the job's motion or lowered `open_pr_cap`: `select` would resume that job on every run.",
+    "Run `park --token <t> --item <item_key> --needs owner --reason=\"<reasons>\"` with `--tried` and `--recommendation` in the shell-safe equals form, then `job-end --token <t> --job <job_id> --outcome parked --why \"<reasons>\"`, and loop back to step 3 to re-select instead of stopping — neither command reads policy.",
+    "A new job refused with those reasons is reported and ends the run at step 9.",
+)
+ROUND22_STEP2_LITERALS = (
+    "`check --main` exit 1 whose `reasons` include `check_failed` is local-check data (the checks ran and failed): record it and continue; the next `select` reads the recorded result.",
+    "A `check --main` exit 1 with `lease_lost` or `policy_malformed` stops the run: report the detail, release the lease with `end --token <t>` when one is held, and stop.",
+)
+ROUND22_STEP5_LITERAL = "A refusal (`reasons`) — report it and go to step 9, except `motion_disabled` or `cap_reached` on an already-open job: park the item and `job-end` the job with the reason, then loop back to step 3 to re-select as the exit-1 rules say."
+ROUND22_SLUG_LITERAL = "a collision surfaces as an existing branch that is not this item's own prior auto-mode branch, and answer table row 14 parks the item"
+ROUND22_PROSE_LITERALS = (
+    *ROUND22_EXIT1_LITERALS,
+    *ROUND22_JOB_WEDGE_LITERALS,
+    *ROUND22_STEP2_LITERALS,
+    ROUND22_STEP5_LITERAL,
+    ROUND22_SLUG_LITERAL,
+)
+
+
+def _round22_prose_violations(text: str) -> list[str]:
+    problems: list[str] = []
+    exit1_line = _line_containing(text, "exit 1 with `reasons` containing")
+    for literal in ROUND22_EXIT1_LITERALS:
+        if literal not in exit1_line:
+            problems.append(literal)
+    if ROUND22_OLD_EXIT1_LITERAL in text:
+        problems.append(ROUND22_OLD_EXIT1_LITERAL)
+    for literal in ROUND22_JOB_WEDGE_LITERALS:
+        if literal not in text:
+            problems.append(literal)
+    step2 = _numbered_step(text, 2)
+    for literal in ROUND22_STEP2_LITERALS:
+        if literal not in step2:
+            problems.append(literal)
+    step4 = _numbered_step(text, 4)
+    if ROUND22_SLUG_LITERAL not in step4:
+        problems.append(ROUND22_SLUG_LITERAL)
+    step5 = _numbered_step(text, 5)
+    if ROUND22_STEP5_LITERAL not in step5:
+        problems.append(ROUND22_STEP5_LITERAL)
+    return problems
+
+
+class TestRound22CommandPins:
+    def test_job_wedge_exit1_step2_and_slug_prose_is_pinned(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        for literal in ROUND22_PROSE_LITERALS:
+            assert text.count(literal) == 1, literal
+        assert _round22_prose_violations(text) == []
+
+    @pytest.mark.parametrize("literal", ROUND22_PROSE_LITERALS)
+    def test_deleting_round22_prose_literal_reds(self, literal):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace(literal, "", 1)
+        assert mutated != text
+        assert literal in _round22_prose_violations(mutated)
+
+    def test_old_combined_exit1_claim_reds(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace(
+            f"{ROUND22_EXIT1_POLICY_MALFORMED_LITERAL} "
+            f"{ROUND22_EXIT1_LEASE_LOST_LITERAL}",
+            ROUND22_OLD_EXIT1_LITERAL,
+            1,
+        )
+        assert mutated != text
+        assert ROUND22_OLD_EXIT1_LITERAL in _round22_prose_violations(mutated)
+
+
+ROUND29_LEASE_RELEASE_LITERALS = (
+    "- Any other argument, or a usage error (exit 2) — report the `detail`, release the lease with `end --token <t>` when one is held, and stop.",
+    "- exit 2 — command-line misuse; `error: \"usage\"` and `detail`: report them, release the lease with `end --token <t>` when one is held, and stop.",
+)
+ROUND29_RESUME_FETCH_CHECKOUT_LITERAL = (
+    "- `reviewed` — continue at step 8 from the publish step, then `check`; the recorded `head_sha` is the reviewed head (the live PR head recorded at the last review) and `<reviewed-base>` is the job's recorded `base_sha` (not a fresh read of the live base tip). If the worktree HEAD is ahead of the live PR head (a local unpublished commit), publish it as in step 8, re-run peer-review at the new head, then `check` and `review`, then record the new reviewed head and base with `job --stage reviewed --pr <n> --head <reviewed-head> --base <reviewed-base> --review-doc \"<path>\"`. When `review` must be re-run after a moved head or base: push a local unpublished worktree HEAD first, re-run peer-review at the new head, and re-run `check` and `review`; when the live PR head is a commit the worktree lacks, fetch the live PR head as in step 4 (`git fetch origin refs/pull/<n>/head` or the PR's head ref); for a new-PR item keep the job branch checked out and move it to the live head (`git -C \"<worktree>\" checkout auto-mode/<motion>-<item-slug>`, then `git -C \"<worktree>\" reset --hard <live_head>`), while for a PR-sourced item check out the detached worktree at the live head (`git -C \"<worktree>\" checkout --detach <live_head>`), then re-run peer-review at the live PR head (publishing any commits it makes); when the base moved — including when the job's recorded `base_sha` differs from the live base tip — treat it as `moved_base`: capture the new base tip as `<reviewed-base>`, re-run peer-review against the new base tip, record the job again with `--stage reviewed --pr <n> --head <reviewed-head> --base <reviewed-base> --review-doc \"<path>\"`, then re-run `check` and `review` passing `--base <reviewed-base>`; reuse the review-doc path from the job's `review_doc` field unless peer-review writes a new document, and record the review again with `job --stage reviewed --pr <n> --head <reviewed-head> --base <reviewed-base> --review-doc \"<path>\"`."
+)
+ROUND29_LEASE_RELEASE_CLAUSE = "release the lease with `end --token <t>` when one is held"
+ROUND29_FETCH_CHECKOUT_CLAUSE = "fetch the live PR head as in step 4 (`git fetch origin refs/pull/<n>/head` or the PR's head ref); for a new-PR item keep the job branch checked out and move it to the live head (`git -C \"<worktree>\" checkout auto-mode/<motion>-<item-slug>`, then `git -C \"<worktree>\" reset --hard <live_head>`), while for a PR-sourced item check out the detached worktree at the live head (`git -C \"<worktree>\" checkout --detach <live_head>`)"
+ROUND29_FETCH_CLAUSE = "fetch the live PR head as in step 4 (`git fetch origin refs/pull/<n>/head` or the PR's head ref)"
+ROUND29_NEW_PR_RECOVERY_CLAUSE = "for a new-PR item keep the job branch checked out and move it to the live head (`git -C \"<worktree>\" checkout auto-mode/<motion>-<item-slug>`, then `git -C \"<worktree>\" reset --hard <live_head>`)"
+ROUND29_PR_SOURCED_RECOVERY_CLAUSE = "while for a PR-sourced item check out the detached worktree at the live head (`git -C \"<worktree>\" checkout --detach <live_head>`)"
+ROUND29_LEASE_RELEASE_LINE_MARKERS = (
+    "- Any other argument, or a usage error (exit 2)",
+    "Any policy-reading subcommand can exit 1",
+    "`check --main` exit 1 whose `reasons` include `lease_lost`",
+    "- exit 2 — command-line misuse",
+    "A `check --main` exit 1 with `lease_lost`",
+)
+ROUND29_FETCH_CHECKOUT_LINE_MARKERS = (
+    "`review --head` exit 1 with `moved_head` or `moved_base` writes no receipt",
+    "**Publish first.**",
+    "review --token <t> --pr <n> --head <reviewed-head> --base <reviewed-base> --verdict",
+    "`deny` whose `reasons` include `moved_head` or `moved_base`",
+    "- `reviewed` — continue at step 8 from the publish step",
+)
+
+
+def _round29_lease_release_violations(text: str) -> list[str]:
+    problems: list[str] = []
+    for literal in ROUND29_LEASE_RELEASE_LITERALS:
+        if text.count(literal) != 1:
+            problems.append(f"lease-release bullet missing or repeated: {literal!r}")
+    for marker in ROUND29_LEASE_RELEASE_LINE_MARKERS:
+        line = _line_containing(text, marker)
+        if ROUND29_LEASE_RELEASE_CLAUSE not in line:
+            problems.append(f"lease-release clause missing on line: {marker!r}")
+    stop_line = _line_containing(text, "On any stop after `begin`")
+    if "release the lease with `end --token <t>` before stopping" not in stop_line:
+        problems.append("stop-after-begin lease-release rule missing")
+    return problems
+
+
+def _round29_fetch_checkout_violations(text: str) -> list[str]:
+    problems: list[str] = []
+    if text.count(ROUND29_RESUME_FETCH_CHECKOUT_LITERAL) != 1:
+        problems.append("resume reviewed fetch/checkout line missing or repeated")
+    if text.count(ROUND29_FETCH_CHECKOUT_CLAUSE) != 6:
+        problems.append("fetch/checkout clause count is not 6")
+    for marker in ROUND29_FETCH_CHECKOUT_LINE_MARKERS:
+        line = _line_containing(text, marker)
+        for clause in (
+            ROUND29_FETCH_CLAUSE,
+            ROUND29_NEW_PR_RECOVERY_CLAUSE,
+            ROUND29_PR_SOURCED_RECOVERY_CLAUSE,
+        ):
+            if clause not in line:
+                problems.append(
+                    f"recovery clause missing on line {marker!r}: {clause!r}"
+                )
+    return problems
+
+
+class TestRound29CommandPins:
+    def test_lease_release_and_fetch_checkout_prose_is_pinned(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        assert _round29_lease_release_violations(text) == []
+        assert _round29_fetch_checkout_violations(text) == []
+
+    @pytest.mark.parametrize("literal", ROUND29_LEASE_RELEASE_LITERALS)
+    def test_deleting_round29_lease_release_literal_reds(self, literal):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace(literal, "", 1)
+        assert mutated != text
+        assert _round29_lease_release_violations(mutated)
+
+    def test_deleting_round29_resume_fetch_literal_reds(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace(ROUND29_RESUME_FETCH_CHECKOUT_LITERAL, "", 1)
+        assert mutated != text
+        assert _round29_fetch_checkout_violations(mutated)
+
+    def test_deleting_fetch_checkout_clause_from_any_recovery_line_reds(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace(ROUND29_FETCH_CHECKOUT_CLAUSE, "", 1)
+        assert mutated != text
+        assert _round29_fetch_checkout_violations(mutated)
+
+    @pytest.mark.parametrize(
+        "clause",
+        (
+            ROUND29_FETCH_CLAUSE,
+            ROUND29_NEW_PR_RECOVERY_CLAUSE,
+            ROUND29_PR_SOURCED_RECOVERY_CLAUSE,
+        ),
+    )
+    def test_deleting_round29_branch_clause_reds(self, clause):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace(clause, "", 1)
+        assert mutated != text
+        assert _round29_fetch_checkout_violations(mutated)
+
+    def test_deleting_lease_release_clause_from_any_stop_line_reds(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace(ROUND29_LEASE_RELEASE_CLAUSE, "", 1)
+        assert mutated != text
+        assert _round29_lease_release_violations(mutated)
+
+
+ROUND36_STEP5_SAME_JOB_DEFINITION = (
+    'Where a later step says "the same `job` call", it means the call\'s '
+    "core fields (`--token`, `--item`, `--motion`, `--title`, `--worktree`) "
+    "plus the stage flags given in that step."
+)
+ROUND36_STEP5_OMITS_FLAGS = (
+    "All such calls update the existing job and omit `--opens-pr` and "
+    "`--branch` (the job keeps its recorded `opens_pr`: true for a new-PR "
+    "job, false for a PR-sourced job); `--opens-pr` on a PR-attached job "
+    "update, `--no-opens-pr` on a new-PR job update with no recorded PR, "
+    "and `--opens-pr` with `--pr` exit 2; a reviewed-stage call (`--stage "
+    "reviewed`) must omit `--opens-pr`."
+)
+ROUND36_REVIEWED_RECORD_OMITS = (
+    "The reviewed record omits `--opens-pr` and `--branch` (it updates the "
+    "existing job and keeps its recorded `opens_pr`: true for a new-PR job, "
+    "false for a PR-sourced job)."
+)
+ROUND36_RESUME_REVIEWED_OMITS = (
+    "Every reviewed-stage `job` record in this bullet omits `--opens-pr` and "
+    "`--branch` (it updates the existing job and keeps its recorded "
+    "`opens_pr`: true for a new-PR job, false for a PR-sourced job)."
+)
+ROUND36_REVIEWED_RECORD_LINE_MARKERS = (
+    "`review --head` exit 1 with `moved_head` or `moved_base` writes no receipt",
+    "Record `stage: reviewed`, the PR number, the reviewed head, the reviewed base",
+    "`check --pr` exit 1 with `moved_base` —",
+    "`check --pr` exit 1 with `missing_recorded_base` —",
+    "Run `python3 \"{plugin_root}/scripts/auto_mode.py\" review --token <t> --pr <n> --head <reviewed-head>",
+    "`review --head` exit 1 with `missing_recorded_base` —",
+    "`deny` whose `reasons` include `moved_head` or `moved_base` —",
+)
+
+
+def _round36_command_violations(text: str) -> list[str]:
+    problems: list[str] = []
+    step5 = _numbered_step(text, 5)
+    if ROUND36_STEP5_SAME_JOB_DEFINITION not in step5:
+        problems.append("step 5 same-job definition missing")
+    if ROUND36_STEP5_OMITS_FLAGS not in step5:
+        problems.append("step 5 same-job flag omission missing")
+    if text.count(ROUND36_REVIEWED_RECORD_OMITS) != 7:
+        problems.append("reviewed-record omission sentence count is not 7")
+    for marker in ROUND36_REVIEWED_RECORD_LINE_MARKERS:
+        line = _line_containing(text, marker)
+        if ROUND36_REVIEWED_RECORD_OMITS not in line:
+            problems.append(
+                f"reviewed-record omission missing on line: {marker!r}"
+            )
+    if text.count(ROUND36_RESUME_REVIEWED_OMITS) != 1:
+        problems.append("resume reviewed omission sentence missing or repeated")
+    resume_line = _line_containing(
+        text, "- `reviewed` — continue at step 8 from the publish step"
+    )
+    if ROUND36_RESUME_REVIEWED_OMITS not in resume_line:
+        problems.append("resume reviewed omission missing on reviewed bullet")
+    return problems
+
+
+class TestRound36CommandPins:
+    def test_round36_command_prose_is_pinned(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        assert _round36_command_violations(text) == []
+
+    def test_deleting_round36_step5_definition_reds(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace(ROUND36_STEP5_SAME_JOB_DEFINITION, "", 1)
+        assert mutated != text
+        assert "step 5 same-job definition missing" in (
+            _round36_command_violations(mutated)
+        )
+
+    def test_deleting_round36_step5_flag_omission_reds(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace(ROUND36_STEP5_OMITS_FLAGS, "", 1)
+        assert mutated != text
+        assert "step 5 same-job flag omission missing" in (
+            _round36_command_violations(mutated)
+        )
+
+    def test_deleting_round36_reviewed_record_omission_reds(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace(ROUND36_REVIEWED_RECORD_OMITS, "", 1)
+        assert mutated != text
+        assert "reviewed-record omission sentence count is not 7" in (
+            _round36_command_violations(mutated)
+        )
+
+    def test_deleting_round36_resume_omission_reds(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace(ROUND36_RESUME_REVIEWED_OMITS, "", 1)
+        assert mutated != text
+        assert "resume reviewed omission sentence missing or repeated" in (
+            _round36_command_violations(mutated)
+        )

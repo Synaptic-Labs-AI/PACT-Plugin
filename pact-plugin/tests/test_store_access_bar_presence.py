@@ -358,19 +358,22 @@ ALPHABET_FLOOR = frozenset(path for path in DECLARED_CARRIERS if path.endswith("
 # INSTRUCTION SURFACES THAT REACH THE STORE AND DO NOT HAVE TO CARRY THE BAR.
 # Keys are relative to `PLUGIN_DIR`. Values state the cause.
 #
-# EMPTY TODAY. THE RESULT THAT MADE IT EMPTY IS A FLOOR AND NOT A CENSUS, and
-# it is stated as the search that produced it: the tokens in `ROUTE_TOKENS`,
-# applied to `POPULATION_PATTERNS`, selected the markdown carriers and no other
-# file. THE COUNTS ARE NAMED BY THEIR CONSTANT RATHER THAN WRITTEN OUT, because
-# a written count goes stale on the day a token or a pattern is added, and the
-# stale form reads as a measurement.
+# A POPULATION EXEMPTION, NOT A ROUTE CARVE-OUT. A key belongs here only when
+# the file is not an instruction surface: the tokens in `ROUTE_TOKENS` reach it
+# through hits that are inert data rather than a route a reader could follow,
+# and the value states that cause. A file that reaches the store by a real
+# route needs the bar (DECLARED_CARRIERS), not an entry here; the entries are
+# kept honest by the can-do-work and stated-cause arms below.
+# THE SET GROWS BY CAUSE, NOT BY CONVENIENCE. An unplaced carrier is never an
+# inert-data hit, so it never qualifies.
 # A WIDER ALPHABET REACHES MORE. An eighteen-token set reaches two further
 # instruction surfaces, and the team-lead ruled those OUT on ACTIONABILITY: they
 # give an INTENT a reader cannot type, so the reader must open the memory skill
 # to learn the command, and the bar lives there. A file that gives a TYPEABLE
 # command is in.
-# SO DO NOT READ THIS EMPTINESS AS "NO OTHER FILE REACHES THE STORE". Read it
-# as "no file this alphabet selects lacks the bar".
+# SO DO NOT READ THIS SET AS "EVERY FILE THIS ALPHABET SELECTS CARRIES THE BAR".
+# Read it as "no file this alphabet selects lacks the bar except files whose
+# hits are inert data and whose cause is stated here".
 #
 # 🔴 DO NOT ADD AN ENTRY FOR A CARRIER THAT IS NOT PLACED YET. A placement gap
 # repaired with an exemption becomes a silent carve-out for a file the design
@@ -380,7 +383,22 @@ ALPHABET_FLOOR = frozenset(path for path in DECLARED_CARRIERS if path.endswith("
 # `commands/pin-memory.md` names `PACT_MEMORY_PINNED_END`, which is a region
 # marker inside CLAUDE.md and not a route to the store. No token above reaches
 # it, so it is a NON-MEMBER by a correct predicate.
-POPULATION_EXEMPTIONS: dict = {}
+POPULATION_EXEMPTIONS: dict = {
+    "scripts/auto_mode.py": (
+        "not an instruction surface: its three route-token hits are inert "
+        "data, not store routes — the R11 boundary classifier's globs list "
+        "pact-plugin/scripts/archive_pin.py and "
+        "pact-plugin/skills/pact-memory/scripts/**, and its gh issue/pr list "
+        "calls pass --limit. RESIDUAL BLIND SPOT (arm 3): this whole-file "
+        "exemption hides scripts/auto_mode.py from the token arms, so a "
+        "future store-reaching call added to this file would not be reported "
+        "by them. A NON_ROUTE_INVOCATIONS carve-out cannot replace this "
+        "entry: that map is file-global, and carving --limit would idle a "
+        "ROUTE_TOKEN (the must-do-work arm reddens) while carving "
+        "archive_pin.py would hide the tool's real name; re-check this file "
+        "whenever its route-token hits change."
+    ),
+}
 
 # EXACT INVOCATIONS THAT NAME A ROUTE TOKEN AND DO NOT REACH THE STORE.
 # Each is removed from a file's text before `ROUTE_TOKENS` is matched, so it
@@ -1454,9 +1472,11 @@ class TestEachStoreReachingSurfaceCarriesTheBar:
             f"store with no rule attached. Place the marked region from "
             f"{SOURCE_HOME}. 🔴 IF THE CAUSE IS THAT THE BLOCK IS NOT PLACED "
             f"THERE YET, REPORT IT AND LEAVE THE RED. Do NOT add the path to "
-            f"POPULATION_EXEMPTIONS: a placement gap repaired with an "
-            f"exemption is a silent carve-out for a file the design calls a "
-            f"genuine hole."
+            f"POPULATION_EXEMPTIONS: that set is only for files whose "
+            f"route-token hits are inert data rather than an instruction "
+            f"surface, with a stated cause, and a placement gap repaired "
+            f"with an exemption is a silent carve-out for a file the design "
+            f"calls a genuine hole."
         )
 
     def test_each_exemption_can_do_work(self):
