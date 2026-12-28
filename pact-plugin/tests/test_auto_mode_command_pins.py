@@ -2623,8 +2623,8 @@ class TestRound51CommandPins:
 
 
 ROUND56_GATE_EXIT3_SENTENCE = (
-    "`gate` fetches a locally absent live PR head itself before deciding, so a "
-    "`gate` exit 3 `ref_unreadable` means the live head could not be fetched at all."
+    "`gate` fetches a locally absent live PR head itself before deciding, so an "
+    "unfetchable live head still exits 3 `ref_unreadable`."
 )
 ROUND56_STEP4_HEAD_SENTENCE = (
     "`check --pr` does not fetch a PR head and exits 3 `ref_unreadable` while the "
@@ -2704,3 +2704,69 @@ class TestRound56CommandPins:
         assert "park --needs token missing access" in problems
         assert "old gate-never-fetches prose present" in problems
         assert "old park --needs boundary|owner token present" in problems
+
+
+ROUND57_OLD_GATE_EXIT3_SENTENCE = (
+    "`gate` fetches a locally absent live PR head itself before deciding, so a "
+    "`gate` exit 3 `ref_unreadable` means the live head could not be fetched at all."
+)
+ROUND57_CHANGELOG_CLAIMS = (
+    "and any other `workspace` value (for example `workspace = false`) fails closed as `unclassified`",
+    "where any changed peer's matching peer edge stays at the old version (a stale edge) fails closed as `unclassified`",
+    'and a balanced flow or quoted value followed by trailing content or an unclosed quote (for example `[x] x`, `[x] \'unclosed` or `"x" y`) fails closed as `unclassified`',
+    "(trailing whitespace or a space-separated `#` comment after a balanced flow also stays clean)",
+    "where a `[metadata.files]` key with no matching `[[package]]` fails closed as `unclassified`",
+)
+ROUND57_OLD_CHANGELOG_LITERALS = (
+    "whose matching peer edge stays at the old version (a stale edge) fails closed as `unclassified`",
+    "poetry `files` hashes (including the Poetry 1.x `[metadata.files]` table keyed by package name), uv.lock",
+    "stay clean in those positions, and a balanced importer inline flow metadata header",
+    "`gate` fetches a locally absent live PR head itself before deciding, so a `gate` exit 3 `ref_unreadable` means the live head could not be fetched at all.",
+)
+
+
+def _round57_changelog_violations(text: str) -> list[str]:
+    problems = [
+        f"R57 CHANGELOG claim missing or repeated: {literal}"
+        for literal in ROUND57_CHANGELOG_CLAIMS
+        if text.count(literal) != 1
+    ]
+    problems.extend(
+        f"old R57 CHANGELOG literal present: {literal}"
+        for literal in ROUND57_OLD_CHANGELOG_LITERALS
+        if literal in text
+    )
+    return problems
+
+
+class TestRound57CommandPins:
+    def test_doc57_1_one_way_gate_exit3_wording_is_pinned(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        assert ROUND56_GATE_EXIT3_SENTENCE in text
+        assert ROUND57_OLD_GATE_EXIT3_SENTENCE not in text
+        exit3_line = _line_containing(text, "A non-JSON exit 1 is unreadable too")
+        assert ROUND56_GATE_EXIT3_SENTENCE in exit3_line
+        assert "means the live head could not be fetched at all" not in text
+
+    def test_round57_changelog_claim_literals_are_pinned(self):
+        changelog = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+        assert _round57_changelog_violations(changelog) == []
+
+    @pytest.mark.parametrize("literal", ROUND57_CHANGELOG_CLAIMS)
+    def test_deleting_round57_changelog_claim_reds(self, literal):
+        changelog = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+        mutated = changelog.replace(literal, "", 1)
+        assert mutated != changelog
+        assert any(
+            literal in problem
+            for problem in _round57_changelog_violations(mutated)
+        )
+
+    def test_restoring_old_round57_changelog_literal_reds(self):
+        changelog = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+        for old_literal in ROUND57_OLD_CHANGELOG_LITERALS:
+            mutated = changelog + "\n" + old_literal + "\n"
+            assert any(
+                old_literal in problem
+                for problem in _round57_changelog_violations(mutated)
+            )

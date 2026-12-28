@@ -5999,3 +5999,256 @@ class TestRound51RemediationB:
             assert any(
                 entry[:2] == ["api", files_key] for entry in h.gh_log()
             ), h.gh_log()
+
+
+class TestRound57Remediation:
+    def _seed_job(self, h, **fields):
+        at = "2026-12-26T06:00:00Z"
+        h.state_dir.mkdir(parents=True, exist_ok=True)
+        row = {
+            "v": 1,
+            "event": "job",
+            "at": at,
+            "job_id": "j1",
+            "item_key": "issue:2",
+            "motion": "bugs",
+            "title": "T",
+            "opens_pr": False,
+            "stage": "implemented",
+            "pr": None,
+        }
+        row.update(fields)
+        path = h.state_dir / "ledger.jsonl"
+        path.write_text(json.dumps(row) + "\n", encoding="utf-8")
+        return row
+
+    def test_round57_blank_item_usage_errors(self, tmp_path):
+        repo, main_sha = _setup_repo(
+            tmp_path, _policy_text(motions='["bugs"]')
+        )
+        h = Harness(tmp_path, repo, _state(main_sha))
+        token, _ = _begin(h)
+        before = h.ledger_rows()
+        for blank in ("", " ", "   ", "\t"):
+            proc, payload = h.run(
+                "job", "--token", token, "--item", blank,
+                "--motion", "bugs", "--title", "T",
+            )
+            assert proc.returncode == 2, (blank, proc.stdout, proc.stderr)
+            assert payload["error"] == "usage", payload
+            assert "--item" in payload["detail"], payload
+            proc, payload = h.run(
+                "park", "--token", token, "--item", blank,
+                "--needs", "owner", "--tried", "t",
+                "--recommendation", "r",
+            )
+            assert proc.returncode == 2, (blank, proc.stdout, proc.stderr)
+            assert payload["error"] == "usage", payload
+            assert "--item" in payload["detail"], payload
+            proc, payload = h.run("answer", "--item", blank, "--text", "x")
+            assert proc.returncode == 2, (blank, proc.stdout, proc.stderr)
+            assert payload["error"] == "usage", payload
+            assert "--item" in payload["detail"], payload
+        assert h.ledger_rows() == before
+
+    def test_round57_unchanged_pr_update_skips_gh_fetch(self, tmp_path):
+        cases = (
+            (
+                {"opens_pr": True, "pr": 7},
+                ("--pr", "7", "--stage", "implemented"),
+                True,
+                7,
+            ),
+            (
+                {"opens_pr": False, "pr": 7},
+                (
+                    "--pr", "7", "--no-opens-pr",
+                    "--stage", "implemented",
+                ),
+                False,
+                7,
+            ),
+            (
+                {"opens_pr": True, "pr": 7},
+                (
+                    "--pr", "7", "--no-opens-pr",
+                    "--stage", "implemented",
+                ),
+                False,
+                7,
+            ),
+            (
+                {"opens_pr": True, "pr": None},
+                ("--stage", "implemented"),
+                True,
+                None,
+            ),
+        )
+        for index, (fields, extra, exp_opens, exp_pr) in enumerate(cases):
+            case_dir = tmp_path / f"case{index}"
+            case_dir.mkdir()
+            repo, main_sha = _setup_repo(
+                case_dir,
+                _policy_text(
+                    open_pr_cap=2, motions='["bugs", "backlog"]'
+                ),
+            )
+            h = Harness(case_dir, repo, _state(main_sha))
+            self._seed_job(h, **fields)
+            token, _ = _begin(h)
+            h.set_state(
+                _state(main_sha, fail_substrings=["pr list"])
+            )
+            before_rows = h.ledger_rows()
+            before_log = h.gh_log()
+            proc, payload = h.run(
+                "job", "--token", token, "--item", "issue:2", *extra
+            )
+            assert proc.returncode == 0, (
+                fields,
+                proc.stdout,
+                proc.stderr,
+            )
+            new_log = h.gh_log()[len(before_log):]
+            assert not any(
+                entry[:2] == ["pr", "list"] for entry in new_log
+            ), (fields, new_log)
+            rows = h.ledger_rows()
+            assert len(rows) == len(before_rows) + 1
+            latest = rows[-1]
+            assert latest["event"] == "job"
+            assert latest["stage"] == "implemented"
+            assert latest["opens_pr"] is exp_opens
+            assert latest["pr"] == exp_pr
+
+    def test_round57_changed_pr_update_still_fetches(self, tmp_path):
+        repo, main_sha = _setup_repo(
+            tmp_path,
+            _policy_text(open_pr_cap=2, motions='["bugs"]'),
+        )
+        h = Harness(tmp_path, repo, _state(main_sha))
+        self._seed_job(h, opens_pr=False, pr=7)
+        token, _ = _begin(h)
+        h.set_state(_state(main_sha, fail_substrings=["pr list"]))
+        before_rows = h.ledger_rows()
+        before_log = h.gh_log()
+        proc, payload = h.run(
+            "job", "--token", token, "--item", "issue:2", "--pr", "9"
+        )
+        assert proc.returncode == 3, (proc.stdout, proc.stderr)
+        assert payload["error"] == "gh_unreadable", payload
+        new_log = h.gh_log()[len(before_log):]
+        assert any(
+            entry[:2] == ["pr", "list"] for entry in new_log
+        ), new_log
+        assert h.ledger_rows() == before_rows
+
+    def test_round57_ledger_created_mode_0600(self, tmp_path):
+        repo, main_sha = _setup_repo(
+            tmp_path, _policy_text(motions='["bugs"]')
+        )
+        h = Harness(tmp_path, repo, _state(main_sha))
+        token, _ = _begin(h)
+        proc, payload = h.run(
+            "job", "--token", token, "--item", "issue:1",
+            "--motion", "bugs", "--title", "T",
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        ledger = h.state_dir / "ledger.jsonl"
+        assert (ledger.stat().st_mode & 0o777) == 0o600
+
+
+class TestRound57RemediationCli:
+    def test_round57_b_blank_item_rejected_in_job_park_answer(self, tmp_path):
+        policy = _policy_text(motions='["bugs"]')
+        repo, main_sha = _setup_repo(tmp_path, policy)
+        h = Harness(tmp_path, repo, _state(main_sha))
+        token, _ = _begin(h)
+        before = h.ledger_rows()
+        for value in ("", "   ", "\t"):
+            proc, payload = h.run(
+                "job", "--token", token, "--item", value, "--motion", "bugs",
+                "--title", "T", "--opens-pr",
+            )
+            assert proc.returncode == 2, (value, proc.stdout, proc.stderr)
+            assert payload["error"] == "usage", (value, payload)
+            proc, payload = h.run(
+                "park", "--token", token, "--item", value, "--needs", "boundary",
+                "--tried", "t", "--recommendation", "r",
+            )
+            assert proc.returncode == 2, (value, proc.stdout, proc.stderr)
+            assert payload["error"] == "usage", (value, payload)
+            proc, payload = h.run(
+                "answer", "--item", value, "--text", "proceed"
+            )
+            assert proc.returncode == 2, (value, proc.stdout, proc.stderr)
+            assert payload["error"] == "usage", (value, payload)
+        assert h.ledger_rows() == before
+
+        proc, created = h.run(
+            "job", "--token", token, "--item", "issue:1", "--motion", "bugs",
+            "--title", "T",
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        proc, parked = h.run(
+            "park", "--token", token, "--item", "issue:2", "--needs", "boundary",
+            "--tried", "t", "--recommendation", "r",
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert parked["parked"] is True
+        proc, answered = h.run("answer", "--item", "issue:1", "--text", "proceed")
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert answered is not None
+
+    def test_round57_b_job_update_skips_pr_list_when_no_cap_check(self, tmp_path):
+        policy = _policy_text(motions='["bugs"]')
+        repo, main_sha = _setup_repo(tmp_path, policy)
+        h = Harness(tmp_path, repo, _state(main_sha))
+        token, _ = _begin(h)
+        proc, created = h.run(
+            "job", "--token", token, "--item", "issue:3", "--motion", "bugs",
+            "--title", "T", "--pr", "12",
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        h.set_state(_state(main_sha, fail_substrings=["pr list"]))
+        if h.log_file.exists():
+            h.log_file.unlink()
+        proc, payload = h.run(
+            "job", "--token", token, "--item", "issue:3", "--stage", "reviewed",
+            "--pr", "12", "--head", "a" * 40, "--base", "b" * 40,
+            "--review-doc", "/tmp/review.md",
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert not any(entry[:2] == ["pr", "list"] for entry in h.gh_log()), h.gh_log()
+        proc, payload = h.run(
+            "job", "--token", token, "--item", "issue:3", "--title", "T2",
+            "--pr", "12",
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert not any(entry[:2] == ["pr", "list"] for entry in h.gh_log()), h.gh_log()
+
+    def test_round57_b_ledger_file_mode_0600(self, tmp_path):
+        old_umask = os.umask(0o022)
+        try:
+            for label, broaden in (("fresh", False), ("broad", True)):
+                case = tmp_path / label
+                case.mkdir()
+                repo, main_sha = _setup_repo(case)
+                h = Harness(case, repo, _state(main_sha))
+                if broaden:
+                    h.state_dir.mkdir(mode=0o755)
+                    os.chmod(h.state_dir, 0o755)
+                token, _ = _begin(h)
+                proc, _ = h.run(
+                    "job", "--token", token, "--item", "issue:1", "--motion",
+                    "bugs", "--title", "T",
+                )
+                assert proc.returncode == 0, (label, proc.stdout, proc.stderr)
+                ledger = h.state_dir / "ledger.jsonl"
+                assert ledger.exists(), label
+                assert (ledger.stat().st_mode & 0o777) == 0o600, (
+                    label,
+                    oct(ledger.stat().st_mode),
+                )
+        finally:
+            os.umask(old_umask)

@@ -77,6 +77,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import tomllib
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -1367,6 +1368,21 @@ def _lease_guard(state: dict, token: str, now: datetime | None = None) -> dict:
     return lease
 
 
+_LOCK_HELD = threading.local()
+
+
+def _lock_identity(root: Path) -> str:
+    return os.path.abspath(os.fspath(root))
+
+
+def _held_lock_identities() -> set[str]:
+    held = getattr(_LOCK_HELD, "roots", None)
+    if held is None:
+        held = set()
+        _LOCK_HELD.roots = held
+    return held
+
+
 def _locked(root: Path):
     """Context manager: create the state root/lock and hold LOCK_EX."""
 
@@ -1383,12 +1399,15 @@ def _locked(root: Path):
             except OSError as exc:
                 self._file.close()
                 raise FactError("state_unwritable", f"cannot lock state: {exc}")
+            self._identity = _lock_identity(root)
+            _held_lock_identities().add(self._identity)
             return self
 
         def __exit__(self, exc_type, exc, tb):
             try:
                 fcntl.flock(self._file.fileno(), fcntl.LOCK_UN)
             finally:
+                _held_lock_identities().discard(self._identity)
                 self._file.close()
             return False
 
@@ -1417,8 +1436,17 @@ def _write_state_unlocked(root: Path, state: dict) -> None:
 
 
 def _append_ledger_unlocked(root: Path, row: dict) -> None:
+    fd = None
     try:
-        with open(root / "ledger.jsonl", "a", encoding="utf-8") as handle:
+        fd = os.open(
+            root / "ledger.jsonl",
+            os.O_WRONLY | os.O_CREAT | os.O_APPEND,
+            0o600,
+        )
+        os.fchmod(fd, 0o600)
+        handle = os.fdopen(fd, "a", encoding="utf-8")
+        fd = None
+        with handle:
             handle.write(json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n")
             handle.flush()
             os.fsync(handle.fileno())
@@ -1426,9 +1454,15 @@ def _append_ledger_unlocked(root: Path, row: dict) -> None:
         raise FactError("state_unwritable", f"ledger.jsonl row is not UTF-8 encodable: {exc}")
     except OSError as exc:
         raise FactError("state_unwritable", f"cannot append to ledger.jsonl: {exc}")
+    finally:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
 
 
-def read_ledger(root: Path) -> list[dict]:
+def _read_ledger_unlocked(root: Path) -> list[dict]:
     path = root / "ledger.jsonl"
     try:
         text = path.read_text(encoding="utf-8")
@@ -1461,6 +1495,34 @@ def read_ledger(root: Path) -> list[dict]:
             raise FactError("ledger_corrupt", f"ledger.jsonl line {lineno}: malformed row")
         rows.append(row)
     return rows
+
+
+def read_ledger(root: Path) -> list[dict]:
+    if _lock_identity(root) in _held_lock_identities():
+        return _read_ledger_unlocked(root)
+    lock_path = root / "lock"
+    while True:
+        try:
+            fd = os.open(lock_path, os.O_RDONLY)
+        except FileNotFoundError:
+            rows = _read_ledger_unlocked(root)
+            if not lock_path.exists():
+                return rows
+            continue
+        except OSError:
+            return _read_ledger_unlocked(root)
+        try:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_SH)
+            except OSError:
+                return _read_ledger_unlocked(root)
+            return _read_ledger_unlocked(root)
+        finally:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+            os.close(fd)
 
 
 def _record_rows_with_lease(root: Path, token: str, rows, *, now: datetime | None = None) -> None:
@@ -5638,11 +5700,10 @@ def _inline_dep_source(spec):
                 continue
             fields[key] = value
     if "workspace" in spec:
-        workspace = spec["workspace"]
-        if not isinstance(workspace, bool):
-            bad = True
-        elif workspace:
+        if spec["workspace"] is True:
             fields["workspace"] = True
+        else:
+            bad = True
     if not any(
         key in fields
         for key in ("git", "url", "path", "registry", "source", "workspace")
@@ -6317,10 +6378,12 @@ def _pnpm_peer_key_change_edge_present(
                     for peer in old_peers
                     if old_peers[peer] != new_peers[peer]
                 ]
-                if len(changed) != 1:
+                if not changed:
                     continue
-                peer = changed[0].lower()
-                if peer in old_deps or peer in new_deps:
+                if any(
+                    peer.lower() in old_deps or peer.lower() in new_deps
+                    for peer in changed
+                ):
                     return True
     return False
 
@@ -9730,31 +9793,58 @@ def _pnpm_value_identity(value: str):
     return True, version, patch_sources
 
 
+def _pnpm_quoted_end(text: str, index: int) -> int:
+    quote = text[index]
+    index += 1
+    length = len(text)
+    while index < length:
+        cur = text[index]
+        if quote == '"' and cur == "\\":
+            index += 2
+            continue
+        if cur == quote:
+            if (
+                quote == "'"
+                and index + 1 < length
+                and text[index + 1] == "'"
+            ):
+                index += 2
+                continue
+            return index + 1
+        index += 1
+    return -1
+
+
+def _pnpm_trailing_comment_ok(rest: str) -> bool:
+    if not rest.strip():
+        return True
+    stripped = rest.lstrip(" ")
+    return stripped != rest and stripped.startswith("#")
+
+
 def _pnpm_resolution_balance_ok(inner: str) -> bool:
+    text = inner.strip()
+    if not text:
+        return True
+    length = len(text)
+    if text[0] in ("'", '"'):
+        end = _pnpm_quoted_end(text, 0)
+        if end == -1:
+            return False
+        if _pnpm_trailing_comment_ok(text[end:]):
+            return True
+        if not text[end:].lstrip().startswith((":", ",")):
+            return False
+    starts_flow = text[0] in "{["
     stack: list[str] = []
     index = 0
-    length = len(inner)
     while index < length:
-        char = inner[index]
+        char = text[index]
         if char in ("'", '"'):
-            quote = char
-            index += 1
-            while index < length:
-                cur = inner[index]
-                if quote == '"' and cur == "\\":
-                    index += 2
-                    continue
-                if cur == quote:
-                    if (
-                        quote == "'"
-                        and index + 1 < length
-                        and inner[index + 1] == "'"
-                    ):
-                        index += 2
-                        continue
-                    index += 1
-                    break
-                index += 1
+            end = _pnpm_quoted_end(text, index)
+            if end == -1:
+                return False
+            index = end
             continue
         if char in "{[":
             stack.append(char)
@@ -9767,6 +9857,8 @@ def _pnpm_resolution_balance_ok(inner: str) -> bool:
                 return False
             stack.pop()
         index += 1
+        if starts_flow and not stack:
+            return _pnpm_trailing_comment_ok(text[index:])
     return not stack
 
 
@@ -12523,6 +12615,7 @@ def _parse_poetry_lock_content(text: str, *, uv: bool = False):
     pairs = _DependencyPairs()
     bad = False
     metadata_files: dict[str, list[str]] = {}
+    matched_metadata_keys: set[str] = set()
     if uv:
         pairs.uv_artifact_provenance = True
         uv_version = doc.get("version")
@@ -12659,6 +12752,8 @@ def _parse_poetry_lock_content(text: str, *, uv: bool = False):
                 or size < 0
             ):
                 bad = True
+        if key in metadata_files:
+            matched_metadata_keys.add(key)
         for digest in metadata_files.get(key, []):
             if digest not in files_hashes:
                 files_hashes.append(digest)
@@ -12684,6 +12779,8 @@ def _parse_poetry_lock_content(text: str, *, uv: bool = False):
             pairs.record_source(key, parsed, artifact_source)
         for digest in files_hashes:
             pairs.record_hash(key, parsed, digest)
+    if any(key not in matched_metadata_keys for key in metadata_files):
+        bad = True
     return pairs, bad
 
 
@@ -13943,6 +14040,8 @@ def cmd_job(ctx: Context, args):
         if not candidate or not _is_sha(candidate):
             raise UsageError("--head must be a full 40-hex commit SHA")
         provided_head = candidate.lower()
+    if not isinstance(args.item, str) or not args.item.strip():
+        raise UsageError("--item must be non-empty")
     if args.review_doc is not None and (
         not isinstance(args.review_doc, str) or not args.review_doc.strip()
     ):
@@ -14001,8 +14100,24 @@ def cmd_job(ctx: Context, args):
             "creating a job requires --motion and a non-empty --title"
         )
     _record_rows_with_lease(root, args.token, [])
+    if existing_before_job is None:
+        prelock_needs_cap_check = bool(args.opens_pr) or args.pr is not None
+    else:
+        existing_opens_pr = bool(existing_before_job.get("opens_pr"))
+        existing_pr = existing_before_job.get("pr")
+        requested_opens_pr = (
+            bool(args.opens_pr)
+            if args.opens_pr is not None
+            else existing_opens_pr
+        )
+        requested_pr = (
+            args.pr if args.pr is not None else existing_pr
+        )
+        prelock_needs_cap_check = (
+            requested_opens_pr and not existing_opens_pr
+        ) or (requested_pr != existing_pr)
     prefetched_open_prs = None
-    if args.opens_pr or args.pr is not None:
+    if prelock_needs_cap_check:
         prefetched_open_prs = _fetch_open_prs(ctx.repo)
     with _locked(root):
         now = utcnow()
@@ -14508,6 +14623,8 @@ def cmd_gate(ctx: Context, args):
 
 
 def cmd_park(ctx: Context, args):
+    if not isinstance(args.item, str) or not args.item.strip():
+        raise UsageError("--item must be non-empty")
     root = ctx.state_root()
     now = utcnow()
     with _locked(root):
@@ -14531,6 +14648,8 @@ def cmd_park(ctx: Context, args):
 
 
 def cmd_answer(ctx: Context, args):
+    if not isinstance(args.item, str) or not args.item.strip():
+        raise UsageError("--item must be non-empty")
     root = ctx.state_root()
     with _locked(root):
         ledger = read_ledger(root)
