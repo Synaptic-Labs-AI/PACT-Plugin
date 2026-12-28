@@ -33143,9 +33143,7 @@ class TestRound54RemediationB:
             (wrapped_old, wrapped_hash_change),
             (wrapped_hash_change, wrapped_old),
         ):
-            classes = self._classify("requirements.txt", left, right)
-            assert "major_updates" in classes, classes
-            assert "unclassified" not in classes, classes
+            assert self._classify("requirements.txt", left, right) == []
         classes = self._classify("requirements.txt", wrapped_old, wrapped_major)
         assert "major_updates" in classes, classes
         assert "unclassified" not in classes, classes
@@ -33273,3 +33271,730 @@ class TestRound54RemediationB:
                 if reference.search(path.read_text(encoding="utf-8"))
             ]
             assert hits == [], (name, hits)
+
+
+class TestRound55Remediation:
+    def _classify(self, path, old, new):
+        return auto_mode.classify_boundary(
+            _content_facts(path, old, new), _policy()
+        )
+
+    def _lock9(self, body):
+        return "lockfileVersion: '9.0'\n" + body
+
+    def test_round55_importer_block_meta_child_balance(self):
+        def importer_lock(field, value):
+            return self._lock9(
+                "importers:\n"
+                "  .:\n"
+                "    dependencies:\n"
+                "      foo:\n"
+                "        specifier: ^1.0.0\n"
+                "        version: 1.0.0\n"
+                f"    {field}:\n"
+                "      foo:\n"
+                f"        injected: {value}\n"
+                "packages:\n"
+                "  foo@1.0.0: {}\n"
+            )
+
+        for field in ("dependenciesMeta", "peerDependenciesMeta"):
+            good = importer_lock(field, "true")
+            assert auto_mode._parse_pnpm_content(good)[1] is False
+            assert self._classify("pnpm-lock.yaml", good, good) == []
+            for value in ("[x", "{a: 1", "true}"):
+                bad = importer_lock(field, value)
+                assert auto_mode._parse_pnpm_content(bad)[1] is True, (
+                    field,
+                    value,
+                )
+                assert self._classify(
+                    "pnpm-lock.yaml", bad, bad
+                ) == ["unclassified"], (field, value)
+                for left, right in ((good, bad), (bad, good)):
+                    classes = self._classify("pnpm-lock.yaml", left, right)
+                    assert "unclassified" in classes, (field, value, classes)
+            for value in ("true", "[x]", "{a: [x]}"):
+                valid = importer_lock(field, value)
+                assert auto_mode._parse_pnpm_content(valid)[1] is False, (
+                    field,
+                    value,
+                )
+                assert self._classify("pnpm-lock.yaml", valid, valid) == []
+
+    def test_round55_flow_meta_recursive_balance(self):
+        for section in ("packages", "snapshots"):
+            for field in ("dependenciesMeta", "peerDependenciesMeta"):
+                def flow_lock(value):
+                    return self._lock9(
+                        f"{section}:\n"
+                        "  foo@1.0.0:\n"
+                        f"    {field}: {value}\n"
+                    )
+
+                good = flow_lock("{bar: {injected: true}}")
+                assert auto_mode._parse_pnpm_content(good)[1] is False
+                assert self._classify("pnpm-lock.yaml", good, good) == []
+                for value in (
+                    "{bar: {injected: true}}}",
+                    "{bar: {injected: {a: 1}}",
+                    "{bar: {injected: {a: [x}}}}",
+                    "{bar: {a: [x}}",
+                    "{bar: {a: x]}",
+                    "{bar: {a: {b: [x}}",
+                ):
+                    bad = flow_lock(value)
+                    assert auto_mode._parse_pnpm_content(bad)[1] is True, (
+                        section,
+                        field,
+                        value,
+                    )
+                    assert self._classify(
+                        "pnpm-lock.yaml", bad, bad
+                    ) == ["unclassified"], (section, field, value)
+                    for left, right in ((good, bad), (bad, good)):
+                        classes = self._classify("pnpm-lock.yaml", left, right)
+                        assert "unclassified" in classes, (
+                            section,
+                            field,
+                            value,
+                            classes,
+                        )
+                for value in (
+                    "{bar: {injected: true}}",
+                    "{bar: {injected: {a: [x]}}}",
+                    "{bar: {a: {b: [x]}}}",
+                    "{bar: [x]}",
+                ):
+                    valid = flow_lock(value)
+                    assert auto_mode._parse_pnpm_content(valid)[1] is False, (
+                        section,
+                        field,
+                        value,
+                    )
+                    assert self._classify(
+                        "pnpm-lock.yaml", valid, valid
+                    ) == [], (section, field, value)
+
+    def test_round55_requirements_continuation_joining(self):
+        wrapped_old = "flask==2.0.1 \\\n    --hash=sha256:aaa\n"
+        wrapped_patch = "flask==2.0.2 \\\n    --hash=sha256:bbb\n"
+        wrapped_hash = "flask==2.0.1 \\\n    --hash=sha256:bbb\n"
+        wrapped_major = "flask==3.0.0 \\\n    --hash=sha256:aaa\n"
+        for text, expected in (
+            (wrapped_old, "2.0.1"),
+            (wrapped_patch, "2.0.2"),
+            (wrapped_hash, "2.0.1"),
+        ):
+            pairs, bad = auto_mode._parse_manifest_content(
+                text, "requirements"
+            )
+            assert bad is False and pairs == {"flask": [expected]}
+        for left, right in (
+            (wrapped_old, wrapped_patch),
+            (wrapped_patch, wrapped_old),
+            (wrapped_old, wrapped_hash),
+            (wrapped_hash, wrapped_old),
+        ):
+            assert self._classify("requirements.txt", left, right) == []
+        classes = self._classify("requirements.txt", wrapped_old, wrapped_major)
+        assert "major_updates" in classes, classes
+        assert "unclassified" not in classes, classes
+
+        for tail in (
+            "--unknown=1",
+            "--hash sha256:abc",
+            "--hash=sha256:abc extra",
+            "--install-option",
+            "--global-option",
+            "garbage",
+            "garbage==9.0.0",
+        ):
+            text = f"flask==2.0.1 \\\n    {tail}\n"
+            assert auto_mode._parse_manifest_content(
+                text, "requirements"
+            ) == ({}, True), tail
+            for left, right in (
+                (wrapped_old, text),
+                (text, wrapped_old),
+            ):
+                classes = self._classify("requirements.txt", left, right)
+                assert "unclassified" in classes, (tail, classes)
+
+        pairs, bad = auto_mode._parse_manifest_content(
+            "flask==2.0.0\\\n.post1\n", "requirements"
+        )
+        assert bad is False and pairs == {"flask": ["2.0.0.post1"]}
+        assert "-post1" not in pairs
+
+        constraints = (
+            Path(__file__).resolve().parents[2] / "bench" / "constraints.txt"
+        )
+        pairs, bad = auto_mode._parse_manifest_content(
+            constraints.read_text(encoding="utf-8"), "requirements"
+        )
+        assert bad is False
+        for name in ("colorama", "packaging", "pytest", "pyyaml", "pip"):
+            assert name in pairs, name
+
+    def test_round55_workspace_quote_hide_and_nested_flow_merge(self):
+        clean = "dependencies:\n  foo: ^1.0.0\n"
+        bad_docs = (
+            "it's: &a value\n",
+            'it"s: &a value\n',
+            "it's: *a\n",
+            "it's: !tag value\n",
+            "it's: &b\n  dependencies:\n    foo: ^2.0.0\n",
+            "outer:\n  it's: &a value\n",
+            "outer:\n  - it's: &a value\n",
+            "outer: {it's: &a value}\n",
+            "custom: {<<: {dependencies: {foo: ^2.0.0}}}\n",
+            "base: [{<<: {dependencies: {foo: ^2.0.0}}}]\n",
+            "base: {inner: {<<: {dependencies: {foo: ^2.0.0}}}}\n",
+            "base:\n  inner: {<<: {dependencies: {foo: ^2.0.0}}}\n",
+            "base:\n  - {<<: {dependencies: {foo: ^2.0.0}}}\n",
+        )
+        for text in bad_docs:
+            assert auto_mode._parse_pnpm_workspace_content(text)[1] is True, text
+            assert self._classify(
+                "pnpm-workspace.yaml", text, text
+            ) == ["unclassified"], text
+            for left, right in ((clean, text), (text, clean)):
+                classes = self._classify(
+                    "pnpm-workspace.yaml", left, right
+                )
+                assert "unclassified" in classes, (text, classes)
+        for text in (
+            'foo: "a & b"\n',
+            "foo: 'a & b'\n",
+            'workspaceExtras:\n  quoted: "a & b *c !d"\n',
+            'workspaceExtras:\n  note: "it\'s & ok"\n',
+            "foo: 'a {<<: x} b'\n",
+            'foo: "a {<<: x} b"\n',
+            "workspaceExtras:\n  ratio: a*b!c&d\n",
+            "dependencies:\n  foo: ^1.0.0\n",
+            "catalog:\n  foo: ^1.0.0\n",
+        ):
+            assert auto_mode._parse_pnpm_workspace_content(text)[1] is False, text
+            assert self._classify(
+                "pnpm-workspace.yaml", text, text
+            ) == [], text
+
+    def test_round55_line_manifest_single_bom_strip(self):
+        cases = (
+            ("requirements.txt", "flask==2.0.1\n", "requirements", {"flask": ["2.0.1"]}),
+            (
+                "go.mod",
+                "module example.com/x\nrequire foo v1.0.0\n",
+                "go_mod",
+                {"foo": ["1.0.0"]},
+            ),
+            ("go.sum", "foo v1.0.0 h1:abc\n", "go_sum", {"foo": ["1.0.0"]}),
+        )
+        for path, plain, kind, expected in cases:
+            assert auto_mode._parse_manifest_content(
+                plain, kind, path
+            ) == (expected, False)
+            assert auto_mode._parse_manifest_content(
+                "\ufeff" + plain, kind, path
+            ) == (expected, False)
+            assert auto_mode._parse_manifest_content(
+                "\ufeff\ufeff" + plain, kind, path
+            )[1] is True
+            assert self._classify(path, plain, "\ufeff" + plain) == []
+            for left, right in (
+                (plain, "\ufeff\ufeff" + plain),
+                ("\ufeff\ufeff" + plain, plain),
+            ):
+                assert self._classify(path, left, right) == ["unclassified"]
+        assert auto_mode._parse_manifest_content(
+            "flask==2.0.1\n\ufeffwerkzeug==2.0.1\n", "requirements"
+        )[1] is True
+
+    def test_round55_marker_tail_option_validation(self):
+        accepted = (
+            "flask==2.0.1 ; python_version >= '3.8'",
+            "flask==2.0.1 ; python_version >= '3.8' --hash=sha256:abc",
+            "flask==2.0.1 ; python_version >= '3.8' --hash=sha256:abc --hash=sha256:def",
+            "flask==2.0.1 ; python_version >= '3.8' --global-option=--build-option",
+            "flask==2.0.1 ; python_version >= '3.8' --install-option --prefix=/x",
+            "flask==2.0.1 ; extra == '--hash='",
+            "flask==2.0.1 ; extra == 'foo' and python_version >= '3.8'",
+            "flask==2.0.1 ; python_version >= '3.8' extra",
+        )
+        for line in accepted:
+            assert auto_mode._parse_manifest_line(line, "requirements") == (
+                [("flask", "2.0.1")],
+                True,
+            ), line
+            assert auto_mode._parse_requirement_item(line) == (
+                [("flask", "2.0.1")],
+                True,
+            ), line
+        rejected = (
+            "flask==2.0.1 ; python_version >= '3.8' --hash=",
+            "flask==2.0.1 ; python_version >= '3.8' --no-binary=:all:",
+            "flask==2.0.1 ; python_version >= '3.8' --hash sha256:abc",
+            "flask==2.0.1 ; python_version >= '3.8' --hash=sha256:abc extra",
+            "flask==2.0.1 ; python_version >= '3.8' --install-option",
+            "flask==2.0.1 ; python_version >= '3.8' --global-option",
+        )
+        for line in rejected:
+            assert auto_mode._parse_manifest_line(
+                line, "requirements"
+            ) == ([], False), line
+            assert auto_mode._parse_requirement_item(line) == ([], False), line
+        old = "flask==2.0.1 ; python_version >= '3.8' --hash=sha256:aaa\n"
+        new = "flask==2.0.1 ; python_version >= '3.8' --hash=sha256:bbb\n"
+        assert self._classify("requirements.txt", old, new) == []
+        bad_doc = "flask==2.0.1 ; python_version >= '3.8' --hash=\n"
+        assert self._classify(
+            "requirements.txt", old, bad_doc
+        ) == ["unclassified"]
+
+    def test_round55_stack_dependency_path_casefold(self):
+        for path in (
+            "PYPROJECT.TOML",
+            "pyproject.toml",
+            "Requirements/foo.txt",
+            "Requirements/FOO.TXT",
+            "Cargo.toml",
+            "Cargo.Lock",
+            "Pipfile",
+            "Pipfile.lock",
+            "constraints-ci.in",
+            "Requirements/dev/base.in",
+        ):
+            assert auto_mode._is_stack_dependency_path(path) is True, path
+        for path in (
+            "BENCH/tasks/x/fixture/requirements.txt",
+            "bench/tasks/x/fixture/PYPROJECT.TOML",
+            "bench/tasks/x/fixture/requirements/base.txt",
+        ):
+            assert auto_mode._is_stack_dependency_path(path) is False, path
+        policy = _policy(motions=["stack"])
+        for path in ("PYPROJECT.TOML", "Requirements/foo.txt", "Cargo.toml"):
+            candidate = {
+                "kind": "pr",
+                "number": 9,
+                "labels": [],
+                "author": "michael-wojcik",
+                "owned": False,
+                "files": [path],
+            }
+            assert auto_mode.classify_motion(candidate, policy) == [
+                "stack"
+            ], path
+        bench_policy = _policy(motions=["backlog", "stack"])
+        candidate["files"] = ["BENCH/tasks/x/fixture/requirements.txt"]
+        assert auto_mode.classify_motion(candidate, bench_policy) == ["backlog"]
+
+
+class TestRound55RemediationB:
+    def _classify(self, path, old, new):
+        return auto_mode.classify_boundary(
+            _content_facts(path, old, new), _policy()
+        )
+
+    def _lock9(self, body):
+        return "lockfileVersion: '9.0'\n" + body
+
+    def test_round55_b_importer_block_meta_child_balance(self):
+        base = (
+            "lockfileVersion: '9.0'\n"
+            "importers:\n  .:\n    dependencies:\n"
+            "      foo:\n        specifier: ^1.0.0\n        version: 1.0.0\n"
+            "    {field}:\n      foo:\n        injected: true\n"
+            "packages:\n  foo@1.0.0:\n"
+            "    resolution: {{integrity: sha512-x}}\n"
+        )
+        for field in ("dependenciesMeta", "peerDependenciesMeta"):
+            good = base.format(field=field)
+            assert auto_mode._parse_pnpm_content(good)[1] is False, field
+            assert self._classify("pnpm-lock.yaml", good, good) == [], field
+            for value in ("[x", "{a: 1", "true}"):
+                bad = good.replace(
+                    "injected: true", f"injected: {value}"
+                )
+                assert auto_mode._parse_pnpm_content(bad)[1] is True, (
+                    field,
+                    value,
+                )
+                assert self._classify(
+                    "pnpm-lock.yaml", bad, bad
+                ) == ["unclassified"], (field, value)
+                for left, right in ((good, bad), (bad, good)):
+                    classes = self._classify(
+                        "pnpm-lock.yaml", left, right
+                    )
+                    assert "unclassified" in classes, (
+                        field,
+                        value,
+                        classes,
+                    )
+            for value in ("[x]", "{a: 1}", "{a: [x]}"):
+                valid = good.replace(
+                    "injected: true", f"injected: {value}"
+                )
+                assert auto_mode._parse_pnpm_content(valid)[1] is False, (
+                    field,
+                    value,
+                )
+                assert self._classify(
+                    "pnpm-lock.yaml", valid, valid
+                ) == [], (field, value)
+
+    def test_round55_b_flow_meta_recursive_balance(self):
+        def lock(section, field, value):
+            return (
+                "lockfileVersion: '9.0'\n"
+                f"{section}:\n  foo@1.0.0:\n    {field}: {value}\n"
+            )
+
+        valid_values = (
+            "{bar: {injected: true}}",
+            "{bar: {injected: {a: 1}}}",
+            "{a: [x]}",
+            "{bar: {injected: {a: [x]}}}",
+        )
+        bad_values = (
+            "{bar: {injected: true}}}",
+            "{bar: {injected: {a: 1}}",
+            "{a: [x",
+            "{a: x]",
+            "{a: {b: [x}",
+            "{bar: {injected: {a: [x}}}}",
+            "{bar: {injected: [x}}",
+        )
+        for section in ("packages", "snapshots"):
+            for field in ("dependenciesMeta", "peerDependenciesMeta"):
+                good = lock(section, field, "{bar: {injected: true}}")
+                assert auto_mode._parse_pnpm_content(good)[1] is False, (
+                    section,
+                    field,
+                )
+                assert self._classify("pnpm-lock.yaml", good, good) == []
+                for value in valid_values:
+                    text = lock(section, field, value)
+                    assert auto_mode._parse_pnpm_content(text)[1] is False, (
+                        section,
+                        field,
+                        value,
+                    )
+                    assert self._classify(
+                        "pnpm-lock.yaml", text, text
+                    ) == [], (section, field, value)
+                for value in bad_values:
+                    text = lock(section, field, value)
+                    assert auto_mode._parse_pnpm_content(text)[1] is True, (
+                        section,
+                        field,
+                        value,
+                    )
+                    assert self._classify(
+                        "pnpm-lock.yaml", text, text
+                    ) == ["unclassified"], (section, field, value)
+                    for left, right in ((good, text), (text, good)):
+                        classes = self._classify(
+                            "pnpm-lock.yaml", left, right
+                        )
+                        assert "unclassified" in classes, (
+                            section,
+                            field,
+                            value,
+                            classes,
+                        )
+
+    def test_round55_b_wrapped_requirements_continuations(self):
+        wrapped_valid = "flask==2.0.1 \\\n    --hash=sha256:abc\n"
+        inline_valid = "flask==2.0.1 --hash=sha256:abc\n"
+        for text in (wrapped_valid, inline_valid):
+            pairs, bad = auto_mode._parse_manifest_content(
+                text, "requirements"
+            )
+            assert bad is False and dict(pairs) == {
+                "flask": ["2.0.1"]
+            }, text
+            assert getattr(pairs, "source_tables", {}) == {}, text
+            assert self._classify("requirements.txt", text, text) == []
+
+        wrapped_lines = {
+            "old": "flask==2.0.1 \\\n    --hash=sha256:aaa\n",
+            "patch_same": "flask==2.0.2 \\\n    --hash=sha256:aaa\n",
+            "patch_refreshed": "flask==2.0.2 \\\n    --hash=sha256:bbb\n",
+            "hash_change": "flask==2.0.1 \\\n    --hash=sha256:bbb\n",
+            "major": "flask==3.0.0 \\\n    --hash=sha256:ccc\n",
+            "inline_old": "flask==2.0.1 --hash=sha256:aaa\n",
+            "inline_patch_same": "flask==2.0.2 --hash=sha256:aaa\n",
+            "inline_patch_refreshed": (
+                "flask==2.0.2 --hash=sha256:bbb\n"
+            ),
+            "inline_hash_change": (
+                "flask==2.0.1 --hash=sha256:bbb\n"
+            ),
+            "inline_major": "flask==3.0.0 --hash=sha256:ccc\n",
+        }
+        for name in ("patch_same", "patch_refreshed", "hash_change"):
+            for left, right in (
+                (wrapped_lines["old"], wrapped_lines[name]),
+                (wrapped_lines[name], wrapped_lines["old"]),
+            ):
+                assert self._classify(
+                    "requirements.txt", left, right
+                ) == [], name
+            inline_name = "inline_" + name
+            assert self._classify(
+                "requirements.txt",
+                wrapped_lines["old"],
+                wrapped_lines[name],
+            ) == self._classify(
+                "requirements.txt",
+                wrapped_lines["inline_old"],
+                wrapped_lines[inline_name],
+            ), name
+        classes = self._classify(
+            "requirements.txt",
+            wrapped_lines["old"],
+            wrapped_lines["major"],
+        )
+        assert "major_updates" in classes, classes
+        assert "unclassified" not in classes, classes
+        assert classes == self._classify(
+            "requirements.txt",
+            wrapped_lines["inline_old"],
+            wrapped_lines["inline_major"],
+        )
+
+        malformed_wrapped = (
+            "flask==2.0.1 \\\n    --unknown=1\n",
+            "flask==2.0.1 \\\n    --hash sha256:abc\n",
+            "flask==2.0.1 \\\n    --hash=sha256:abc garbage\n",
+            "flask==2.0.1 \\\n    --global-option\n",
+            "flask==2.0.1 \\\n    --hash=\n",
+            "flask==2.0.1 \\\n    garbage\n",
+            "flask==2.0.1 \\\n    garbage==9.0.0\n",
+        )
+        for text in malformed_wrapped:
+            pairs, bad = auto_mode._parse_manifest_content(
+                text, "requirements"
+            )
+            assert bad is True, text
+            assert dict(pairs) == {}, text
+            for left, right in (
+                (inline_valid, text),
+                (text, inline_valid),
+            ):
+                classes = self._classify("requirements.txt", left, right)
+                assert "unclassified" in classes, (text, classes)
+
+        wrapped_post = "flask==2.0.0\\\n.post1\n"
+        inline_post = "flask==2.0.0.post1\n"
+        for text in (wrapped_post, inline_post):
+            pairs, bad = auto_mode._parse_manifest_content(
+                text, "requirements"
+            )
+            assert bad is False, text
+            assert dict(pairs) == {"flask": ["2.0.0.post1"]}, text
+            assert "-post1" not in pairs, text
+        old_plain = "flask==2.0.0\n"
+        assert self._classify(
+            "requirements.txt", old_plain, wrapped_post
+        ) == self._classify("requirements.txt", old_plain, inline_post)
+        assert self._classify(
+            "requirements.txt", wrapped_post, wrapped_post
+        ) == []
+
+        bench = (
+            Path(__file__).resolve().parents[2] / "bench/constraints.txt"
+        )
+        assert bench.is_file()
+        bench_text = bench.read_text(encoding="utf-8")
+        bench_pairs, bench_bad = auto_mode._parse_manifest_content(
+            bench_text, "requirements"
+        )
+        assert bench_bad is False
+        assert {"colorama", "pytest", "pyyaml", "pip"} <= set(bench_pairs)
+        assert (
+            getattr(bench_pairs, "source_tables", {}).get(
+                "requirements.options"
+            )
+            is None
+        )
+        bench_classes = self._classify(
+            "bench/constraints.txt", bench_text, bench_text
+        )
+        assert "unclassified" not in bench_classes, bench_classes
+        assert "major_updates" not in bench_classes, bench_classes
+
+    def test_round55_b_workspace_quote_hide_and_nested_flow_merge(self):
+        clean = "dependencies:\n  foo: ^1.0.0\n"
+        for text in (
+            "workspaceExtras:\n  note: R&D\n  path: packages/*\n",
+            'workspaceExtras:\n  quoted: "a & b *c !d"\n',
+            "workspaceExtras:\n  note: \"it's &a *b !c\"\n",
+            "workspaceExtras:\n  - 'packages/*'\n",
+            "onlyBuiltDependencies:\n- esbuild\n",
+        ):
+            assert auto_mode._parse_pnpm_workspace_content(text)[1] is False, text
+            assert self._classify("pnpm-workspace.yaml", text, text) == [], text
+
+        bad_docs = {
+            "mid-quote-anchor": "it's: &a value\n",
+            "mid-quote-alias": 'it"s: *a\n',
+            "mid-quote-tag": "it's: !tag value\n",
+            "mid-quote-flow-alias": "it's: {dependencies: *b}\n",
+            "nested-flow-merge": (
+                "custom: {<<: {dependencies: {foo: ^2.0.0}}}\n"
+            ),
+            "nested-flow-merge-deep": (
+                "custom: {bar: {<<: {dependencies: {foo: ^2.0.0}}}}\n"
+            ),
+            "workspace-extras-flow-merge": (
+                "workspaceExtras: {<<: {dependencies: {foo: ^2.0.0}}}\n"
+            ),
+            "flow-sequence-merge": (
+                "custom: [{<<: {dependencies: {foo: ^2.0.0}}}]\n"
+            ),
+            "block-sequence-flow-merge": (
+                "custom:\n  - {<<: {dependencies: {foo: ^2.0.0}}}\n"
+            ),
+        }
+        for label, text in bad_docs.items():
+            assert auto_mode._parse_pnpm_workspace_content(text)[1] is True, (
+                label,
+            )
+            assert self._classify(
+                "pnpm-workspace.yaml", text, text
+            ) == ["unclassified"], label
+            for left, right in ((clean, text), (text, clean)):
+                classes = self._classify("pnpm-workspace.yaml", left, right)
+                assert "unclassified" in classes, (label, classes)
+
+    def test_round55_b_double_bom_line_manifests_fail_closed(self):
+        samples = (
+            ("requirements", "requirements.txt", "flask==2.0.1\n"),
+            (
+                "go_mod",
+                "go.mod",
+                "module example.com/m\n\ngo 1.22\n\n"
+                "require github.com/foo/bar v2.0.0\n",
+            ),
+            ("go_sum", "go.sum", "github.com/foo/bar v2.0.0 h1:abc=\n"),
+        )
+        for kind, path, sample in samples:
+            plain_pairs, plain_bad = auto_mode._parse_manifest_content(
+                sample, kind
+            )
+            assert plain_bad is False and plain_pairs, (kind, path)
+            single = "\ufeff" + sample
+            single_pairs, single_bad = auto_mode._parse_manifest_content(
+                single, kind
+            )
+            assert single_bad is False and single_pairs == plain_pairs, kind
+            assert self._classify(path, single, single) == [], kind
+            for left, right in (
+                (sample, single),
+                (single, sample),
+            ):
+                assert self._classify(path, left, right) == [], kind
+            double = "\ufeff\ufeff" + sample
+            assert auto_mode._parse_manifest_content(double, kind)[1] is True, (
+                kind,
+            )
+            assert self._classify(path, double, double) == [
+                "unclassified"
+            ], kind
+            for left, right in (
+                (sample, double),
+                (double, sample),
+            ):
+                classes = self._classify(path, left, right)
+                assert "unclassified" in classes, (kind, classes)
+
+    def test_round55_b_marker_tail_option_validation(self):
+        accepted = (
+            "flask==2.0.1 ; python_version >= '3.8'",
+            "flask==2.0.1 ; python_version >= '3.8' --hash=sha256:abc",
+            "flask==2.0.1 ; sys_platform == 'win32'",
+            "flask==2.0.1 ; platform_machine in 'x86-64'",
+        )
+        for line in accepted:
+            assert auto_mode._parse_manifest_line(line, "requirements") == (
+                [("flask", "2.0.1")],
+                True,
+            ), line
+            assert auto_mode._parse_requirement_item(line) == (
+                [("flask", "2.0.1")],
+                True,
+            ), line
+            pairs, bad = auto_mode._parse_manifest_content(
+                line + "\n", "requirements"
+            )
+            assert bad is False and dict(pairs) == {
+                "flask": ["2.0.1"]
+            }, line
+
+        rejected = (
+            "flask==2.0.1 ; python_version >= '3.8' --hash=",
+            "flask==2.0.1 ; sys_platform == 'win32' --hash=",
+        )
+        clean = "flask==2.0.1 ; python_version >= '3.8'\n"
+        for line in rejected:
+            assert auto_mode._parse_manifest_line(line, "requirements") == (
+                [],
+                False,
+            ), line
+            assert auto_mode._parse_requirement_item(line) == ([], False), line
+            pairs, bad = auto_mode._parse_manifest_content(
+                line + "\n", "requirements"
+            )
+            assert bad is True and dict(pairs) == {}, line
+            for left, right in (
+                (clean, line + "\n"),
+                (line + "\n", clean),
+            ):
+                classes = self._classify("requirements.txt", left, right)
+                assert "unclassified" in classes, (line, classes)
+
+    def test_round55_b_stack_dependency_path_case_insensitive(self):
+        for path in (
+            "PYPROJECT.TOML",
+            "Requirements/foo.txt",
+            "Requirements/FOO.TXT",
+            "pyproject.toml",
+            "requirements/foo.txt",
+        ):
+            assert auto_mode._is_stack_dependency_path(path) is True, path
+        for path in (
+            "bench/tasks/x/fixture/PYPROJECT.TOML",
+            "src/app.py",
+        ):
+            assert auto_mode._is_stack_dependency_path(path) is False, path
+        policy = _policy(motions=["backlog", "stack"])
+        for path in ("PYPROJECT.TOML", "Requirements/foo.txt", "pyproject.toml"):
+            candidate = {
+                "kind": "pr",
+                "number": 9,
+                "labels": [],
+                "author": "michael-wojcik",
+                "owned": False,
+                "files": [path],
+            }
+            assert auto_mode.classify_motion(candidate, policy) == [
+                "stack"
+            ], path
+        for files in (
+            ["PYPROJECT.TOML", "src/app.py"],
+            ["bench/tasks/x/fixture/PYPROJECT.TOML"],
+        ):
+            candidate = {
+                "kind": "pr",
+                "number": 9,
+                "labels": [],
+                "author": "michael-wojcik",
+                "owned": False,
+                "files": files,
+            }
+            assert auto_mode.classify_motion(candidate, policy) == [
+                "backlog"
+            ], files

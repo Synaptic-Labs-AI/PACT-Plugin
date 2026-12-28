@@ -835,17 +835,14 @@ def _is_release_path(path: str) -> bool:
 
 
 def _is_stack_dependency_path(path: str) -> bool:
-    if _is_bench_task_fixture(path):
+    if _is_bench_task_fixture(path, case_insensitive=True):
         return False
     name = path.rsplit("/", 1)[-1]
     return (
-        name == "pyproject.toml"
-        or fnmatch.fnmatchcase(name, "*requirements*.txt")
-        or fnmatch.fnmatchcase(name, "*requirements*.in")
-        or fnmatch.fnmatchcase(name, "constraints*.txt")
-        or fnmatch.fnmatchcase(name, "constraints*.in")
-        or _is_requirements_directory_manifest(path)
-        or name
+        name.casefold() == "pyproject.toml"
+        or _is_requirements_manifest_basename(name, case_insensitive=True)
+        or _is_requirements_directory_manifest(path, case_insensitive=True)
+        or name.casefold()
         in {
             "package.json",
             "package-lock.json",
@@ -853,14 +850,14 @@ def _is_stack_dependency_path(path: str) -> bool:
             "pnpm-lock.yaml",
             "pnpm-workspace.yaml",
             "yarn.lock",
-            "Cargo.toml",
-            "Cargo.lock",
+            "cargo.toml",
+            "cargo.lock",
             "go.mod",
             "go.sum",
             "poetry.lock",
             "uv.lock",
-            "Pipfile.lock",
-            "Pipfile",
+            "pipfile.lock",
+            "pipfile",
             "constraints-ci.in",
         }
     )
@@ -4129,6 +4126,104 @@ def _strip_requirement_comment(text: str) -> str:
     return re.sub(r"(?:^|\s)#.*$", "", text).strip()
 
 
+def _requirement_option_tokens_ok(text: str) -> bool:
+    tokens = text.split()
+    index = 0
+    while index < len(tokens):
+        token = tokens[index]
+        if token.startswith("--hash="):
+            if not token[len("--hash=") :]:
+                return False
+        elif token.startswith(("--global-option=", "--install-option=")):
+            if not token.split("=", 1)[1]:
+                return False
+        elif token in ("--global-option", "--install-option"):
+            if index + 1 >= len(tokens) or not tokens[index + 1]:
+                return False
+            index += 1
+        else:
+            return False
+        index += 1
+    return True
+
+
+def _requirement_marker_tail_ok(marker_tail: str) -> bool:
+    """Accept arbitrary marker text but validate option-shaped tail tokens."""
+    text = marker_tail
+    quote = None
+    scalar_start = True
+    index = 0
+    length = len(text)
+    while index < length:
+        char = text[index]
+        if quote == "'":
+            if char == "'":
+                if index + 1 < length and text[index + 1] == "'":
+                    index += 2
+                    continue
+                quote = None
+                scalar_start = False
+            index += 1
+            continue
+        if quote == '"':
+            if char == "\\":
+                index += 2
+                continue
+            if char == '"':
+                quote = None
+                scalar_start = False
+            index += 1
+            continue
+        if char in ("'", '"') and scalar_start:
+            quote = char
+            scalar_start = False
+            index += 1
+            continue
+        if (
+            char == "-"
+            and index + 1 < length
+            and text[index + 1] == "-"
+            and (index == 0 or text[index - 1].isspace())
+        ):
+            return _requirement_option_tokens_ok(text[index:].strip())
+        if char.isspace() or char in "=<>!(),":
+            scalar_start = True
+        else:
+            scalar_start = False
+        index += 1
+    return True
+
+
+def _join_requirement_continuations(lines):
+    """Join trailing-backslash continuation lines like pip's join_lines."""
+    joined = []
+    pending = None
+    for line in lines:
+        if not isinstance(line, str):
+            if pending is not None:
+                joined.append(pending)
+                pending = None
+            joined.append(line)
+            continue
+        is_comment = re.match(r"^\s*#", line) is not None
+        if line.endswith("\\") and not is_comment:
+            if pending is None:
+                pending = ""
+            pending += line.strip("\\")
+            continue
+        if is_comment:
+            line = " " + line
+        if pending is not None:
+            pending += line
+            joined.append(pending)
+            pending = None
+        else:
+            joined.append(line)
+    if pending is not None:
+        joined.append(pending)
+    return joined
+
+
 _REQUIREMENT_TRAILING_OPTION_RE = re.compile(
     r"(?<!\S)--(?:hash|global-option|install-option)(?=\s|=|$)"
 )
@@ -4142,25 +4237,8 @@ def _split_requirement_trailing_options(text: str):
     head = text[: match.start()].rstrip()
     if not head:
         return text, True
-    tokens = text[match.start() :].split()
-    index = 0
-    while index < len(tokens):
-        token = tokens[index]
-        if token.startswith("--hash="):
-            if not token[len("--hash=") :]:
-                return text, False
-        elif token.startswith(
-            ("--global-option=", "--install-option=")
-        ):
-            if not token.split("=", 1)[1]:
-                return text, False
-        elif token in ("--global-option", "--install-option"):
-            if index + 1 >= len(tokens) or not tokens[index + 1]:
-                return text, False
-            index += 1
-        else:
-            return text, False
-        index += 1
+    if not _requirement_option_tokens_ok(text[match.start() :]):
+        return text, False
     return head, True
 
 
@@ -4488,7 +4566,10 @@ def _parse_manifest_line(line: str, kind: str):
     if include_target is not None:
         return [], False
     if ";" in text:
-        text = text.split(";", 1)[0].strip()
+        requirement_text, marker_tail = text.split(";", 1)
+        if not _requirement_marker_tail_ok(marker_tail):
+            return [], False
+        text = requirement_text.strip()
     if not text:
         return [], True
     editable = _parse_editable_requirement(text)
@@ -4545,12 +4626,16 @@ def _manifest_pairs_for_lines(lines, kind: str):
     lines = list(lines)
     if lines and isinstance(lines[0], str):
         lines[0] = _strip_manifest_bom(lines[0])
+    if kind == "requirements":
+        lines = _join_requirement_continuations(lines)
     pairs: dict[str, list[str | None]] = (
         _DependencyPairs()
         if kind in ("requirements", "go_sum", "go_mod")
         else {}
     )
-    unparseable = False
+    unparseable = any(
+        isinstance(line, str) and "\ufeff" in line for line in lines
+    )
     go_block = None
     requirement_options = []
     for line in lines:
@@ -6910,7 +6995,11 @@ def _parse_requirement_item(item: str):
     include_target = _parse_requirement_include_line(text)
     if include_target is not None:
         return [], False
-    text = text.split(";", 1)[0].strip()
+    if ";" in text:
+        requirement_text, marker_tail = text.split(";", 1)
+        if not _requirement_marker_tail_ok(marker_tail):
+            return [], False
+        text = requirement_text.strip()
     if not text:
         return [], True
     editable = _parse_editable_requirement(text)
@@ -9143,6 +9232,8 @@ def _pnpm_flow_map_raw_entries(raw: str):
     text = raw.strip()
     if not (text.startswith("{") and text.endswith("}")):
         return None
+    if not _pnpm_resolution_balance_ok(text):
+        return None
     inner = text[1:-1].strip()
     if not inner:
         return {}
@@ -9162,9 +9253,7 @@ def _pnpm_flow_map_raw_entries(raw: str):
         if not norm_key or norm_key in entries:
             return None
         raw_value = raw_value.strip()
-        if raw_value.startswith("[") and not _pnpm_resolution_balance_ok(
-            raw_value
-        ):
+        if not _pnpm_resolution_balance_ok(raw_value):
             return None
         entries[norm_key] = raw_value
     return entries
@@ -9210,6 +9299,8 @@ def _record_pnpm_meta_entry_value(
     descriptor: str = "",
 ) -> bool:
     stripped = raw.strip()
+    if not _pnpm_resolution_balance_ok(stripped):
+        return False
     if stripped.startswith("{"):
         return _record_pnpm_meta_entry_flow(
             pairs,
@@ -9221,8 +9312,6 @@ def _record_pnpm_meta_entry_value(
             version=version,
             descriptor=descriptor,
         )
-    if stripped.startswith("[") and not _pnpm_resolution_balance_ok(stripped):
-        return False
     pairs.record_meta(
         scope,
         owner,
@@ -10242,6 +10331,9 @@ def _parse_pnpm_content(text: str):
                                 importer_meta_current_entry is None
                                 or not child_key
                                 or child_key in importer_meta_children_seen
+                                or not _pnpm_resolution_balance_ok(
+                                    value.strip()
+                                )
                             ):
                                 bad = True
                             else:
@@ -11188,6 +11280,7 @@ def _yaml_value_escape_bearing(content: str) -> bool:
     if not text:
         return False
     quote = None
+    scalar_start = True
     index = 0
     while index < len(text):
         char = text[index]
@@ -11197,6 +11290,7 @@ def _yaml_value_escape_bearing(content: str) -> bool:
                     index += 2
                     continue
                 quote = None
+                scalar_start = False
             index += 1
             continue
         if quote == '"':
@@ -11205,10 +11299,12 @@ def _yaml_value_escape_bearing(content: str) -> bool:
                 continue
             if char == '"':
                 quote = None
+                scalar_start = False
             index += 1
             continue
-        if char in ("'", '"'):
+        if char in ("'", '"') and scalar_start:
             quote = char
+            scalar_start = False
             index += 1
             continue
         if char in ("&", "*", "!"):
@@ -11217,6 +11313,148 @@ def _yaml_value_escape_bearing(content: str) -> bool:
             prev = text[index - 1]
             if prev.isspace() or prev in "[{,:(" or prev == "-":
                 return True
+        if char.isspace() or char in ":[{,":
+            scalar_start = True
+        else:
+            scalar_start = False
+        index += 1
+    return False
+
+
+def _yaml_flow_collection_end(text: str, start: int) -> int | None:
+    stack = []
+    quote = None
+    scalar_start = True
+    index = start
+    length = len(text)
+    while index < length:
+        char = text[index]
+        if quote == "'":
+            if char == "'":
+                if index + 1 < length and text[index + 1] == "'":
+                    index += 2
+                    continue
+                quote = None
+                scalar_start = False
+            index += 1
+            continue
+        if quote == '"':
+            if char == "\\":
+                index += 2
+                continue
+            if char == '"':
+                quote = None
+                scalar_start = False
+            index += 1
+            continue
+        if char in ("'", '"') and scalar_start:
+            quote = char
+            scalar_start = False
+            index += 1
+            continue
+        if char in "{[":
+            stack.append(char)
+            scalar_start = True
+        elif char in "}]":
+            if not stack:
+                return None
+            opener = stack.pop()
+            if (opener == "{" and char != "}") or (
+                opener == "[" and char != "]"
+            ):
+                return None
+            if not stack:
+                return index
+            scalar_start = False
+        elif char.isspace() or char in ":,{[":
+            scalar_start = True
+        else:
+            scalar_start = False
+        index += 1
+    return None
+
+
+def _yaml_flow_merge_key_value_bearing(value: str) -> bool:
+    text = value.strip()
+    if not text:
+        return False
+    if text.startswith("{"):
+        if not text.endswith("}"):
+            return False
+        items = _pnpm_split_inline_list(text[1:-1])
+        if items is None:
+            return False
+        for item in items:
+            part = item.strip()
+            if not part:
+                continue
+            split = _pnpm_flow_map_entry_split(part)
+            if split is None:
+                key, raw_value = part, ""
+            else:
+                key, raw_value = split
+            if _pnpm_flow_map_key_norm(key) == "<<":
+                return True
+            if raw_value and _yaml_flow_merge_key_value_bearing(raw_value):
+                return True
+        return False
+    if text.startswith("["):
+        if not text.endswith("]"):
+            return False
+        items = _pnpm_split_inline_list(text[1:-1])
+        if items is None:
+            return False
+        return any(_yaml_flow_merge_key_value_bearing(item) for item in items)
+    return False
+
+
+def _yaml_flow_merge_key_bearing(content: str) -> bool:
+    """True when a flow collection in content has a nested `<<` mapping key."""
+    text = content.strip()
+    if not text:
+        return False
+    quote = None
+    scalar_start = True
+    index = 0
+    length = len(text)
+    while index < length:
+        char = text[index]
+        if quote == "'":
+            if char == "'":
+                if index + 1 < length and text[index + 1] == "'":
+                    index += 2
+                    continue
+                quote = None
+                scalar_start = False
+            index += 1
+            continue
+        if quote == '"':
+            if char == "\\":
+                index += 2
+                continue
+            if char == '"':
+                quote = None
+                scalar_start = False
+            index += 1
+            continue
+        if char in ("'", '"') and scalar_start:
+            quote = char
+            scalar_start = False
+            index += 1
+            continue
+        if char in "{[":
+            end = _yaml_flow_collection_end(text, index)
+            if end is not None:
+                if _yaml_flow_merge_key_value_bearing(text[index : end + 1]):
+                    return True
+                index = end + 1
+                scalar_start = False
+                continue
+            return _yaml_flow_merge_key_value_bearing(text[index:])
+        if char.isspace() or char in ":[{,":
+            scalar_start = True
+        else:
+            scalar_start = False
         index += 1
     return False
 
@@ -11591,6 +11829,7 @@ def _parse_pnpm_workspace_content(text: str):
             if (
                 _yaml_key_escape_bearing(content)
                 or _yaml_value_escape_bearing(content)
+                or _yaml_flow_merge_key_bearing(content)
                 or "\\" in key
                 or key.strip() == "<<"
             ):
@@ -11601,6 +11840,7 @@ def _parse_pnpm_workspace_content(text: str):
                 if (
                     _yaml_key_escape_bearing(inner_content)
                     or _yaml_value_escape_bearing(inner_content)
+                    or _yaml_flow_merge_key_bearing(inner_content)
                     or (
                         inner_key is not None
                         and inner_key.strip() == "<<"
@@ -12535,9 +12775,7 @@ def _parse_manifest_content(text: str, kind: str, path: str | None = None, *, np
     if kind == "toml":
         return _parse_toml_content(text)
     if kind in _LINE_MANIFEST_KINDS:
-        return _manifest_pairs_for_lines(
-            _strip_manifest_bom(text).splitlines(), kind
-        )
+        return _manifest_pairs_for_lines(text.splitlines(), kind)
     return {}, True
 
 
