@@ -31522,3 +31522,919 @@ class TestRound52RemediationB:
             assert self._classify(
                 "pnpm-workspace.yaml", text, text
             ) == ["unclassified"], text
+
+
+class TestRound53Remediation:
+    def _classify(self, path, old, new):
+        return auto_mode.classify_boundary(
+            _content_facts(path, old, new), _policy()
+        )
+
+    def test_round53_a_workspace_root_flow_and_sequence_fail_closed(self):
+        clean = (
+            "packages:\n"
+            "- 'packages/*'\n"
+            "dependencies:\n"
+            "  foo: ^1.0.0\n"
+        )
+        bumped = clean.replace("^1.0.0", "^1.0.1")
+        major = clean.replace("^1.0.0", "^2.0.0")
+        assert auto_mode._parse_pnpm_workspace_content(clean)[1] is False
+        assert self._classify("pnpm-workspace.yaml", clean, bumped) == []
+        assert self._classify("pnpm-workspace.yaml", bumped, clean) == []
+        assert "major_updates" in self._classify(
+            "pnpm-workspace.yaml", clean, major
+        )
+
+        indented = (
+            "packages:\n"
+            "  - 'packages/*'\n"
+            "dependencies:\n"
+            "  foo: ^1.0.0\n"
+        )
+        assert auto_mode._parse_pnpm_workspace_content(indented)[1] is False
+        assert (
+            self._classify(
+                "pnpm-workspace.yaml",
+                indented,
+                indented.replace("^1.0.0", "^1.0.1"),
+            )
+            == []
+        )
+        unknown_flow_list = (
+            "packages: ['p/*', 'apps/*']\n"
+            "dependencies:\n"
+            "  foo: ^1.0.0\n"
+        )
+        assert (
+            auto_mode._parse_pnpm_workspace_content(unknown_flow_list)[1]
+            is False
+        )
+
+        flow_forms = (
+            "{catalog: {foo: ^2.0.0}}\n",
+            "{dependencies: {foo: ^2.0.0}}\n",
+            "{overrides: {foo: ^2.0.0}}\n",
+            "{catalogs: {default: {foo: ^2.0.0}}}\n",
+            "[catalog: {foo: ^2.0.0}]\n",
+            "{}",
+        )
+        for text in flow_forms:
+            pairs, bad = auto_mode._parse_pnpm_workspace_content(text)
+            assert bad is True, text
+            assert pairs == {}, text
+            assert self._classify(
+                "pnpm-workspace.yaml", text, text
+            ) == ["unclassified"], text
+            for left, right in ((clean, text), (text, clean)):
+                classes = self._classify("pnpm-workspace.yaml", left, right)
+                assert "unclassified" in classes, (text, classes)
+            flow_bumped = text.replace("^2.0.0", "^2.0.1")
+            assert self._classify(
+                "pnpm-workspace.yaml", text, flow_bumped
+            ) == ["unclassified"], text
+
+        sequence_forms = (
+            "- dependencies:\n    foo: ^2.0.0\n",
+            "- foo: ^2.0.0\n- bar: ^1.0.0\n",
+            "- foo:bar\n",
+            "foo: bar\n- baz\n",
+            "packages:\n- p/*\n- dependencies:\n    foo: ^2.0.0\n",
+        )
+        for text in sequence_forms:
+            pairs, bad = auto_mode._parse_pnpm_workspace_content(text)
+            assert bad is True, text
+            assert pairs == {}, text
+            assert self._classify(
+                "pnpm-workspace.yaml", text, text
+            ) == ["unclassified"], text
+            for left, right in ((clean, text), (text, clean)):
+                classes = self._classify("pnpm-workspace.yaml", left, right)
+                assert "unclassified" in classes, (text, classes)
+
+    def test_round53_a_multi_one_sided_pnpm_meta_groups_fail_closed(self):
+        def lock9(body):
+            return "lockfileVersion: '9.0'\n" + body
+
+        def doc(section, entries):
+            body = f"{section}:\n"
+            for key, value in entries:
+                body += (
+                    f"  {key}:\n"
+                    "    dependenciesMeta:\n"
+                    "      bar:\n"
+                    f"        injected: {value}\n"
+                )
+            return lock9(body)
+
+        old = (
+            ("foo@1.0.0(bar@9.0.0)", "true"),
+            ("foo@1.0.0(bar@10.0.0)", "false"),
+        )
+        aligned = (
+            ("foo@1.0.0(bar@11.0.0)", "true"),
+            ("foo@1.0.0(bar@12.0.0)", "false"),
+        )
+        crossed = (
+            ("foo@1.0.0(bar@11.0.0)", "false"),
+            ("foo@1.0.0(bar@12.0.0)", "true"),
+        )
+        for section in ("packages", "snapshots"):
+            old_doc = doc(section, old)
+            for label, new_doc in (
+                ("aligned", doc(section, aligned)),
+                ("crossed", doc(section, crossed)),
+            ):
+                for left, right in (
+                    (old_doc, new_doc),
+                    (new_doc, old_doc),
+                ):
+                    classes = self._classify(
+                        "pnpm-lock.yaml", left, right
+                    )
+                    assert "major_updates" in classes, (
+                        section,
+                        label,
+                        classes,
+                    )
+                    assert "unclassified" not in classes, (
+                        section,
+                        label,
+                        classes,
+                    )
+
+            single_old = doc(
+                section, (("foo@1.0.0(bar@2.0.0)", "true"),)
+            )
+            single_new = doc(
+                section, (("foo@1.0.0(bar@3.0.0)", "true"),)
+            )
+            for left, right in (
+                (single_old, single_new),
+                (single_new, single_old),
+            ):
+                assert (
+                    self._classify("pnpm-lock.yaml", left, right) == []
+                ), section
+
+        both_old = lock9(
+            "packages:\n"
+            "  foo@1.0.0(bar@2.0.0):\n"
+            "    dependenciesMeta: {bar: {injected: true}}\n"
+            "  foo@1.0.0(bar@3.0.0):\n"
+            "    dependenciesMeta: {bar: {injected: false}}\n"
+        )
+        both_swapped = lock9(
+            "packages:\n"
+            "  foo@1.0.0(bar@2.0.0):\n"
+            "    dependenciesMeta: {bar: {injected: false}}\n"
+            "  foo@1.0.0(bar@3.0.0):\n"
+            "    dependenciesMeta: {bar: {injected: true}}\n"
+        )
+        for left, right in ((both_old, both_swapped), (both_swapped, both_old)):
+            classes = self._classify("pnpm-lock.yaml", left, right)
+            assert "major_updates" in classes, classes
+
+        patch_old = doc(
+            "packages",
+            (("foo@1.0.0(bar@2.0.0)(patch_hash=abc)", "true"),),
+        )
+        patch_new = doc(
+            "packages",
+            (("foo@1.0.0(patch_hash=abc)(bar@3.0.0)", "true"),),
+        )
+        for left, right in ((patch_old, patch_new), (patch_new, patch_old)):
+            assert self._classify("pnpm-lock.yaml", left, right) == []
+
+    def test_round53_a_yarn_berry_bin_nested_header_clean_and_bounded(self):
+        berry_old = (
+            "__metadata:\n"
+            "  version: 8\n"
+            "  cacheKey: 10c0\n\n"
+            '"foo@npm:1.0.0":\n'
+            "  version: 1.0.0\n"
+            '  resolution: "foo@npm:1.0.0"\n'
+            "  dependencies:\n"
+            '    bar: "npm:^1.0.0"\n'
+            "  bin:\n"
+            "    foo: ./bin/foo.js\n"
+            "    foo-extra: ./bin/extra.js\n"
+            "  checksum: 10/abc\n"
+            "  languageName: node\n"
+            "  linkType: hard\n"
+        )
+        pairs, bad = auto_mode._parse_yarn_content(berry_old)
+        assert bad is False
+        assert pairs == {"foo": ["1.0.0"]}
+        assert self._classify("yarn.lock", berry_old, berry_old) == []
+
+        berry_patch = berry_old.replace("1.0.0", "1.0.1")
+        for left, right in (
+            (berry_old, berry_patch),
+            (berry_patch, berry_old),
+        ):
+            assert self._classify("yarn.lock", left, right) == []
+
+        berry_major = berry_old.replace("1.0.0", "2.0.0")
+        classes = self._classify("yarn.lock", berry_old, berry_major)
+        assert "major_updates" in classes, classes
+        assert "unclassified" not in classes, classes
+
+        for bad_bin in (
+            # bin header at wrong indent under package
+            'foo@npm:1.0.0:\n  version: 1.0.0\n    bin:\n      foo: ./bin/foo.js\n',
+            # bin child deeper than direct child without a colon parent
+            'foo@npm:1.0.0:\n  version: 1.0.0\n  bin:\n    foo: ./bin/foo.js\n      extra: x\n',
+            # bin child at stray width
+            'foo@npm:1.0.0:\n  version: 1.0.0\n  bin:\n   foo: ./bin/foo.js\n',
+        ):
+            _, bad = auto_mode._parse_yarn_content(bad_bin)
+            assert bad is True, bad_bin
+            assert self._classify(
+                "yarn.lock", bad_bin, bad_bin
+            ) == ["unclassified"]
+
+        v1 = (
+            'foo@^1.0.0:\n'
+            '  version "1.0.0"\n'
+            '  resolved "https://r.example/foo-1.0.0.tgz"\n'
+            "  dependencies:\n"
+            '    bar "^1.0.0"\n'
+        )
+        assert auto_mode._parse_yarn_content(v1)[1] is False
+        assert self._classify("yarn.lock", v1, v1) == []
+
+    def test_round53_a_pipfile_source_table_with_empty_dependencies(self):
+        old = (
+            "[[source]]\n"
+            'url = "https://pypi.org/simple"\n'
+            'name = "pypi"\n'
+            "verify_ssl = true\n\n"
+            "[packages]\n\n"
+            "[dev-packages]\n"
+        )
+        new = old.replace("pypi.org", "evil.example")
+        pairs, bad = auto_mode._parse_pipfile_content(old)
+        assert bad is False
+        assert pairs == {}
+        assert self._classify("Pipfile", old, old) == []
+        for left, right in ((old, new), (new, old)):
+            classes = self._classify("Pipfile", left, right)
+            assert "major_updates" in classes, classes
+            assert "unclassified" not in classes, classes
+
+        verify = old.replace("verify_ssl = true", "verify_ssl = false")
+        for left, right in ((old, verify), (verify, old)):
+            classes = self._classify("Pipfile", left, right)
+            assert "major_updates" in classes, classes
+            assert "unclassified" not in classes, classes
+
+        only_packages = old.replace("[dev-packages]\n", "")
+        only_packages_new = only_packages.replace(
+            "pypi.org", "evil.example"
+        )
+        for left, right in (
+            (only_packages, only_packages_new),
+            (only_packages_new, only_packages),
+        ):
+            classes = self._classify("Pipfile", left, right)
+            assert "major_updates" in classes, classes
+            assert "unclassified" not in classes, classes
+
+    def test_round53_a_unclosed_flow_sequence_in_pnpm_meta_fails_closed(self):
+        valid = (
+            "lockfileVersion: '9.0'\n"
+            "packages:\n"
+            "  foo@1.0.0:\n"
+            "    dependenciesMeta: {bar: {injected: true}}\n"
+        )
+        unclosed = (
+            "lockfileVersion: '9.0'\n"
+            "packages:\n"
+            "  foo@1.0.0:\n"
+            "    dependenciesMeta: {bar: [x}\n"
+        )
+        _, bad = auto_mode._parse_pnpm_content(unclosed)
+        assert bad is True
+        assert self._classify(
+            "pnpm-lock.yaml", unclosed, unclosed
+        ) == ["unclassified"]
+        for left, right in ((valid, unclosed), (unclosed, valid)):
+            classes = self._classify("pnpm-lock.yaml", left, right)
+            assert "unclassified" in classes, classes
+
+        unclosed_block = (
+            "lockfileVersion: '9.0'\n"
+            "packages:\n"
+            "  foo@1.0.0:\n"
+            "    dependenciesMeta:\n"
+            "      bar: [x\n"
+        )
+        _, bad = auto_mode._parse_pnpm_content(unclosed_block)
+        assert bad is True
+        assert self._classify(
+            "pnpm-lock.yaml", unclosed_block, unclosed_block
+        ) == ["unclassified"]
+
+        flipped = valid.replace("injected: true", "injected: false")
+        classes = self._classify("pnpm-lock.yaml", valid, flipped)
+        assert "major_updates" in classes, classes
+        assert "unclassified" not in classes, classes
+        assert auto_mode._parse_pnpm_content(
+            valid.replace("{bar: {injected: true}}", "{bar: [x]}")
+        )[1] is False
+
+
+class TestRound53RemediationB:
+    def _classify(self, path, old, new):
+        return auto_mode.classify_boundary(
+            _content_facts(path, old, new), _policy()
+        )
+
+    def _lock9(self, body):
+        return "lockfileVersion: '9.0'\n" + body
+
+    def test_round53_b_workspace_root_flow_sequence_bounds_and_controls(self):
+        clean = (
+            "packages:\n"
+            "- 'packages/*'\n"
+            "dependencies:\n"
+            "  foo: ^1.0.0\n"
+        )
+        bumped = clean.replace("^1.0.0", "^1.0.1")
+        major = clean.replace("^1.0.0", "^2.0.0")
+        assert auto_mode._parse_pnpm_workspace_content(clean)[1] is False
+        for left, right in ((clean, bumped), (bumped, clean)):
+            assert self._classify("pnpm-workspace.yaml", left, right) == []
+        classes = self._classify("pnpm-workspace.yaml", clean, major)
+        assert "major_updates" in classes, classes
+
+        indented = (
+            "packages:\n"
+            "  - 'packages/*'\n"
+            "dependencies:\n"
+            "  foo: ^1.0.0\n"
+        )
+        assert auto_mode._parse_pnpm_workspace_content(indented)[1] is False
+        assert (
+            self._classify(
+                "pnpm-workspace.yaml",
+                indented,
+                indented.replace("^1.0.0", "^1.0.1"),
+            )
+            == []
+        )
+
+        inline = (
+            "packages: ['p/*', 'apps/*']\n"
+            "dependencies:\n"
+            "  foo: ^1.0.0\n"
+        )
+        pairs, bad = auto_mode._parse_pnpm_workspace_content(inline)
+        assert bad is False
+        assert pairs == {"foo": ["1.0.0"]}
+        for left, right in (
+            (inline, inline.replace("^1.0.0", "^1.0.1")),
+            (inline.replace("^1.0.0", "^1.0.1"), inline),
+        ):
+            assert self._classify("pnpm-workspace.yaml", left, right) == []
+
+        flow_forms = (
+            "{packages: ['p/*'], catalog: {foo: ^1.0.0}}\n",
+            "[a, b]\n",
+            "  {catalog: {foo: ^2.0.0}}\n",
+            "{catalog: {foo: ^2.0.0},\n dependencies: {bar: ^1.0.0}}\n",
+        )
+        for text in flow_forms:
+            pairs, bad = auto_mode._parse_pnpm_workspace_content(text)
+            assert bad is True, text
+            assert pairs == {}, text
+            assert self._classify(
+                "pnpm-workspace.yaml", text, text
+            ) == ["unclassified"], text
+            for left, right in ((clean, text), (text, clean)):
+                classes = self._classify("pnpm-workspace.yaml", left, right)
+                assert "unclassified" in classes, (text, classes)
+            changed = text.replace("^1.0.0", "^3.0.0")
+            assert (
+                self._classify("pnpm-workspace.yaml", text, changed)
+                == ["unclassified"]
+            ), text
+
+        flow_mixed = (
+            "dependencies:\n"
+            "  foo: ^1.0.0\n"
+            "{catalog: {foo: ^2.0.0}}\n"
+        )
+        pairs, bad = auto_mode._parse_pnpm_workspace_content(flow_mixed)
+        assert bad is True
+        assert pairs == {"foo": ["1.0.0"]}
+        for left, right in (
+            (clean, flow_mixed),
+            (flow_mixed, clean),
+            (flow_mixed, flow_mixed),
+        ):
+            classes = self._classify("pnpm-workspace.yaml", left, right)
+            assert "unclassified" in classes, (left, right, classes)
+
+        sequence_forms = (
+            "- catalog:\n    foo: ^2.0.0\n",
+            "- {catalog: {foo: ^2.0.0}}\n",
+            "- foo:bar\n",
+            "packages:\n- p/*\n- dependencies:\n    foo: ^2.0.0\n",
+            "packages: ['p/*']\n- foo\n",
+        )
+        for text in sequence_forms:
+            pairs, bad = auto_mode._parse_pnpm_workspace_content(text)
+            assert bad is True, text
+            assert pairs == {}, text
+            assert self._classify(
+                "pnpm-workspace.yaml", text, text
+            ) == ["unclassified"], text
+            for left, right in ((clean, text), (text, clean)):
+                classes = self._classify("pnpm-workspace.yaml", left, right)
+                assert "unclassified" in classes, (text, classes)
+
+    def test_round53_b_pnpm_multi_one_sided_meta_fail_closed_bounds(self):
+        def doc(section, entries):
+            body = f"{section}:\n"
+            for key, value in entries:
+                body += (
+                    f"  {key}:\n"
+                    "    dependenciesMeta:\n"
+                    "      bar:\n"
+                    f"        injected: {value}\n"
+                )
+            return self._lock9(body)
+
+        old = (
+            ("foo@1.0.0(bar@9.0.0)", "true"),
+            ("foo@1.0.0(bar@10.0.0)", "false"),
+            ("foo@1.0.0(bar@20.0.0)", "true"),
+        )
+        aligned = (
+            ("foo@1.0.0(bar@11.0.0)", "true"),
+            ("foo@1.0.0(bar@12.0.0)", "false"),
+            ("foo@1.0.0(bar@21.0.0)", "true"),
+        )
+        crossed = (
+            ("foo@1.0.0(bar@11.0.0)", "false"),
+            ("foo@1.0.0(bar@12.0.0)", "true"),
+            ("foo@1.0.0(bar@21.0.0)", "false"),
+        )
+        for section in ("packages", "snapshots"):
+            old_doc = doc(section, old)
+            for label, new_doc in (
+                ("aligned", doc(section, aligned)),
+                ("crossed", doc(section, crossed)),
+            ):
+                for left, right in (
+                    (old_doc, new_doc),
+                    (new_doc, old_doc),
+                ):
+                    classes = self._classify(
+                        "pnpm-lock.yaml", left, right
+                    )
+                    assert "major_updates" in classes, (
+                        section,
+                        label,
+                        classes,
+                    )
+                    assert "unclassified" not in classes, (
+                        section,
+                        label,
+                        classes,
+                    )
+
+            two_old = doc(
+                section,
+                (
+                    ("foo@1.0.0(bar@9.0.0)", "true"),
+                    ("foo@1.0.0(bar@10.0.0)", "false"),
+                ),
+            )
+            one_new = doc(
+                section, (("foo@1.0.0(bar@11.0.0)", "true"),)
+            )
+            one_old = doc(
+                section, (("foo@1.0.0(bar@9.0.0)", "true"),)
+            )
+            two_new = doc(
+                section,
+                (
+                    ("foo@1.0.0(bar@11.0.0)", "true"),
+                    ("foo@1.0.0(bar@12.0.0)", "true"),
+                ),
+            )
+            for left, right in (
+                (two_old, one_new),
+                (one_new, two_old),
+                (one_old, two_new),
+                (two_new, one_old),
+            ):
+                classes = self._classify("pnpm-lock.yaml", left, right)
+                assert "major_updates" in classes, (section, classes)
+                assert "unclassified" not in classes, (section, classes)
+
+            single_old = doc(
+                section, (("foo@1.0.0(bar@9.0.0)", "true"),)
+            )
+            single_new = doc(
+                section, (("foo@1.0.0(bar@11.0.0)", "true"),)
+            )
+            for left, right in (
+                (single_old, single_new),
+                (single_new, single_old),
+            ):
+                assert (
+                    self._classify("pnpm-lock.yaml", left, right) == []
+                ), section
+            single_flip = doc(
+                section, (("foo@1.0.0(bar@11.0.0)", "false"),)
+            )
+            for left, right in (
+                (single_old, single_flip),
+                (single_flip, single_old),
+            ):
+                classes = self._classify("pnpm-lock.yaml", left, right)
+                assert "major_updates" in classes, (section, classes)
+                assert "unclassified" not in classes, (section, classes)
+
+        both_old = self._lock9(
+            "snapshots:\n"
+            "  foo@1.0.0(bar@2.0.0):\n"
+            "    dependenciesMeta: {bar: {injected: true}}\n"
+            "  foo@1.0.0(bar@3.0.0):\n"
+            "    dependenciesMeta: {bar: {injected: false}}\n"
+        )
+        both_swapped = self._lock9(
+            "snapshots:\n"
+            "  foo@1.0.0(bar@2.0.0):\n"
+            "    dependenciesMeta: {bar: {injected: false}}\n"
+            "  foo@1.0.0(bar@3.0.0):\n"
+            "    dependenciesMeta: {bar: {injected: true}}\n"
+        )
+        for left, right in ((both_old, both_swapped), (both_swapped, both_old)):
+            classes = self._classify("pnpm-lock.yaml", left, right)
+            assert "major_updates" in classes, classes
+            assert "unclassified" not in classes, classes
+
+        def meta_doc(section, key, val="true"):
+            return self._lock9(
+                f"{section}:\n"
+                f"  {key}:\n"
+                "    dependenciesMeta:\n"
+                "      bar:\n"
+                f"        injected: {val}\n"
+            )
+
+        for section in ("packages", "snapshots"):
+            for old_key, new_key in (
+                ("foo@1.0.0(peer2@1.0.0)", "foo@1.0.0(peer3@1.0.0)"),
+                (
+                    "foo@1.0.0(patch_hash=abc)(bar@2.0.0)",
+                    "foo@1.0.0(patch_hash=def)(bar@2.0.0)",
+                ),
+            ):
+                old_doc = meta_doc(section, old_key)
+                new_doc = meta_doc(section, new_key)
+                for left, right in ((old_doc, new_doc), (new_doc, old_doc)):
+                    classes = self._classify("pnpm-lock.yaml", left, right)
+                    assert "major_updates" in classes, (
+                        section,
+                        old_key,
+                        new_key,
+                        classes,
+                    )
+                    assert "unclassified" not in classes, (
+                        section,
+                        old_key,
+                        new_key,
+                        classes,
+                    )
+
+        def key_for(peer_version):
+            key = f"foo@1.0.0(bar@{peer_version})"
+            _name, version, _shape, _malformed, descriptor = (
+                auto_mode._compute_pnpm_package_header_info(key)
+            )
+            identity = auto_mode._pnpm_package_meta_identity(
+                key, version, descriptor
+            )
+            return (
+                "snapshot",
+                "foo",
+                "1.0.0",
+                identity,
+                "dependenciesmeta",
+                "bar",
+                "injected",
+            )
+
+        key_9 = key_for("9.0.0")
+        key_10 = key_for("10.0.0")
+        key_11 = key_for("11.0.0")
+        key_12 = key_for("12.0.0")
+        assert auto_mode._meta_values_have_major(
+            {key_9: {"true"}, key_10: {"false"}},
+            {key_11: {"true"}, key_12: {"false"}},
+        ) is True
+        assert auto_mode._meta_values_have_major(
+            {key_9: {"true"}, key_10: {"false"}},
+            {key_11: {"false"}, key_12: {"true"}},
+        ) is True
+        assert auto_mode._meta_values_have_major(
+            {key_9: {"true"}}, {key_11: {"true"}}
+        ) is False
+        assert auto_mode._meta_values_have_major(
+            {key_9: {"true"}}, {key_11: {"false"}}
+        ) is True
+        assert auto_mode._meta_values_have_major(
+            {key_9: {"true"}},
+            {key_11: {"true"}, key_12: {"true"}},
+        ) is True
+        assert auto_mode._meta_values_have_major(
+            {key_9: {"true"}, key_10: {"true"}},
+            {key_11: {"true"}},
+        ) is True
+        legacy = (
+            "package",
+            "foo",
+            "1.0.0",
+            "dependenciesmeta",
+            "bar",
+            "injected",
+        )
+        assert auto_mode._meta_values_have_major(
+            {legacy: {"true"}}, {legacy: {"false"}}
+        ) is True
+        assert auto_mode._meta_values_have_major(
+            {legacy: {"true"}}, {legacy: {"true"}}
+        ) is False
+
+    def test_round53_b_yarn_berry_bin_and_header_bounds(self):
+        berry = (
+            "__metadata:\n"
+            "  version: 8\n"
+            "  cacheKey: 10c0\n\n"
+            '"foo@npm:1.0.0":\n'
+            "  version: 1.0.0\n"
+            '  resolution: "foo@npm:1.0.0"\n'
+            "  dependencies:\n"
+            '    bar: "npm:^1.0.0"\n'
+            "  peerDependenciesMeta:\n"
+            "    react:\n"
+            "      optional: true\n"
+            "  bin:\n"
+            "    foo: ./bin/foo.js\n"
+            "    foo-extra: ./bin/extra.js\n"
+            "  checksum: 10/abc\n"
+            "  languageName: node\n"
+            "  linkType: hard\n"
+            '"bar@npm:2.0.0":\n'
+            "  version: 2.0.0\n"
+            '  resolution: "bar@npm:2.0.0"\n'
+            "  bin:\n"
+            "    bar: ./bin/bar.js\n"
+            "  checksum: 10/def\n"
+            "  languageName: node\n"
+            "  linkType: hard\n"
+        )
+        pairs, bad = auto_mode._parse_yarn_content(berry)
+        assert bad is False
+        assert pairs == {"foo": ["1.0.0"], "bar": ["2.0.0"]}
+        assert self._classify("yarn.lock", berry, berry) == []
+
+        bump = berry.replace("1.0.0", "1.0.1").replace("2.0.0", "2.0.1")
+        for left, right in ((berry, bump), (bump, berry)):
+            assert self._classify("yarn.lock", left, right) == []
+
+        major = berry.replace("1.0.0", "3.0.0").replace("2.0.0", "4.0.0")
+        classes = self._classify("yarn.lock", berry, major)
+        assert "major_updates" in classes, classes
+        assert "unclassified" not in classes, classes
+
+        bad_cases = {
+            "bin-stray": (
+                'foo@npm:1.0.0:\n'
+                "  version: 1.0.0\n"
+                "  bin:\n"
+                "    foo: ./bin/foo.js\n"
+                "   stray: x\n"
+            ),
+            "bin-wrong-indent": (
+                'foo@npm:1.0.0:\n'
+                "  version: 1.0.0\n"
+                "    bin:\n"
+                "      foo: ./bin/foo.js\n"
+            ),
+            "bin-child-width": (
+                'foo@npm:1.0.0:\n'
+                "  version: 1.0.0\n"
+                "  bin:\n"
+                "      foo: ./bin/foo.js\n"
+            ),
+            "deeper-header": (
+                'foo@npm:1.0.0:\n'
+                "  version: 1.0.0\n"
+                "  nested:\n"
+                "    y: z\n"
+            ),
+        }
+        for label, text in bad_cases.items():
+            _, bad = auto_mode._parse_yarn_content(text)
+            assert bad is True, label
+            assert self._classify(
+                "yarn.lock", text, text
+            ) == ["unclassified"], label
+
+        v1 = (
+            'foo@^1.0.0:\n'
+            '  version "1.0.0"\n'
+            '  resolved "https://r.example/foo-1.0.0.tgz"\n'
+            "  dependencies:\n"
+            '    bar "^1.0.0"\n'
+            "  optionalDependencies:\n"
+            '    baz "^2.0.0"\n'
+        )
+        assert auto_mode._parse_yarn_content(v1)[1] is False
+        assert self._classify("yarn.lock", v1, v1) == []
+
+    def test_round53_b_pipfile_source_empty_deps_and_multi_source(self):
+        two = (
+            "[[source]]\n"
+            'name = "pypi"\n'
+            'url = "https://pypi.org/simple"\n'
+            "verify_ssl = true\n\n"
+            "[[source]]\n"
+            'name = "private"\n'
+            'url = "https://pkgs.example/simple"\n'
+            "verify_ssl = true\n\n"
+            "[packages]\n\n"
+            "[dev-packages]\n"
+        )
+        pairs, bad = auto_mode._parse_pipfile_content(two)
+        assert bad is False
+        assert pairs == {}
+        assert self._classify("Pipfile", two, two) == []
+
+        swapped = two.replace(
+            '[[source]]\nname = "pypi"\n'
+            'url = "https://pypi.org/simple"\nverify_ssl = true\n\n'
+            '[[source]]\nname = "private"\n'
+            'url = "https://pkgs.example/simple"\nverify_ssl = true\n',
+            '[[source]]\nname = "private"\n'
+            'url = "https://pkgs.example/simple"\nverify_ssl = true\n\n'
+            '[[source]]\nname = "pypi"\n'
+            'url = "https://pypi.org/simple"\nverify_ssl = true\n',
+        )
+        assert swapped != two
+        for left, right in ((two, swapped), (swapped, two)):
+            assert self._classify("Pipfile", left, right) == []
+
+        mutations = {
+            "private-url": two.replace("pkgs.example", "evil.example"),
+            "verify-ssl": two.replace(
+                'url = "https://pkgs.example/simple"\nverify_ssl = true',
+                'url = "https://pkgs.example/simple"\nverify_ssl = false',
+            ),
+            "source-rename": two.replace(
+                'name = "private"', 'name = "other"'
+            ),
+            "source-removed": two.replace(
+                '[[source]]\nname = "private"\n'
+                'url = "https://pkgs.example/simple"\n'
+                "verify_ssl = true\n\n",
+                "",
+            ),
+            "source-added": two.replace(
+                "[packages]",
+                '[[source]]\nname = "third"\n'
+                'url = "https://third.example/simple"\n'
+                "verify_ssl = true\n\n"
+                "[packages]",
+            ),
+        }
+        for label, changed in mutations.items():
+            assert changed != two, label
+            assert auto_mode._parse_pipfile_content(changed)[1] is False, label
+            for left, right in ((two, changed), (changed, two)):
+                classes = self._classify("Pipfile", left, right)
+                assert "major_updates" in classes, (label, classes)
+                assert "unclassified" not in classes, (label, classes)
+
+        only_dev = (
+            "[[source]]\n"
+            'name = "pypi"\n'
+            'url = "https://pypi.org/simple"\n'
+            "verify_ssl = true\n\n"
+            "[dev-packages]\n"
+        )
+        only_dev_evil = only_dev.replace("pypi.org", "evil.example")
+        for left, right in (
+            (only_dev, only_dev_evil),
+            (only_dev_evil, only_dev),
+        ):
+            classes = self._classify("Pipfile", left, right)
+            assert "major_updates" in classes, classes
+            assert "unclassified" not in classes, classes
+
+        with_package = two.replace(
+            "[packages]\n", '[packages]\nfoo = "==1.0.0"\n'
+        )
+        assert auto_mode._parse_pipfile_content(with_package)[1] is False
+        assert self._classify("Pipfile", with_package, with_package) == []
+        with_package_evil = with_package.replace("pypi.org", "evil.example")
+        for left, right in (
+            (with_package, with_package_evil),
+            (with_package_evil, with_package),
+        ):
+            classes = self._classify("Pipfile", left, right)
+            assert "major_updates" in classes, classes
+            assert "unclassified" not in classes, classes
+        assert (
+            self._classify(
+                "Pipfile",
+                with_package,
+                with_package.replace("==1.0.0", "==1.0.1"),
+            )
+            == []
+        )
+
+    def test_round53_b_pnpm_meta_unclosed_flow_and_valid_flow_controls(self):
+        good = self._lock9(
+            "packages:\n"
+            "  foo@1.0.0:\n"
+            "    dependenciesMeta: {bar: {injected: true}}\n"
+        )
+        unclosed = {
+            "packages-flow": self._lock9(
+                "packages:\n"
+                "  foo@1.0.0:\n"
+                "    dependenciesMeta: {bar: [x}\n"
+            ),
+            "snapshots-block": self._lock9(
+                "snapshots:\n"
+                "  foo@1.0.0:\n"
+                "    dependenciesMeta:\n"
+                "      bar: [x\n"
+            ),
+            "nested-flow": self._lock9(
+                "packages:\n"
+                "  foo@1.0.0:\n"
+                "    dependenciesMeta: {bar: {injected: [x}}\n"
+            ),
+            "snapshot-peer-flow": self._lock9(
+                "snapshots:\n"
+                "  foo@1.0.0:\n"
+                "    peerDependenciesMeta: {react: [x}\n"
+            ),
+        }
+        for label, text in unclosed.items():
+            _, bad = auto_mode._parse_pnpm_content(text)
+            assert bad is True, label
+            assert self._classify(
+                "pnpm-lock.yaml", text, text
+            ) == ["unclassified"], label
+            for left, right in ((good, text), (text, good)):
+                classes = self._classify("pnpm-lock.yaml", left, right)
+                assert "unclassified" in classes, (label, classes)
+
+        good_list = self._lock9(
+            "packages:\n"
+            "  foo@1.0.0:\n"
+            "    dependenciesMeta: {bar: [x]}\n"
+        )
+        assert auto_mode._parse_pnpm_content(good_list)[1] is False
+        assert self._classify("pnpm-lock.yaml", good_list, good_list) == []
+
+        peer = self._lock9(
+            "packages:\n"
+            "  foo@1.0.0:\n"
+            "    peerDependenciesMeta: {react: {optional: false}}\n"
+        )
+        assert auto_mode._parse_pnpm_content(peer)[1] is False
+        assert self._classify("pnpm-lock.yaml", peer, peer) == []
+        flipped = peer.replace("optional: false", "optional: true")
+        for left, right in ((peer, flipped), (flipped, peer)):
+            classes = self._classify("pnpm-lock.yaml", left, right)
+            assert "major_updates" in classes, classes
+            assert "unclassified" not in classes, classes
+
+        block_good = self._lock9(
+            "packages:\n"
+            "  foo@1.0.0:\n"
+            "    dependenciesMeta:\n"
+            "      bar:\n"
+            "        injected: true\n"
+        )
+        assert auto_mode._parse_pnpm_content(block_good)[1] is False
+        assert self._classify("pnpm-lock.yaml", block_good, block_good) == []
+        block_flipped = block_good.replace("injected: true", "injected: false")
+        for left, right in (
+            (block_good, block_flipped),
+            (block_flipped, block_good),
+        ):
+            classes = self._classify("pnpm-lock.yaml", left, right)
+            assert "major_updates" in classes, classes
+            assert "unclassified" not in classes, classes

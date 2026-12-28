@@ -6389,19 +6389,13 @@ def _meta_values_have_major(old_meta_values, new_meta_values) -> bool:
     if set(unmatched_old) != set(unmatched_new):
         return True
     for normalized in unmatched_old:
-        old_groups = sorted(
-            unmatched_old[normalized], key=lambda item: str(item[0])
-        )
-        new_groups = sorted(
-            unmatched_new[normalized], key=lambda item: str(item[0])
-        )
-        if len(old_groups) != len(new_groups):
+        old_groups = unmatched_old[normalized]
+        new_groups = unmatched_new[normalized]
+        # Multiple one-sided variants have no reliable pairing; fail closed.
+        if len(old_groups) != 1 or len(new_groups) != 1:
             return True
-        for (_old_desc, old_versions), (_new_desc, new_versions) in zip(
-            old_groups, new_groups
-        ):
-            if not version_maps_match(old_versions, new_versions):
-                return True
+        if not version_maps_match(old_groups[0][1], new_groups[0][1]):
+            return True
     return False
 
 
@@ -8058,6 +8052,7 @@ def _parse_yarn_content(text: str):
                 "peerDependencies",
                 "dependenciesMeta",
                 "peerDependenciesMeta",
+                "bin",
             )
             if is_nested:
                 if state["name"] is not None and indent != state["indent"] + 2:
@@ -9127,7 +9122,12 @@ def _pnpm_flow_map_raw_entries(raw: str):
         norm_key = _pnpm_flow_map_key_norm(key)
         if not norm_key or norm_key in entries:
             return None
-        entries[norm_key] = raw_value.strip()
+        raw_value = raw_value.strip()
+        if raw_value.startswith("[") and not _pnpm_resolution_balance_ok(
+            raw_value
+        ):
+            return None
+        entries[norm_key] = raw_value
     return entries
 
 
@@ -9182,6 +9182,8 @@ def _record_pnpm_meta_entry_value(
             version=version,
             descriptor=descriptor,
         )
+    if stripped.startswith("[") and not _pnpm_resolution_balance_ok(stripped):
+        return False
     pairs.record_meta(
         scope,
         owner,
@@ -11183,6 +11185,45 @@ def _yaml_split_key_value(text: str):
     return key, rest.strip()
 
 
+def _yaml_root_sequence_mapping_item(stripped: str) -> bool:
+    if not stripped.startswith("-"):
+        return False
+    item = stripped[1:].strip()
+    if not item:
+        return False
+    quote = None
+    index = 0
+    length = len(item)
+    while index < length:
+        char = item[index]
+        if quote == "'":
+            if char == "'":
+                if index + 1 < length and item[index + 1] == "'":
+                    index += 2
+                    continue
+                quote = None
+            index += 1
+            continue
+        if quote == '"':
+            if char == "\\":
+                index += 2
+                continue
+            if char == '"':
+                quote = None
+            index += 1
+            continue
+        if char in ("'", '"') and index == 0:
+            quote = char
+            index += 1
+            continue
+        if char == ":" and (
+            index + 1 == length or item[index + 1].isspace()
+        ):
+            return True
+        index += 1
+    return False
+
+
 def _parse_pnpm_workspace_content(text: str):
     entries = []
     bad = not _pnpm_lock_double_quoted_escapes_ok(text)
@@ -11197,6 +11238,8 @@ def _parse_pnpm_workspace_content(text: str):
         if "\t" in leading:
             bad = True
             continue
+        if not leading and _yaml_root_sequence_mapping_item(stripped):
+            bad = True
         entries.append((len(leading), stripped))
     pairs = _DependencyPairs()
     nonlocal_bad = [bad]
@@ -11423,6 +11466,14 @@ def _parse_pnpm_workspace_content(text: str):
             nonlocal_bad[0] = True
             index += 1
             continue
+        if content.startswith(("{", "[")):
+            nonlocal_bad[0] = True
+            index += 1
+            continue
+        if content.startswith("-"):
+            nonlocal_bad[0] = True
+            index += 1
+            continue
         key, rest = _yaml_split_key_value(content)
         if not key:
             nonlocal_bad[0] = True
@@ -11433,7 +11484,8 @@ def _parse_pnpm_workspace_content(text: str):
         while index < total and (
             entries[index][0] > 0
             or (
-                entries[index][0] == 0
+                not rest
+                and entries[index][0] == 0
                 and entries[index][1].startswith("-")
             )
         ):
@@ -12297,6 +12349,8 @@ def _parse_pipfile_content(text: str):
     source_table, source_table_bad = _pipfile_source_table_identity(doc)
     if source_table_bad:
         bad = True
+    if source_table:
+        pairs.source_tables["pipfile.source"] = source_table
     found = False
     for section in ("packages", "dev-packages"):
         table = doc.get(section)
