@@ -21714,3 +21714,580 @@ class TestRound40DMutationGaps:
             assert (
                 "unclassified" in classes or "major_updates" in classes
             ), (path, classes)
+
+
+class TestRound41Remediation:
+    def _classify(self, path, old, new):
+        return auto_mode.classify_boundary(
+            _content_facts(path, old, new), _policy()
+        )
+
+    def _lock54(self, key):
+        return "lockfileVersion: 5.4\npackages:\n  " + key + ": {}\n"
+
+    def _lock9(self, key):
+        return "lockfileVersion: '9.0'\npackages:\n  " + key + ": {}\n"
+
+    def _importer_lock(self, value):
+        return (
+            "lockfileVersion: '9.0'\nimporters:\n  .:\n"
+            "    dependencies:\n      foo:\n"
+            "        specifier: ^1.0.0\n"
+            f"        version: {value}\n"
+        )
+
+    def test_round41_a_scoped_peer_underscore_identity(self):
+        info = auto_mode._pnpm_package_header_info(
+            "/foo/1.2.3_@scope/bar@2.0.0"
+        )
+        assert info == (
+            "foo",
+            "1.2.3",
+            True,
+            False,
+            "pnpm-peer:(@scope/bar@__peer__)",
+        )
+        assert info[4] == auto_mode._pnpm_package_header_info(
+            "/foo/1.2.3(@scope/bar@2.0.0)"
+        )[4]
+        assert (
+            auto_mode._pnpm_peer_identity("1.2.3_@scope/bar@2.0.0")
+            == "(@scope/bar@__peer__)"
+        )
+        assert (
+            auto_mode._pnpm_strip_descriptor_peer_suffix(
+                "link:../a_@scope/bar@2.0.0"
+            )
+            == "link:../a"
+        )
+        assert (
+            auto_mode._pnpm_normalize_descriptor_peer_suffix(
+                "link:../a_@scope/bar@2.0.0"
+            )
+            == "link:../a(@scope/bar@__peer__)"
+        )
+        assert auto_mode._pnpm_key_peer_parts(
+            "/foo/1.2.3_@scope/bar@2.0.0"
+        ) == [("@scope/bar", "2.0.0")]
+        assert auto_mode._pnpm_underscore_peer_parts(
+            "@scope/bar@2.0.0"
+        ) == ("@scope/bar", "2.0.0")
+        assert (
+            auto_mode._pnpm_underscore_peer_parts("foo/bar@1.0.0")
+            is None
+        )
+        assert auto_mode._pnpm_underscore_peer_parts("path/to") is None
+
+        for old_key, new_key in (
+            (
+                "/foo/1.2.3_@scope/bar@2.0.0",
+                "/foo/1.2.3_@scope/baz@2.0.0",
+            ),
+            ("/foo/1.2.3", "/foo/1.2.3_@scope/bar@2.0.0"),
+        ):
+            old, new = self._lock54(old_key), self._lock54(new_key)
+            for left, right in ((old, new), (new, old)):
+                classes = self._classify(
+                    "pnpm-lock.yaml", left, right
+                )
+                assert "major_updates" in classes, (
+                    old_key,
+                    new_key,
+                    classes,
+                )
+                assert "unclassified" not in classes, (
+                    old_key,
+                    new_key,
+                    classes,
+                )
+
+        importer_old = self._importer_lock("1.2.3_@scope/bar@2.0.0")
+        importer_new = self._importer_lock("1.2.3_@scope/baz@2.0.0")
+        for left, right in (
+            (importer_old, importer_new),
+            (importer_new, importer_old),
+        ):
+            classes = self._classify("pnpm-lock.yaml", left, right)
+            assert "major_updates" in classes, classes
+            assert "unclassified" not in classes, classes
+
+        def v9_lock(peer, edge):
+            return (
+                "lockfileVersion: '9.0'\nimporters:\n  .:\n"
+                "    dependencies:\n"
+                "      react:\n        specifier: ^18.2.0\n"
+                "        version: 18.2.0\n"
+                "      react-dom:\n        specifier: ^18.2.0\n"
+                "        version: " + peer + "\n"
+                "packages:\n  react@18.2.0: {}\n  react-dom@"
+                + peer
+                + ":\n    peerDependencies:\n"
+                "      @scope/react: ^18.2.0\n"
+                "snapshots:\n  react@18.2.0: {}\n  react-dom@"
+                + peer
+                + ":\n    dependencies:\n"
+                "      @scope/react: " + edge + "\n"
+            )
+
+        for old_peer, new_peer, old_edge, new_edge in (
+            (
+                "18.2.0_@scope/react@17.0.0",
+                "18.2.0_@scope/react@18.0.0",
+                "17.0.0",
+                "18.0.0",
+            ),
+            (
+                "18.2.0(@scope/react@17.0.0)",
+                "18.2.0(@scope/react@18.0.0)",
+                "17.0.0",
+                "18.0.0",
+            ),
+        ):
+            old = v9_lock(old_peer, old_edge)
+            new = v9_lock(new_peer, new_edge)
+            assert auto_mode._parse_pnpm_content(old)[1] is False
+            assert auto_mode._parse_pnpm_content(new)[1] is False
+            for left, right in ((old, new), (new, old)):
+                assert (
+                    self._classify("pnpm-lock.yaml", left, right) == []
+                )
+
+        clean = self._lock54("/foo/1.2.3_@scope/bar@2.0.0")
+        assert auto_mode._parse_pnpm_content(clean)[1] is False
+        assert self._classify("pnpm-lock.yaml", clean, clean) == []
+
+    def test_round41_b_malformed_version_tails_fail_closed(self):
+        assert auto_mode._version_from_spec("1.2.3_beta") == (
+            False,
+            None,
+        )
+        assert auto_mode._version_from_spec("1.2.3_gamma") == (
+            False,
+            None,
+        )
+        assert auto_mode._version_from_spec("1.2.3 garbage") == (
+            False,
+            None,
+        )
+        assert auto_mode._version_from_spec("1.2.3_alpha") == (
+            False,
+            None,
+        )
+        assert auto_mode._version_from_spec("1.2.3_react@18.2.0") == (
+            True,
+            "1.2.3",
+        )
+        assert auto_mode._version_from_spec(
+            "1.2.3(@scope/bar@2.0.0)"
+        ) == (True, "1.2.3")
+        assert auto_mode._version_from_spec("^1.2.3") == (True, "1.2.3")
+        assert auto_mode._version_from_spec("1.0.0 - 1.5.0") == (
+            True,
+            "1.5.0",
+        )
+        assert auto_mode._version_from_spec("!=1.0") == (
+            True,
+            "1.0" + auto_mode._UNBOUNDED_MARKER,
+        )
+        assert auto_mode._pnpm_package_header_info(
+            "foo@1.2.3_beta"
+        )[3] is True
+        assert auto_mode._pnpm_package_header_info(
+            "foo@1.2.3 garbage"
+        )[3] is True
+        valid_info = auto_mode._pnpm_package_header_info(
+            "foo@1.2.3_react@18.2.0"
+        )
+        assert valid_info[3] is False
+        assert valid_info[4] == "pnpm-peer:(react@__peer__)"
+        assert auto_mode._pnpm_value_identity("1.2.3_alpha") == (
+            False,
+            None,
+            [],
+        )
+        good_value = auto_mode._pnpm_value_identity(
+            "1.2.3_react@18.2.0"
+        )
+        assert good_value[0] is True and good_value[1] == "1.2.3"
+
+        for old_key, new_key in (
+            ("foo@1.2.3_beta", "foo@1.2.3_gamma"),
+            ("foo@1.2.3", "foo@1.2.3_beta"),
+            ("foo@1.2.3 garbage", "foo@1.2.3 other"),
+        ):
+            old, new = self._lock9(old_key), self._lock9(new_key)
+            for left, right in ((old, new), (new, old)):
+                classes = self._classify(
+                    "pnpm-lock.yaml", left, right
+                )
+                assert "unclassified" in classes, (
+                    old_key,
+                    new_key,
+                    classes,
+                )
+        imp_old = self._importer_lock("1.2.3_alpha")
+        imp_new = self._importer_lock("1.2.3_beta")
+        for left, right in ((imp_old, imp_new), (imp_new, imp_old)):
+            classes = self._classify("pnpm-lock.yaml", left, right)
+            assert "unclassified" in classes, classes
+
+        peer_old = self._lock9("foo@1.2.3_react@18.2.0")
+        peer_new = self._lock9("foo@1.2.3_react@19.0.0")
+        for left, right in ((peer_old, peer_new), (peer_new, peer_old)):
+            assert self._classify("pnpm-lock.yaml", left, right) == []
+        assert self._classify("pnpm-lock.yaml", peer_old, peer_old) == []
+
+    def test_round41_d_flow_sequence_duplicate_scan(self):
+        list_dup = (
+            "lockfileVersion: '9.0'\npackages:\n  foo@1.0.0:\n"
+            "    resolution: {foo: [{a: 1, a: 2}]}\n"
+        )
+        assert auto_mode._parse_pnpm_content(list_dup)[1] is True
+        classes = self._classify(
+            "pnpm-lock.yaml", self._lock9("foo@1.0.0"), list_dup
+        )
+        assert "unclassified" in classes, classes
+        assert (
+            auto_mode._pnpm_flow_map_duplicate_keys(
+                "{foo: [{a: 1, a: 2}]}"
+            )
+            is True
+        )
+        assert (
+            auto_mode._pnpm_flow_map_duplicate_keys("[{a: 1, a: 2}]")
+            is True
+        )
+        assert (
+            auto_mode._pnpm_flow_map_duplicate_keys(
+                "{foo: [{a: 1, b: 2}]}"
+            )
+            is False
+        )
+        assert auto_mode._pnpm_flow_map_duplicate_keys("[a, b]") is False
+        deep = "{k: 1}"
+        for _ in range(40):
+            deep = "[" + deep + "]"
+        deep_lock = (
+            "lockfileVersion: '9.0'\npackages:\n  foo@1.0.0:\n"
+            f"    resolution: {{foo: {deep}}}\n"
+        )
+        assert auto_mode._parse_pnpm_content(deep_lock)[1] is True
+        shallow = "{k: 1}"
+        for _ in range(5):
+            shallow = "[" + shallow + "]"
+        assert (
+            auto_mode._pnpm_flow_map_duplicate_keys(
+                "{foo: " + shallow + "}"
+            )
+            is False
+        )
+        clean = (
+            "lockfileVersion: '9.0'\npackages:\n  foo@1.0.0:\n"
+            "    resolution: {integrity: a}\n"
+            "    engines: {node: '>=18'}\n"
+            "    os: [linux]\n    cpu: [x64]\n"
+        )
+        assert auto_mode._parse_pnpm_content(clean)[1] is False
+        assert self._classify("pnpm-lock.yaml", clean, clean) == []
+
+    def test_round41_e_linear_npm_unwrap(self):
+        assert auto_mode._version_from_spec(
+            "npm:" * 1500 + "foo"
+        ) == (False, None)
+        assert auto_mode._version_from_spec(
+            "npm:foo@" * 1500 + "1.0.0"
+        ) == (True, "1.0.0")
+        assert auto_mode._version_from_spec(
+            "npm:" * 1500 + "foo@1.0.0"
+        ) == (True, "1.0.0")
+        assert auto_mode._version_from_spec(
+            "npm:@scope/pkg@^1.2.3"
+        ) == (True, "1.2.3")
+        assert auto_mode._version_from_spec(
+            "npm:foo@npm:bar@1.2.3"
+        ) == (True, "1.2.3")
+        assert auto_mode._version_from_spec("npm:npm:foo") == (
+            False,
+            None,
+        )
+        for spec, expected in (
+            ("npm:" * 8000 + "foo", (False, None)),
+            ("npm:foo@" * 8000 + "1.0.0", (True, "1.0.0")),
+        ):
+            started = time.perf_counter()
+            result = auto_mode._version_from_spec(spec)
+            elapsed = time.perf_counter() - started
+            assert result == expected, spec[:20]
+            assert elapsed < 2.0, (
+                f"{len(spec)} chars took {elapsed:.3f}s"
+            )
+
+
+class TestRound41FMutationGaps:
+    def _classify(self, path, old, new):
+        return auto_mode.classify_boundary(
+            _content_facts(path, old, new), _policy()
+        )
+
+    def test_round41_f_scoped_underscore_peer_identity_edges(self):
+        assert auto_mode._pnpm_underscore_peer_parts(
+            "@scope/bar@2.0.0"
+        ) == ("@scope/bar", "2.0.0")
+        assert auto_mode._pnpm_underscore_peer_parts(
+            "react@18.2.0"
+        ) == ("react", "18.2.0")
+        assert auto_mode._pnpm_underscore_peer_parts(
+            "foo/bar@1.0.0"
+        ) is None
+        assert auto_mode._pnpm_underscore_peer_parts("path/to") is None
+        assert auto_mode._pnpm_peer_identity(
+            "1.2.3_@scope/bar@2.0.0"
+        ) == "(@scope/bar@__peer__)"
+        assert (
+            auto_mode._pnpm_strip_descriptor_peer_suffix(
+                "link:../a_@scope/bar@2.0.0"
+            )
+            == "link:../a"
+        )
+        assert (
+            auto_mode._pnpm_normalize_descriptor_peer_suffix(
+                "link:../a_@scope/bar@2.0.0"
+            )
+            == "link:../a(@scope/bar@__peer__)"
+        )
+        assert auto_mode._pnpm_key_peer_parts(
+            "/foo/1.2.3_@scope/bar@2.0.0"
+        ) == [("@scope/bar", "2.0.0")]
+        header = auto_mode._pnpm_package_header_info(
+            "/foo/1.2.3_@scope/bar@2.0.0"
+        )
+        assert header == (
+            "foo",
+            "1.2.3",
+            True,
+            False,
+            "pnpm-peer:(@scope/bar@__peer__)",
+        )
+        assert header[4] == auto_mode._pnpm_package_header_info(
+            "/foo/1.2.3(@scope/bar@2.0.0)"
+        )[4]
+
+        def lock54(key):
+            return "lockfileVersion: 5.4\npackages:\n  " + key + ": {}\n"
+
+        for old_key, new_key in (
+            (
+                "/foo/1.2.3_@scope/bar@2.0.0",
+                "/foo/1.2.3_@scope/baz@2.0.0",
+            ),
+            ("/foo/1.2.3", "/foo/1.2.3_@scope/bar@2.0.0"),
+        ):
+            old, new = lock54(old_key), lock54(new_key)
+            for left, right in ((old, new), (new, old)):
+                classes = self._classify("pnpm-lock.yaml", left, right)
+                assert "major_updates" in classes, (
+                    old_key,
+                    new_key,
+                    classes,
+                )
+                assert "unclassified" not in classes, (
+                    old_key,
+                    new_key,
+                    classes,
+                )
+
+        def importer(value):
+            return (
+                "lockfileVersion: '9.0'\nimporters:\n  .:\n"
+                "    dependencies:\n      foo:\n"
+                "        specifier: ^1.0.0\n"
+                f"        version: {value}\n"
+            )
+
+        imp_old = importer("1.2.3_@scope/bar@2.0.0")
+        imp_new = importer("1.2.3_@scope/baz@2.0.0")
+        for left, right in ((imp_old, imp_new), (imp_new, imp_old)):
+            classes = self._classify("pnpm-lock.yaml", left, right)
+            assert "major_updates" in classes, classes
+            assert "unclassified" not in classes, classes
+
+        for key in (
+            "/foo/1.2.3_@scope/bar@2.0.0",
+            "/foo/1.2.3_react@18.2.0",
+        ):
+            clean = lock54(key)
+            assert auto_mode._parse_pnpm_content(clean)[1] is False, key
+            assert self._classify("pnpm-lock.yaml", clean, clean) == []
+
+    def test_round41_f_malformed_version_tails_edges(self):
+        for bad in (
+            "1.2.3_beta",
+            "1.2.3_gamma",
+            "1.2.3 garbage",
+            "1.2.3_alpha",
+            "1.2.3(beta)",
+            "1.2.3(foo/bar@1.0.0)",
+        ):
+            assert auto_mode._version_from_spec(bad) == (False, None), bad
+            assert auto_mode._pnpm_package_header_info(
+                f"foo@{bad}"
+            )[3] is True, bad
+            assert auto_mode._pnpm_value_identity(bad) == (
+                False,
+                None,
+                [],
+            ), bad
+        for good, expected in (
+            ("1.2.3_react@18.2.0", (True, "1.2.3")),
+            ("1.2.3(@scope/bar@2.0.0)", (True, "1.2.3")),
+            ("1.2.3(patch_hash=abc)", (True, "1.2.3")),
+            ("^1.2.3", (True, "1.2.3")),
+            (">=1.0.0 <2.0.0", (True, "1.0.0")),
+            ("1.0.0 - 1.5.0", (True, "1.5.0")),
+            ("1.2.3 || 2.0.0", (True, "2.0.0")),
+            ("latest", (True, None)),
+        ):
+            assert auto_mode._version_from_spec(good) == expected, good
+        assert auto_mode._version_from_spec("!=1.0") == (
+            True,
+            "1.0" + auto_mode._UNBOUNDED_MARKER,
+        )
+
+        def lock9(key):
+            return (
+                "lockfileVersion: '9.0'\npackages:\n  " + key + ": {}\n"
+            )
+
+        for old_key, new_key in (
+            ("foo@1.2.3_beta", "foo@1.2.3_gamma"),
+            ("foo@1.2.3", "foo@1.2.3_beta"),
+            ("foo@1.2.3 garbage", "foo@1.2.3 other"),
+            ("foo@1.2.3(beta)", "foo@1.2.3(other)"),
+        ):
+            old, new = lock9(old_key), lock9(new_key)
+            for left, right in ((old, new), (new, old)):
+                classes = self._classify("pnpm-lock.yaml", left, right)
+                assert "unclassified" in classes, (
+                    old_key,
+                    new_key,
+                    classes,
+                )
+
+        def importer(value):
+            return (
+                "lockfileVersion: '9.0'\nimporters:\n  .:\n"
+                "    dependencies:\n      foo:\n"
+                "        specifier: ^1.0.0\n"
+                f"        version: {value}\n"
+            )
+
+        for left, right in (
+            (importer("1.2.3_alpha"), importer("1.2.3_beta")),
+            (importer("1.2.3_beta"), importer("1.2.3_alpha")),
+        ):
+            classes = self._classify("pnpm-lock.yaml", left, right)
+            assert "unclassified" in classes, classes
+        peer_old = lock9("foo@1.2.3_react@18.2.0")
+        peer_new = lock9("foo@1.2.3_react@19.0.0")
+        for left, right in ((peer_old, peer_new), (peer_new, peer_old)):
+            assert self._classify("pnpm-lock.yaml", left, right) == []
+
+    def test_round41_f_flow_list_duplicate_scan_edges(self):
+        def lock(body):
+            return (
+                "lockfileVersion: '9.0'\npackages:\n  foo@1.0.0:\n"
+                f"    {body}\n"
+            )
+
+        for dup in (
+            "resolution: {foo: [{a: 1, a: 2}]}",
+            "resolution: {foo: [[{a: 1, a: 2}]]}",
+            "resolution: [{a: 1, a: 2}]",
+        ):
+            assert auto_mode._parse_pnpm_content(lock(dup))[1] is True, dup
+        classes = self._classify(
+            "pnpm-lock.yaml",
+            lock("resolution: {integrity: a}"),
+            lock("resolution: {foo: [{a: 1, a: 2}]}"),
+        )
+        assert "unclassified" in classes, classes
+        assert auto_mode._pnpm_flow_map_duplicate_keys(
+            "{foo: [{a: 1, a: 2}]}"
+        ) is True
+        assert auto_mode._pnpm_flow_map_duplicate_keys(
+            "[{a: 1, a: 2}]"
+        ) is True
+        assert auto_mode._pnpm_flow_map_duplicate_keys(
+            "{foo: [[{a: 1, a: 2}]]}"
+        ) is True
+        deep = "{k: 1}"
+        for _ in range(40):
+            deep = "[" + deep + "]"
+        assert auto_mode._pnpm_flow_map_duplicate_keys(
+            "{foo: " + deep + "}"
+        ) is True
+        assert auto_mode._pnpm_flow_map_duplicate_keys(
+            "[" * 40 + "1" + "]" * 40
+        ) is True
+        assert auto_mode._pnpm_flow_map_duplicate_keys(
+            "{foo: [{a: 1, b: 2}]}"
+        ) is False
+        assert auto_mode._pnpm_flow_map_duplicate_keys(
+            "{foo: [[{a: 1, b: 2}]]}"
+        ) is False
+        assert auto_mode._pnpm_flow_map_duplicate_keys("[a, b]") is False
+        shallow = "[" * 5 + "{k: 1}" + "]" * 5
+        assert auto_mode._pnpm_flow_map_duplicate_keys(
+            "{foo: " + shallow + "}"
+        ) is False
+        clean = lock(
+            "resolution: {foo: [{a: 1, b: 2}]}\n"
+            "    os: [linux]\n"
+            "    cpu: [x64]"
+        )
+        assert auto_mode._parse_pnpm_content(clean)[1] is False
+        assert self._classify("pnpm-lock.yaml", clean, clean) == []
+
+    def test_round41_f_linear_npm_unwrap_and_parity(self):
+        assert auto_mode._version_from_spec(
+            "npm:" * 1500 + "foo"
+        ) == (False, None)
+        assert auto_mode._version_from_spec(
+            "npm:foo@" * 1500 + "1.0.0"
+        ) == (True, "1.0.0")
+        assert auto_mode._version_from_spec(
+            "npm:" * 1500 + "foo@1.0.0"
+        ) == (True, "1.0.0")
+        assert auto_mode._version_from_spec(
+            "npm:" * 1500 + "@scope/pkg"
+        ) == (False, None)
+        assert auto_mode._version_from_spec("npm:bar@1.0.0") == (
+            True,
+            "1.0.0",
+        )
+        assert auto_mode._version_from_spec(
+            "npm:@scope/pkg@^1.2.3"
+        ) == (True, "1.2.3")
+        assert auto_mode._version_from_spec(
+            "patch:foo@npm:bar@1.2.3#a.patch"
+        ) == (True, "1.2.3")
+        assert auto_mode._version_from_spec(
+            "npm:foo@patch:bar@1.2.3#a.patch"
+        ) == (True, "1.2.3")
+        for spec, expected in (
+            ("npm:" * 8000 + "foo", (False, None)),
+            ("npm:foo@" * 8000 + "1.0.0", (True, "1.0.0")),
+            ("npm:" * 8000 + "foo@1.0.0", (True, "1.0.0")),
+        ):
+            started = time.perf_counter()
+            result = auto_mode._version_from_spec(spec)
+            elapsed = time.perf_counter() - started
+            assert result == expected, len(spec)
+            assert elapsed < 2.0, f"{len(spec)} chars took {elapsed:.3f}s"
+        deep_spec = "npm:foo@" * 1500 + "2.0.0"
+        classes = self._classify(
+            "pnpm-workspace.yaml",
+            "dependencies:\n  foo: 1.0.0\n",
+            f"dependencies:\n  foo: {json.dumps(deep_spec)}\n",
+        )
+        assert "major_updates" in classes, classes

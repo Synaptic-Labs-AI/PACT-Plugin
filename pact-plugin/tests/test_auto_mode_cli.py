@@ -5158,3 +5158,140 @@ class TestRound40DOpenPrUpdateGuardEdges:
         )
         assert proc.returncode == 2, (proc.stdout, proc.stderr)
         assert payload["error"] == "usage", payload
+
+
+class TestRound41BlankTitleOrdering:
+    def test_blank_title_with_bad_policy_ref_checks_policy_first(
+        self, tmp_path
+    ):
+        policy = _policy_text(open_pr_cap=2, motions='["bugs"]')
+        repo, main_sha = _setup_repo(tmp_path, policy)
+        h = Harness(tmp_path, repo, _state(main_sha))
+        proc, payload = h.run(
+            "job", "--token", "dummy", "--item", "issue:1",
+            "--motion", "bugs", "--title", "   ",
+            policy_ref="no-such-ref",
+        )
+        assert proc.returncode == 3, (proc.stdout, proc.stderr)
+        assert payload["error"] == "policy_unreadable", payload
+
+    def test_blank_title_with_valid_policy_exits_usage(self, tmp_path):
+        policy = _policy_text(open_pr_cap=2, motions='["bugs"]')
+        repo, main_sha = _setup_repo(tmp_path, policy)
+        h = Harness(tmp_path, repo, _state(main_sha))
+        token, _ = _begin(h)
+        before = h.ledger_rows()
+        proc, payload = h.run(
+            "job", "--token", token, "--item", "issue:1",
+            "--motion", "bugs", "--title", "   ",
+        )
+        assert proc.returncode == 2, (proc.stdout, proc.stderr)
+        assert payload["error"] == "usage", payload
+        assert "--title" in payload["detail"]
+        assert h.ledger_rows() == before
+
+    def test_missing_title_or_motion_ordering_unchanged(self, tmp_path):
+        policy = _policy_text(open_pr_cap=2, motions='["bugs"]')
+        repo, main_sha = _setup_repo(tmp_path, policy)
+        h = Harness(tmp_path, repo, _state(main_sha))
+        for args in (
+            [
+                "job", "--token", "dummy", "--item", "issue:1",
+                "--motion", "bugs",
+            ],
+            ["job", "--token", "dummy", "--item", "issue:1", "--title", "X"],
+        ):
+            proc, payload = h.run(*args, policy_ref="no-such-ref")
+            assert proc.returncode == 3, (args, proc.stdout, proc.stderr)
+            assert payload["error"] == "policy_unreadable", payload
+
+    def test_existing_job_update_blank_title_still_usage(self, tmp_path):
+        policy = _policy_text(open_pr_cap=2, motions='["bugs", "backlog"]')
+        repo, main_sha = _setup_repo(tmp_path, policy)
+        h = Harness(tmp_path, repo, _state(main_sha))
+        h.state_dir.mkdir(parents=True, exist_ok=True)
+        row = {
+            "v": 1,
+            "event": "job",
+            "at": "2026-12-26T06:00:00Z",
+            "job_id": "j1",
+            "item_key": "issue:5",
+            "motion": "bugs",
+            "title": "Existing",
+            "opens_pr": True,
+            "stage": "implemented",
+            "pr": None,
+        }
+        (h.state_dir / "ledger.jsonl").write_text(
+            json.dumps(row) + "\n", encoding="utf-8"
+        )
+        token, _ = _begin(h)
+        before = h.ledger_rows()
+        proc, payload = h.run(
+            "job", "--token", token, "--item", "issue:5", "--title", "  "
+        )
+        assert proc.returncode == 2, (proc.stdout, proc.stderr)
+        assert payload["error"] == "usage", payload
+        assert "--title" in payload["detail"]
+        assert h.ledger_rows() == before
+
+
+class TestRound41FBlankTitleOrderingEdges:
+    def test_blank_title_after_lease_check_on_bad_token(self, tmp_path):
+        policy = _policy_text(open_pr_cap=2, motions='["bugs"]')
+        repo, main_sha = _setup_repo(tmp_path, policy)
+        h = Harness(tmp_path, repo, _state(main_sha))
+        token, _ = _begin(h)
+        proc, payload = h.run(
+            "job", "--token", "bad", "--item", "issue:1",
+            "--motion", "bugs", "--title", "   ",
+        )
+        assert proc.returncode == 1, (proc.stdout, proc.stderr)
+        assert payload["reasons"] == ["lease_lost"]
+        assert token
+
+    def test_blank_title_bad_policy_ref_on_existing_job_checks_policy_first(
+        self, tmp_path
+    ):
+        policy = _policy_text(open_pr_cap=2, motions='["bugs", "backlog"]')
+        repo, main_sha = _setup_repo(tmp_path, policy)
+        h = Harness(tmp_path, repo, _state(main_sha))
+        h.state_dir.mkdir(parents=True, exist_ok=True)
+        row = {
+            "v": 1,
+            "event": "job",
+            "at": "2026-12-26T06:00:00Z",
+            "job_id": "j1",
+            "item_key": "issue:5",
+            "motion": "bugs",
+            "title": "Existing",
+            "opens_pr": True,
+            "stage": "implemented",
+            "pr": None,
+        }
+        (h.state_dir / "ledger.jsonl").write_text(
+            json.dumps(row) + "\n", encoding="utf-8"
+        )
+        proc, payload = h.run(
+            "job", "--token", "dummy", "--item", "issue:5",
+            "--title", "   ", policy_ref="no-such-ref",
+        )
+        assert proc.returncode == 3, (proc.stdout, proc.stderr)
+        assert payload["error"] == "policy_unreadable", payload
+
+    def test_blank_title_valid_policy_usage_without_ledger_write(
+        self, tmp_path
+    ):
+        policy = _policy_text(open_pr_cap=2, motions='["bugs"]')
+        repo, main_sha = _setup_repo(tmp_path, policy)
+        h = Harness(tmp_path, repo, _state(main_sha))
+        token, _ = _begin(h)
+        before = h.ledger_rows()
+        proc, payload = h.run(
+            "job", "--token", token, "--item", "issue:1",
+            "--motion", "bugs", "--title", "  ",
+        )
+        assert proc.returncode == 2, (proc.stdout, proc.stderr)
+        assert payload["error"] == "usage", payload
+        assert "--title" in payload["detail"]
+        assert h.ledger_rows() == before
