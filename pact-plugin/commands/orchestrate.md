@@ -807,7 +807,7 @@ JSON
 {"session_dir":"{session_dir}","exact":{"type":"agent_dispatch","task_id":"{taskId}","agent":"{coder-name}","phase":"CODE"}}
 JSON
    ```
-6. Spawn each coder with the canonical dispatch form. Unless you skip the auditor, do steps 1 and 2 of **Dispatch auditor** below first, and put its `Agent` call in the same message as the first coder `Agent` call, or, when no coder needs a spawn, send it by itself before you give the reused coders their work:
+6. Unless you skip the auditor, first do steps 1 and 2 of **Dispatch auditor** below. If an auditor is still running, send it a message naming the new task before you give any coder work. Otherwise put its `Agent` call in the same message as the first coder `Agent` call, or, when no coder needs a spawn, send it by itself before you give the reused coders their work. Spawn each coder with the canonical dispatch form:
 
 ```
 Agent(
@@ -838,7 +838,7 @@ Valid skip reasons: single coder on familiar pattern, variety reassessed below 7
    - Include: the peers line per the orchestrator's Recommended Agent Prompting Structure (§13): "Your peers: {teammate-names} — idle peers stay consultable.", plus the "Team config: {path}" line when §13 calls for it.
    - Include: "Structural Verification Discipline applies: for any countable or locatable acceptance criterion (file counts, line ranges, touched/untouched paths), verify the claim against `git diff` output before emitting GREEN. HANDOFF prose and commit messages are not ground truth. See STRUCTURAL VERIFICATION DISCIPLINE in your agent body."
 2. `TaskUpdate(taskId, owner="auditor")`
-3. The auditor's `Agent` call. Step 6 of the coder steps above says when to send it. If an auditor is still running, send it a message naming the new task instead, and wake it the same way as a new one. Use the same form if you spawn an auditor later:
+3. Step 6 of the coder steps above says when to send the auditor's `Agent` call, or a message in its place. Wake an auditor that was still running the same way as a new one. Use this form for the call, also if you spawn an auditor later:
 
 ```
 Agent(

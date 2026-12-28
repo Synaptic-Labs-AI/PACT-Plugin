@@ -18,6 +18,8 @@ the mentions pinned by file and exact text. The recovery tree A–H is held once
 of its seven sections must be its introduction and that tree. In the root README only the
 sentences around the tree that name agents, spawning or the flag are held.
 A site may say nothing against the rule in its call or on the call's first and last line.
+NOT SEEN in a call: text inside a quoted value, and in a one-line call any text that does
+not directly follow the flag's value.
 Elsewhere only the removed phrases listed in _STALE_STEERING are caught: a new sentence
 that contradicts the rule in other words passes.
 Used by: the full-suite merge gate (`cd pact-plugin && python3 -m pytest -q`,
@@ -102,8 +104,9 @@ _PERSONA_TAIL = (
     "TaskList reference (or one of: task list, tasks assigned, check your tasks); the teammate "
     "reads the mission via TaskGet(B_id), not from the prompt."
 )
-# A fenced call: one parameter to a line, and no comment but the rule.
-_FENCED_PARAMETERS = r"(?:\n\s*\w+\s*=[^#\n]*)*\n\s*"
+# A fenced call: one parameter to a line, its value without spaces once quotes are
+# blanked, and no comment but the rule.
+_FENCED_PARAMETERS = r"(?:\n\s*\w+\s*=\s*[^\s,#]+,?[ \t]*)*\n\s*"
 _FENCED_CALL = re.compile(
     rf"{_FENCED_PARAMETERS}{SPAWN_FLAG},\s*# {_FENCED_RULE}{_FENCED_PARAMETERS}")
 _FLAG_VALUE = re.compile(r"(?<![\w-])run_in_background\s*[:=]\s*(\w+)")
@@ -489,8 +492,8 @@ def _is_cold_reviewer(rel: str, args: str) -> bool:
 
 
 def _rule_fault(args: str, around: str) -> str | None:
-    """What a specialist site lacks of the spawn flag rule, or None. Text in the call
-    or on its lines that is neither a parameter nor the rule is a fault."""
+    """What a specialist site lacks of the spawn flag rule, or None. Text on the call's
+    lines, in a fenced call or behind the flag's value that is not the rule is a fault."""
     code = _unquoted(args)
     values = _FLAG_VALUE.findall(code)
     if values != ["false"]:
@@ -498,8 +501,9 @@ def _rule_fault(args: str, around: str) -> str | None:
     if "\n" in args:
         ruled = _FENCED_CALL.fullmatch(code) and not around.strip()
     else:
-        ruled = around.strip() == f"# {_FENCED_RULE}" or re.sub(
-            r"^\d+\. ", "", _plain(around)) in (_INLINE_RULE, f"{_INLINE_RULE} {_PERSONA_TAIL}")
+        ruled = re.search(rf"{SPAWN_FLAG}\s*(?:,|\Z)", code) and (
+            around.strip() == f"# {_FENCED_RULE}" or re.sub(r"^\d+\. ", "", _plain(around))
+            in (_INLINE_RULE, f"{_INLINE_RULE} {_PERSONA_TAIL}"))
     return None if ruled else "the flag's condition is missing, reworded or not alone"
 
 
@@ -562,6 +566,8 @@ class TestCurrentAgentDispatchContract:
         f'Agent(\n  {SPAWN_FLAG},  # {_FENCED_RULE}\n  name="x",  # drop the flag in the cloud\n)',
         f'Agent(\n  {SPAWN_FLAG},  # {_FENCED_RULE}\n  // not in the cloud\n)',
         f'Agent(\n  {SPAWN_FLAG},  # {_FENCED_RULE}\n)  # drop the flag in the cloud',
+        f'Agent(\n  name="x",  // in the cloud, leave the flag out\n  {SPAWN_FLAG},  # {_FENCED_RULE}\n)',
+        f'`Agent(name="x", {SPAWN_FLAG} (local sessions only), prompt=...)` {_INLINE_RULE}',
     ], ids=["only-in-prompt", "true", "no-condition", "negated", "inline-no-condition",
             "inline-negated", "one-value-elided", "all-values-elided",
             "placeholders", "spaced-placeholders", "positional", "bare-name", "script",
@@ -570,7 +576,7 @@ class TestCurrentAgentDispatchContract:
             "colons", "space-before-bracket", "space-colon", "space-two-bare-values",
             "space-script", "space-positional", "reversed-after", "reversed-before",
             "reversed-above", "reversed-beside", "reversed-in-another-notation",
-            "reversed-behind-the-call"])
+            "reversed-behind-the-call", "reversed-behind-a-value", "reversed-behind-the-flag"])
     def test_an_unruled_site_is_found_and_faulted(self, text):
         [(_, args, around)] = _agent_dispatch_sites(text)
         assert _rule_fault(args, around)
@@ -684,7 +690,8 @@ class TestCurrentRecoveryContract:
         regions = _current_recovery_regions()
         assert len(regions) == 7
         root = _collapsed(regions.pop("root README"))
-        assert root.count(_RECOVERY_TREE) == 1, "root README: the tree is changed or missing"
+        _assert_held(_RECOVERY_TREE, root, "root README")
+        assert root.count(_RECOVERY_TREE) == 1, "root README: the tree stands there twice"
         before, after = root.split(_RECOVERY_TREE)
         assert _agent_sentences(before) == _ROOT_AGENT_SENTENCES
         assert not _agent_sentences(after), "text on agents belongs in the tree, not after it"
@@ -842,8 +849,9 @@ def test_a_failed_pin_shows_where_the_text_parts(text, shown):
      "has accepted at least one coder teachback, whichever comes last. After that, the "
      "orchestrator's stage-ready relay wakes you each time a coder stages. On each wake, CLEAR "
      "the wait and go to Phase B. If there is nothing to audit yet, poll git status --porcelain "
-     "on a bounded cadence within that turn. When the cadence is exhausted, end the turn. Before "
-     "you end any turn without having stored your final signal, SET the same wait again."),
+     "on a bounded cadence within that turn. When the cadence is exhausted, SET the same wait "
+     "again and end the turn. SET it again before you end any other turn without having stored "
+     "your final signal."),
     ("protocols/pact-audit.md",
      "Wait for coders to produce initial output before observing. SET intentional_wait (reason "
      "awaiting_coder_output, resolver lead) and end the first turn without polling: the "
@@ -854,8 +862,9 @@ def test_a_failed_pin_shows_where_the_text_parts(text, shown):
      "message, so do not end a turn with a background process as the route back; backgrounding a "
      "long command is fine while the auditor stays in its turn and polls it. On each wake, CLEAR "
      "the wait. If there is no output yet, poll git status --porcelain on a bounded cadence "
-     "within that turn; when the cadence is exhausted, end the turn. Before the auditor ends any "
-     "turn without having stored its final signal, it SETs the same wait again."),
+     "within that turn; when the cadence is exhausted, SET the same wait again and end the turn. "
+     "The auditor also SETs it again before it ends any other turn without having stored its "
+     "final signal."),
     ("commands/orchestrate.md",
      "The auditor ends its first turn after warm-up and waits for you. Once its spawn has "
      "returned and you have accepted at least one coder teachback, whichever comes last, send it "
@@ -876,24 +885,25 @@ def test_a_failed_pin_shows_where_the_text_parts(text, shown):
      "coder teachback, whichever comes last, and again on every stage-ready, as **Dispatch "
      "auditor** in [orchestrate.md](orchestrate.md) describes."),
     ("commands/orchestrate.md",
-     "6. Spawn each coder with the canonical dispatch form. Unless you skip the auditor, do "
-     "steps 1 and 2 of **Dispatch auditor** below first, and put its Agent call in the same "
-     "message as the first coder Agent call, or, when no coder needs a spawn, send it by itself "
-     "before you give the reused coders their work:"),
+     "6. Unless you skip the auditor, first do steps 1 and 2 of **Dispatch auditor** below. If "
+     "an auditor is still running, send it a message naming the new task before you give any "
+     "coder work. Otherwise put its Agent call in the same message as the first coder Agent "
+     "call, or, when no coder needs a spawn, send it by itself before you give the reused "
+     "coders their work. Spawn each coder with the canonical dispatch form:"),
     ("commands/comPACT.md",
      "If coders work in this comPACT, then unless you skip the auditor (see [Auditor "
-     "Dispatch](#auditor-dispatch)), create its task once the coder tasks exist, and put its "
-     "Agent call in the same message as the first coder Agent call. When no coder needs a spawn, "
-     "send it by itself before you give the reused coders their work. If an auditor is still "
-     "running, send it a message naming the new task instead, and wake it the same way as a new "
-     "one."),
+     "Dispatch](#auditor-dispatch)), create its task once the coder tasks exist. If an auditor "
+     "is still running, send it a message naming the new task before you give any coder work, "
+     "and wake it the same way as a new one. Otherwise put its Agent call in the same message as "
+     "the first coder Agent call, or, when no coder needs a spawn, send it by itself before you "
+     "give the reused coders their work."),
     ("commands/orchestrate.md",
      "**Concurrent-audit coverage check**: unless you output the **Auditor skipped** line and "
      "its reason is still valid, before dispatching TEST, confirm ONE of"),
     ("commands/orchestrate.md",
-     "3. The auditor's Agent call. Step 6 of the coder steps above says when to send it. If an "
-     "auditor is still running, send it a message naming the new task instead, and wake it the "
-     "same way as a new one. Use the same form if you spawn an auditor later:"),
+     "3. Step 6 of the coder steps above says when to send the auditor's Agent call, or a "
+     "message in its place. Wake an auditor that was still running the same way as a new one. "
+     "Use this form for the call, also if you spawn an auditor later:"),
     ("commands/orchestrate.md",
      "Spawn multiple coders in parallel (multiple Agent calls in one response)."),
     ("commands/comPACT.md",
@@ -921,8 +931,11 @@ def test_a_failed_pin_shows_where_the_text_parts(text, shown):
      "secretary, and completing it does not end the secretary's role."),
     ("agents/pact-secretary.md",
      "Do this BEFORE the re-enter-lifecycle steps below, so the briefing task never lingers "
-     "in_progress. If your Task tools are still missing after the team-lead's dispatch recovery, "
-     "say so in the briefing SendMessage; the team-lead then completes this task for you."),
+     "in_progress. If your Task tools are still missing, leave this to the team-lead."),
+    ("agents/pact-secretary.md",
+     "5. **Deliver a session briefing** to the team-lead via SendMessage. If your Task tools are "
+     "still missing after the team-lead's dispatch recovery, say so in it: "
+     "SendMessage(to=\"team-lead\","),
     ("commands/bootstrap.md",
      "One exception: when the secretary still lacks Task tools and branch G of the persona's "
      "First-spawn verification applies, complete the briefing task yourself once the briefing arrives."),
@@ -951,19 +964,35 @@ def test_a_failed_pin_shows_where_the_text_parts(text, shown):
      "committed SHA to audit, then proceed."),
     ("agents/pact-secretary.md",
      "Do not run this in the turn that delivers the briefing: your spawn can hold the team-lead "
-     "until that turn ends. Run it once, as the last thing you do in your next turn, after you "
-     "have handled the message that started it and the tasks assigned to you. Before you start "
-     "it, check TaskList. If a Consolidation Harvest has been assigned to you since your "
-     "briefing, finished or not, or the team-lead has asked you to propagate the store into the "
-     "Working Memory block, skip the recovery for the rest of this session and leave it to a "
-     "later one: the team-lead can stop you at any time after that work. The recovery: check for "
-     "orphaned completed handoffs from prior sessions by following the **Orphaned Handoff "
-     "Recovery** section in your pact-handoff-harvest skill. ### After Session Briefing — "
-     "Re-enter Standard Lifecycle After completing the session briefing, **actively** re-enter "
-     "the standard agent-teams lifecycle:"),
+     "until that turn ends. At the end of your next turn, after you have handled the message "
+     "that started it and the tasks assigned to you, check TaskList. Skip the recovery for the "
+     "rest of this session, and leave it to a later one, if since your briefing you were "
+     "assigned a Consolidation Harvest, finished or not, or the team-lead sent you an "
+     "orchestration retrospective, a \"no retrospective this session\" signal or a request to "
+     "propagate the store: the team-lead can stop you at any time after that. Otherwise run it "
+     "once, as the last thing you do in that turn: follow the **Orphaned Handoff Recovery** "
+     "section in your pact-handoff-harvest skill. ### After Session Briefing — Re-enter Standard "
+     "Lifecycle After completing the session briefing, **actively** re-enter the standard "
+     "agent-teams lifecycle:"),
     ("agents/pact-secretary.md",
      "3. If no tasks are assigned: end the turn and enter **Consultant Mode** — remain available "
      "for queries and ready to claim tasks when notified"),
+    ("agents/pact-secretary.md",
+     "Run sync when a harvest dispatch or any team-lead request carries the sentence Then "
+     "propagate the store into the Working Memory block., once, after your last store write, and "
+     "report its sync_status to the team-lead. Without that sentence, do not run sync"),
+    ("commands/wrap-up.md",
+     "Run this **only** on the end-session branch. Shut down each active teammate **by name**, "
+     "staggered 1 teammate per turn, the secretary last and only as the paragraph on it below "
+     "says. For each active teammate:"),
+    ("commands/wrap-up.md",
+     "The secretary is included in the loop. Stop it LAST. If step 6 sent it a propagate "
+     "request, stop it only after it has reported the sync_status: if no report has come when "
+     "its turn in the loop arrives, send it one reminder and end your turn; if your next turn "
+     "brings none, stop it and tell the user that the Working Memory block may not be updated. "
+     "**If step 5 took its cannot-confirm branch**, the secretary may still be mid-harvest: stop "
+     "it all the same, and say so in the report, so an undrained journal is visible rather than "
+     "silent. EXPECTED post-state:"),
     # What decides the live run, and with it the merge.
     ("tests/runbooks/non-tty-harness-probe.md",
      "the change is runtime-confirmed only when the LOCAL RUN (interactive TTY) AND the CLOUD "

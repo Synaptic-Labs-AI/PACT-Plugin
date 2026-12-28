@@ -290,7 +290,7 @@ Use `AskUserQuestion` with these exact options:
 
 ### Teammate shutdown — end-session branch only
 
-Run this **only** on the end-session branch. Shut down each active teammate **by name**, staggered 1 teammate per turn.
+Run this **only** on the end-session branch. Shut down each active teammate **by name**, staggered 1 teammate per turn, the secretary last and only as the paragraph on it below says.
 
 ```
 For each active teammate:
@@ -299,7 +299,7 @@ For each active teammate:
 
 Treat a `TaskStop` not-found / already-exited error as already-stopped success and CONTINUE the loop — never abort mid-iteration; an abort strands later teammates unstopped.
 
-The secretary is included in the loop. On the normal path, step 5's drain-confirmation already established that its consolidation completed, so stopping it here loses nothing. **If step 5 took its cannot-confirm branch — which warns rather than halts — that guarantee does not hold**: the secretary may still be mid-harvest, and `TaskStop` is unconditional. Stop it LAST in the loop, and say so in the report, so an undrained journal is visible rather than silent.
+The secretary is included in the loop. Stop it LAST. If step 6 sent it a propagate request, stop it only after it has reported the `sync_status`: if no report has come when its turn in the loop arrives, send it one reminder and end your turn; if your next turn brings none, stop it and tell the user that the Working Memory block may not be updated. **If step 5 took its cannot-confirm branch**, the secretary may still be mid-harvest: stop it all the same, and say so in the report, so an undrained journal is visible rather than silent.
 
 EXPECTED post-state: each stop removes that member's roster entry — the config FILE and the team IDENTITY survive; a lead-only roster is the correct post-shutdown state, not corruption. Do NOT delete the team.
 
