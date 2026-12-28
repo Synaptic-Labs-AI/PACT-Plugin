@@ -30684,3 +30684,841 @@ class TestRound51RemediationB:
             {key_2: {"true"}, key_3: {"false"}},
             {key_2: {"true"}, key_3: {"false"}},
         ) is False
+
+
+class TestRound52Remediation:
+    def _classify(self, path, old, new):
+        return auto_mode.classify_boundary(
+            _content_facts(path, old, new), _policy()
+        )
+
+    def test_round52_a_yarn_leading_whitespace_and_nested_stray_fail_closed(
+        self,
+    ):
+        valid = (
+            'foo@^1.0.0:\n'
+            '  version "1.0.0"\n'
+            '  resolved "https://r.example/foo-1.0.0.tgz"\n'
+            "  integrity sha512-abc\n"
+            "  dependencies:\n"
+            '    bar "^1.0.0"\n'
+            "  optionalDependencies:\n"
+            '    baz "^2.0.0"\n'
+            "  peerDependencies:\n"
+            '    qux "^3.0.0"\n'
+            "  dependenciesMeta:\n"
+            "    foo:\n"
+            "      injected: true\n"
+            "  peerDependenciesMeta:\n"
+            "    react:\n"
+            "      optional: true\n"
+            'bar@^2.0.0:\n'
+            '  version "2.0.0"\n'
+        )
+        pairs, bad = auto_mode._parse_yarn_content(valid)
+        assert bad is False
+        assert pairs == {"foo": ["1.0.0"], "bar": ["2.0.0"]}
+        assert self._classify("yarn.lock", valid, valid) == []
+
+        berry = (
+            "__metadata:\n"
+            "  version: 8\n"
+            "  cacheKey: 10c0\n"
+            '"foo@npm:1.0.0":\n'
+            "  version: 1.0.0\n"
+            '  resolution: "foo@npm:1.0.0"\n'
+            "  dependencies:\n"
+            '    bar: "npm:^1.0.0"\n'
+            "  peerDependenciesMeta:\n"
+            "    react:\n"
+            "      optional: true\n"
+            "  checksum: abc\n"
+            "  languageName: node\n"
+            "  linkType: hard\n"
+        )
+        assert auto_mode._parse_yarn_content(berry)[1] is False
+
+        comments = (
+            "\t# tab comment\n"
+            "# top comment\n"
+            'foo@^1.0.0:\n'
+            "  # inside package\n"
+            '  version "1.0.0"\n'
+        )
+        assert auto_mode._parse_yarn_content(comments)[1] is False
+        assert (
+            auto_mode._parse_yarn_content(valid.replace("\n", "\r\n"))[1]
+            is False
+        )
+
+        bad_cases = {
+            "two-tab": 'foo@1.0.0:\n\t\tversion "1.0.0"\n',
+            "space-tab": 'foo@1.0.0:\n \tversion "1.0.0"\n',
+            "tab-space": 'foo@1.0.0:\n\t version "1.0.0"\n',
+            "stray-after-nested": (
+                'foo@1.0.0:\n'
+                '  version "1.0.0"\n'
+                "  dependencies:\n"
+                '    bar "1"\n'
+                '   version "2.0.0"\n'
+            ),
+        }
+        for label, text in bad_cases.items():
+            _, bad = auto_mode._parse_yarn_content(text)
+            assert bad is True, label
+            classes = self._classify("yarn.lock", valid, text)
+            assert "unclassified" in classes, (label, classes)
+
+        old = (
+            'foo@1.0.0:\n'
+            '  version "1.0.0"\n'
+            '  resolved "https://a.example/foo.tgz"\n'
+        )
+        tab_version = 'foo@1.0.0:\n\t\tversion "2.0.0"\n'
+        pairs, bad = auto_mode._parse_yarn_content(tab_version)
+        assert bad is True
+        assert pairs == {"foo": ["2.0.0"]}
+        classes = self._classify("yarn.lock", old, tab_version)
+        assert "major_updates" in classes, classes
+        assert "unclassified" in classes, classes
+
+        tab_resolved = (
+            'foo@1.0.0:\n'
+            '  version "1.0.0"\n'
+            '\tresolved "https://b.example/foo.tgz"\n'
+        )
+        _, bad = auto_mode._parse_yarn_content(tab_resolved)
+        assert bad is True
+        classes = self._classify("yarn.lock", old, tab_resolved)
+        assert "major_updates" in classes, classes
+        assert "unclassified" in classes, classes
+
+        missing_version = (
+            'foo@1.0.0:\n'
+            '  resolved "https://a.example/foo.tgz"\n'
+        )
+        _, bad = auto_mode._parse_yarn_content(missing_version)
+        assert bad is True
+        classes = self._classify("yarn.lock", old, missing_version)
+        assert "unclassified" in classes, classes
+
+    def test_round52_a_pnpm_peer_version_only_meta_clean_with_distinctness(
+        self,
+    ):
+        def lock9(body):
+            return "lockfileVersion: '9.0'\n" + body
+
+        def meta_doc(section, key, value="true"):
+            return lock9(
+                f"{section}:\n"
+                f"  {key}:\n"
+                "    dependenciesMeta:\n"
+                "      bar:\n"
+                f"        injected: {value}\n"
+            )
+
+        for section in ("packages", "snapshots"):
+            peer_old = meta_doc(section, "foo@1.0.0(bar@2.0.0)")
+            peer_new = meta_doc(section, "foo@1.0.0(bar@3.0.0)")
+            for left, right in (
+                (peer_old, peer_new),
+                (peer_new, peer_old),
+            ):
+                assert (
+                    self._classify("pnpm-lock.yaml", left, right) == []
+                ), (section, left, right)
+            flipped = meta_doc(section, "foo@1.0.0(bar@3.0.0)", "false")
+            for left, right in (
+                (peer_old, flipped),
+                (flipped, peer_old),
+            ):
+                classes = self._classify("pnpm-lock.yaml", left, right)
+                assert "major_updates" in classes, (section, classes)
+                assert "unclassified" not in classes, (section, classes)
+
+            patch_old = meta_doc(
+                section, "foo@1.0.0(bar@2.0.0)(patch_hash=abc)"
+            )
+            patch_reordered = meta_doc(
+                section, "foo@1.0.0(patch_hash=abc)(bar@2.0.0)"
+            )
+            for left, right in (
+                (patch_old, patch_reordered),
+                (patch_reordered, patch_old),
+            ):
+                assert (
+                    self._classify("pnpm-lock.yaml", left, right) == []
+                ), (section, left, right)
+
+            patch_b = meta_doc(
+                section, "foo@1.0.0(bar@2.0.0)(patch_hash=def)"
+            )
+            for left, right in (
+                (patch_old, patch_b),
+                (patch_b, patch_old),
+            ):
+                classes = self._classify("pnpm-lock.yaml", left, right)
+                assert "major_updates" in classes, (section, classes)
+                assert "unclassified" not in classes, (section, classes)
+
+            both_old = lock9(
+                f"{section}:\n"
+                "  foo@1.0.0(bar@2.0.0):\n"
+                "    dependenciesMeta: {bar: {injected: true}}\n"
+                "  foo@1.0.0(bar@3.0.0):\n"
+                "    dependenciesMeta: {bar: {injected: false}}\n"
+            )
+            both_swapped = lock9(
+                f"{section}:\n"
+                "  foo@1.0.0(bar@2.0.0):\n"
+                "    dependenciesMeta: {bar: {injected: false}}\n"
+                "  foo@1.0.0(bar@3.0.0):\n"
+                "    dependenciesMeta: {bar: {injected: true}}\n"
+            )
+            classes = self._classify(
+                "pnpm-lock.yaml", both_old, both_swapped
+            )
+            assert "major_updates" in classes, (section, classes)
+            assert "unclassified" not in classes, (section, classes)
+
+        def identity_for(key):
+            _name, version, _shape, _malformed, descriptor = (
+                auto_mode._compute_pnpm_package_header_info(key)
+            )
+            return auto_mode._pnpm_package_meta_identity(
+                key, version, descriptor
+            )
+
+        peer_2 = identity_for("foo@1.0.0(bar@2.0.0)")
+        peer_3 = identity_for("foo@1.0.0(bar@3.0.0)")
+        assert peer_2 != peer_3
+        assert identity_for("foo@1.0.0(bar@2.0.0)(patch_hash=aaa)") != (
+            identity_for("foo@1.0.0(bar@2.0.0)(patch_hash=bbb)")
+        )
+        scoped_2 = identity_for("foo@1.0.0(@scope/bar@2.0.0)")
+        scoped_3 = identity_for("foo@1.0.0(@scope/bar@3.0.0)")
+        assert scoped_2 != scoped_3
+        underscore_2 = identity_for("foo@1.0.0_bar@2.0.0")
+        underscore_3 = identity_for("foo@1.0.0_bar@3.0.0")
+        assert underscore_2 != underscore_3
+        v_2 = identity_for("foo@1.0.0(bar@v2.0.0)")
+        v_3 = identity_for("foo@1.0.0(bar@v3.0.0)")
+        assert v_2 != v_3
+        assert peer_2 != scoped_2
+        assert peer_2 != underscore_2
+        assert peer_2 != v_2
+        assert identity_for("foo@1.0.0(bar@2.0.0)(baz@2.0.0)") != (
+            identity_for("foo@1.0.0(baz@2.0.0)(bar@2.0.0)")
+        )
+
+        key_2 = (
+            "package",
+            "foo",
+            "1.0.0",
+            peer_2,
+            "dependenciesmeta",
+            "bar",
+            "injected",
+        )
+        key_3 = (
+            "package",
+            "foo",
+            "1.0.0",
+            peer_3,
+            "dependenciesmeta",
+            "bar",
+            "injected",
+        )
+        assert auto_mode._meta_values_have_major(
+            {key_2: {"true"}}, {key_3: {"true"}}
+        ) is False
+        assert auto_mode._meta_values_have_major(
+            {key_2: {"true"}}, {key_3: {"false"}}
+        ) is True
+
+        legacy_plain = {
+            ("package", "foo", "1.0.0", "dependenciesmeta", "bar", "injected"): {
+                "true"
+            }
+        }
+        new7_plain = {
+            (
+                "package",
+                "foo",
+                "1.0.0",
+                "",
+                "dependenciesmeta",
+                "bar",
+                "injected",
+            ): {"true"}
+        }
+        assert (
+            auto_mode._meta_values_have_major(legacy_plain, new7_plain)
+            is False
+        )
+        new7_flipped = {
+            (
+                "package",
+                "foo",
+                "1.0.0",
+                "",
+                "dependenciesmeta",
+                "bar",
+                "injected",
+            ): {"false"}
+        }
+        assert (
+            auto_mode._meta_values_have_major(legacy_plain, new7_flipped)
+            is True
+        )
+        assert (
+            auto_mode._meta_values_have_major(
+                legacy_plain, {key_3: {"true"}}
+            )
+            is True
+        )
+
+    def test_round52_a_pnpm_workspace_indentless_sequence_and_fail_closed(
+        self,
+    ):
+        old = (
+            "packages:\n"
+            "- 'packages/*'\n"
+            "dependencies:\n"
+            "  foo: ^1.0.0\n"
+        )
+        new = old.replace("^1.0.0", "^1.0.1")
+        pairs, bad = auto_mode._parse_pnpm_workspace_content(old)
+        assert bad is False
+        assert pairs == {"foo": ["1.0.0"]}
+        assert self._classify("pnpm-workspace.yaml", old, old) == []
+        assert self._classify("pnpm-workspace.yaml", old, new) == []
+        assert self._classify("pnpm-workspace.yaml", new, old) == []
+
+        indented_old = old.replace("- 'packages/*'", "  - 'packages/*'", 1)
+        indented_new = indented_old.replace("^1.0.0", "^1.0.1")
+        assert (
+            self._classify(
+                "pnpm-workspace.yaml", indented_old, indented_new
+            )
+            == []
+        )
+
+        multiple = (
+            "extra:\n"
+            "- one\n"
+            "- two\n"
+            "packages:\n"
+            "- 'packages/*'\n"
+            "dependencies:\n"
+            "  foo: ^1.0.0\n"
+        )
+        pairs, bad = auto_mode._parse_pnpm_workspace_content(multiple)
+        assert bad is False
+        assert pairs == {"foo": ["1.0.0"]}
+        assert (
+            self._classify(
+                "pnpm-workspace.yaml",
+                multiple,
+                multiple.replace("^1.0.0", "^1.0.1"),
+            )
+            == []
+        )
+
+        malformed_cases = (
+            "- 'packages/*'\n",
+            "packages:\n- 'packages/*'\nnot a key\n",
+            "dependencies:\n- foo\n",
+        )
+        for text in malformed_cases:
+            _, bad = auto_mode._parse_pnpm_workspace_content(text)
+            assert bad is True, text
+
+
+class TestRound52RemediationB:
+    def _classify(self, path, old, new):
+        return auto_mode.classify_boundary(
+            _content_facts(path, old, new), _policy()
+        )
+
+    def _lock9(self, body):
+        return "lockfileVersion: '9.0'\n" + body
+
+    def test_round52_b_yarn_mixed_whitespace_nested_bounds_and_semantic_controls(
+        self,
+    ):
+        clean = 'foo@1.0.0:\n  version "1.0.0"\n'
+        for label, prefix in {
+            "two-tab": "\t\t",
+            "space-tab": " \t",
+            "tab-space": "\t ",
+        }.items():
+            text = f'foo@1.0.0:\n{prefix}version "1.0.0"\n'
+            pairs, bad = auto_mode._parse_yarn_content(text)
+            assert bad is True, label
+            assert pairs == {"foo": ["1.0.0"]}, (label, dict(pairs))
+            for left, right in ((clean, text), (text, clean)):
+                classes = self._classify("yarn.lock", left, right)
+                assert "unclassified" in classes, (label, classes)
+
+        nested_stray = (
+            'foo@1.0.0:\n'
+            '  version "1.0.0"\n'
+            "  dependencies:\n"
+            '    bar "^1.0.0"\n'
+            '   version "2.0.0"\n'
+        )
+        deep_stray = (
+            'foo@1.0.0:\n'
+            '  version "1.0.0"\n'
+            "  peerDependenciesMeta:\n"
+            "    react:\n"
+            "      optional: true\n"
+            "   stray: x\n"
+        )
+        for label, text in {
+            "nested-stray": nested_stray,
+            "nested-child-stray": deep_stray,
+        }.items():
+            _, bad = auto_mode._parse_yarn_content(text)
+            assert bad is True, label
+            for left, right in ((clean, text), (text, clean)):
+                classes = self._classify("yarn.lock", left, right)
+                assert "unclassified" in classes, (label, classes)
+
+        valid = (
+            "# top comment\n"
+            'foo@^1.0.0:\n'
+            "  # inside package\n"
+            '  version "1.0.0"\n'
+            '  resolved "https://r.example/foo-1.0.0.tgz"\n'
+            "  integrity sha512-abc\n"
+            "  dependencies:\n"
+            '    bar "^1.0.0"\n'
+            "  optionalDependencies:\n"
+            '    baz "^2.0.0"\n'
+            "  dependenciesMeta:\n"
+            "    foo:\n"
+            "      injected: true\n"
+            "  peerDependenciesMeta:\n"
+            "    react:\n"
+            "      optional: true\n"
+            'bar@^2.0.0:\n'
+            '  version "2.0.0"\n'
+        )
+        pairs, bad = auto_mode._parse_yarn_content(valid)
+        assert bad is False
+        assert pairs == {"foo": ["1.0.0"], "bar": ["2.0.0"]}
+        assert self._classify("yarn.lock", valid, valid) == []
+        crlf = valid.replace("\n", "\r\n")
+        pairs, bad = auto_mode._parse_yarn_content(crlf)
+        assert bad is False
+        assert pairs == {"foo": ["1.0.0"], "bar": ["2.0.0"]}
+        assert self._classify("yarn.lock", valid, crlf) == []
+
+        berry = (
+            "__metadata:\n"
+            "  version: 8\n"
+            "  cacheKey: 10c0\n"
+            '"foo@npm:1.0.0":\n'
+            "  version: 1.0.0\n"
+            '  resolution: "foo@npm:1.0.0"\n'
+            "  dependencies:\n"
+            '    bar: "npm:^1.0.0"\n'
+            "  peerDependenciesMeta:\n"
+            "    react:\n"
+            "      optional: true\n"
+            "  checksum: abc\n"
+            "  languageName: node\n"
+            "  linkType: hard\n"
+        )
+        assert auto_mode._parse_yarn_content(berry)[1] is False
+
+        tab_old = 'foo@1.0.0:\n\t\tversion "1.0.0"\n'
+        tab_new = 'foo@1.0.0:\n\t\tversion "2.0.0"\n'
+        classes = self._classify("yarn.lock", tab_old, tab_new)
+        assert "major_updates" in classes, classes
+        assert "unclassified" in classes, classes
+
+        resolved_old = (
+            'foo@1.0.0:\n'
+            '  version "1.0.0"\n'
+            '  resolved "https://r.example/foo-1.0.0.tgz"\n'
+        )
+        resolved_new = (
+            'foo@1.0.0:\n'
+            '  version "1.0.0"\n'
+            '\t\tresolved "https://r.example/foo-2.0.0.tgz"\n'
+        )
+        for left, right in (
+            (resolved_old, resolved_new),
+            (resolved_new, resolved_old),
+        ):
+            classes = self._classify("yarn.lock", left, right)
+            assert "major_updates" in classes, classes
+            assert "unclassified" in classes, classes
+
+        missing = 'foo@1.0.0:\n  resolved "https://r.example/foo-1.0.0.tgz"\n'
+        _, bad = auto_mode._parse_yarn_content(missing)
+        assert bad is True
+        for left, right in ((clean, missing), (missing, clean)):
+            classes = self._classify("yarn.lock", left, right)
+            assert "unclassified" in classes, classes
+
+    def test_round52_b_pnpm_peer_version_only_clean_shapes_and_alignment(self):
+        def block_doc(section, key, val="true"):
+            return self._lock9(
+                f"{section}:\n"
+                f"  {key}:\n"
+                "    dependenciesMeta:\n"
+                "      bar:\n"
+                f"        injected: {val}\n"
+            )
+
+        def flow_doc(section, key, val="true"):
+            return self._lock9(
+                f"{section}:\n"
+                f"  {key}:\n"
+                f"    peerDependenciesMeta: {{react: {{optional: {val}}}}}\n"
+            )
+
+        clean_pairs = (
+            (
+                "foo@1.0.0(bar@2.0.0)",
+                "foo@1.0.0(bar@3.0.0)",
+                block_doc,
+            ),
+            (
+                "foo@1.0.0(react@2.0.0)",
+                "foo@1.0.0(react@3.0.0)",
+                flow_doc,
+            ),
+            (
+                "foo@1.0.0(bar@2.0.0)(baz@1.0.0)",
+                "foo@1.0.0(bar@3.0.0)(baz@2.0.0)",
+                block_doc,
+            ),
+            (
+                "foo@1.0.0(bar@2.0.0)(patch_hash=abc)",
+                "foo@1.0.0(patch_hash=abc)(bar@3.0.0)",
+                block_doc,
+            ),
+            (
+                "foo@1.0.0_bar@2.0.0",
+                "foo@1.0.0_bar@3.0.0",
+                block_doc,
+            ),
+            (
+                "foo@1.0.0(bar@v1.0.0)",
+                "foo@1.0.0(bar@v2.0.0)",
+                block_doc,
+            ),
+        )
+        for section in ("packages", "snapshots"):
+            for old_key, new_key, builder in clean_pairs:
+                old = builder(section, old_key)
+                new = builder(section, new_key)
+                assert auto_mode._parse_pnpm_content(old)[1] is False
+                assert auto_mode._parse_pnpm_content(new)[1] is False
+                for left, right in ((old, new), (new, old)):
+                    classes = self._classify("pnpm-lock.yaml", left, right)
+                    assert classes == [], (
+                        section,
+                        old_key,
+                        new_key,
+                        classes,
+                    )
+                assert self._classify("pnpm-lock.yaml", old, old) == []
+                flipped = builder(section, new_key, "false")
+                for left, right in ((old, flipped), (flipped, old)):
+                    classes = self._classify("pnpm-lock.yaml", left, right)
+                    assert "major_updates" in classes, (
+                        section,
+                        old_key,
+                        new_key,
+                        classes,
+                    )
+                    assert "unclassified" not in classes, (
+                        section,
+                        old_key,
+                        new_key,
+                        classes,
+                    )
+
+        def identity_for(key):
+            _name, version, _shape, _malformed, descriptor = (
+                auto_mode._compute_pnpm_package_header_info(key)
+            )
+            return auto_mode._pnpm_package_meta_identity(
+                key, version, descriptor
+            )
+
+        for old_key, new_key in (
+            ("foo@1.0.0(bar@2.0.0)", "foo@1.0.0(bar@3.0.0)"),
+            ("foo@1.0.0(bar@v1.0.0)", "foo@1.0.0(bar@v2.0.0)"),
+            ("foo@1.0.0(bar@2.0.0)", "foo@1.0.0_bar@3.0.0"),
+        ):
+            old_identity = identity_for(old_key)
+            new_identity = identity_for(new_key)
+            assert old_identity != new_identity
+            assert auto_mode._meta_descriptor_group_key(
+                old_identity
+            ) == auto_mode._meta_descriptor_group_key(new_identity)
+
+        old_identity = identity_for("foo@1.0.0(bar@2.0.0)")
+        new_identity = identity_for("foo@1.0.0(bar@3.0.0)")
+        key_old = (
+            "snapshot",
+            "foo",
+            "1.0.0",
+            old_identity,
+            "dependenciesmeta",
+            "bar",
+            "injected",
+        )
+        key_new = (
+            "snapshot",
+            "foo",
+            "1.0.0",
+            new_identity,
+            "dependenciesmeta",
+            "bar",
+            "injected",
+        )
+        assert auto_mode._meta_values_have_major(
+            {key_old: {"true"}}, {key_new: {"true"}}
+        ) is False
+        assert auto_mode._meta_values_have_major(
+            {key_old: {"true"}}, {key_new: {"false"}}
+        ) is True
+
+    def test_round52_b_pnpm_peer_meta_distinctness_and_legacy_controls(self):
+        def meta_doc(section, key, val="true"):
+            return self._lock9(
+                f"{section}:\n"
+                f"  {key}:\n"
+                "    dependenciesMeta:\n"
+                "      bar:\n"
+                f"        injected: {val}\n"
+            )
+
+        distinct_same_meta = (
+            ("foo@1.0.0(peer2@1.0.0)", "foo@1.0.0(peer3@1.0.0)"),
+            (
+                "foo@1.0.0(@scope/peer@1.0.0)",
+                "foo@1.0.0(@scope/other@1.0.0)",
+            ),
+            (
+                "foo@1.0.0(@scope/peer@1.0.0)",
+                "foo@1.0.0(peer@1.0.0)",
+            ),
+            ("foo@1.0.0_bar@2.0.0", "foo@1.0.0_baz@2.0.0"),
+            ("foo@1.0.0(v1@1.0.0)", "foo@1.0.0(v2@1.0.0)"),
+            (
+                "foo@1.0.0(patch_hash=abc)(bar@2.0.0)",
+                "foo@1.0.0(patch_hash=def)(bar@2.0.0)",
+            ),
+        )
+        for section in ("packages", "snapshots"):
+            for old_key, new_key in distinct_same_meta:
+                old = meta_doc(section, old_key)
+                new = meta_doc(section, new_key)
+                for left, right in ((old, new), (new, old)):
+                    classes = self._classify("pnpm-lock.yaml", left, right)
+                    assert "major_updates" in classes, (
+                        section,
+                        old_key,
+                        new_key,
+                        classes,
+                    )
+                    assert "unclassified" not in classes, (
+                        section,
+                        old_key,
+                        new_key,
+                        classes,
+                    )
+
+        both_old = self._lock9(
+            "packages:\n"
+            "  foo@1.0.0(peer2@1.0.0):\n"
+            "    dependenciesMeta: {bar: {injected: true}}\n"
+            "  foo@1.0.0(peer3@1.0.0):\n"
+            "    dependenciesMeta: {bar: {injected: false}}\n"
+        )
+        both_swapped = self._lock9(
+            "packages:\n"
+            "  foo@1.0.0(peer2@1.0.0):\n"
+            "    dependenciesMeta: {bar: {injected: false}}\n"
+            "  foo@1.0.0(peer3@1.0.0):\n"
+            "    dependenciesMeta: {bar: {injected: true}}\n"
+        )
+        for left, right in ((both_old, both_swapped), (both_swapped, both_old)):
+            classes = self._classify("pnpm-lock.yaml", left, right)
+            assert "major_updates" in classes, classes
+            assert "unclassified" not in classes, classes
+
+        def identity_for(key):
+            _name, version, _shape, _malformed, descriptor = (
+                auto_mode._compute_pnpm_package_header_info(key)
+            )
+            return auto_mode._pnpm_package_meta_identity(
+                key, version, descriptor
+            )
+
+        for first, second in (
+            ("foo@1.0.0(bar@2.0.0)", "foo@1.0.0(peer2@1.0.0)"),
+            ("foo@1.0.0(bar@2.0.0)", "foo@1.0.0(@scope/bar@1.0.0)"),
+            (
+                "foo@1.0.0(patch_hash=abc)(bar@2.0.0)",
+                "foo@1.0.0(patch_hash=def)(bar@2.0.0)",
+            ),
+        ):
+            assert auto_mode._meta_descriptor_group_key(
+                identity_for(first)
+            ) != auto_mode._meta_descriptor_group_key(identity_for(second))
+
+        legacy = (
+            "package",
+            "foo",
+            "1.0.0",
+            "dependenciesmeta",
+            "bar",
+            "injected",
+        )
+        legacy_snapshot = (
+            "snapshot",
+            "foo",
+            "1.0.0",
+            "dependenciesmeta",
+            "bar",
+            "injected",
+        )
+        new7_empty = (
+            "package",
+            "foo",
+            "1.0.0",
+            "",
+            "dependenciesmeta",
+            "bar",
+            "injected",
+        )
+        new7_distinct = (
+            "package",
+            "foo",
+            "1.0.0",
+            "descriptor-x",
+            "dependenciesmeta",
+            "bar",
+            "injected",
+        )
+        assert auto_mode._meta_values_have_major(
+            {legacy: {"true"}}, {legacy: {"false"}}
+        ) is True
+        assert auto_mode._meta_values_have_major(
+            {legacy: {"true"}}, {legacy: {"true"}}
+        ) is False
+        assert auto_mode._meta_values_have_major(
+            {legacy: {"true"}}, {legacy_snapshot: {"true"}}
+        ) is True
+        assert auto_mode._meta_values_have_major(
+            {legacy: {"true"}}, {new7_empty: {"true"}}
+        ) is False
+        assert auto_mode._meta_values_have_major(
+            {legacy: {"true"}}, {new7_empty: {"false"}}
+        ) is True
+        assert auto_mode._meta_values_have_major(
+            {legacy: {"true"}}, {new7_distinct: {"true"}}
+        ) is True
+
+    def test_round52_b_pnpm_workspace_indentless_sequence_bounds_and_fail_closed(
+        self,
+    ):
+        base = (
+            "dependencies:\n"
+            "  foo: ^1.0.0\n"
+            "packages:\n"
+            "- 'packages/*'\n"
+            "onlyBuiltDependencies:\n"
+            "- esbuild\n"
+        )
+        bumped = base.replace("^1.0.0", "^1.0.1")
+        major = base.replace("^1.0.0", "^2.0.0")
+        assert auto_mode._parse_pnpm_workspace_content(base)[1] is False
+        assert auto_mode._parse_pnpm_workspace_content(bumped)[1] is False
+        for left, right in ((base, bumped), (bumped, base)):
+            assert self._classify("pnpm-workspace.yaml", left, right) == []
+        classes = self._classify("pnpm-workspace.yaml", base, major)
+        assert "major_updates" in classes, classes
+
+        indented = (
+            "packages:\n"
+            "  - 'packages/*'\n"
+            "dependencies:\n"
+            "  foo: ^1.0.0\n"
+        )
+        assert auto_mode._parse_pnpm_workspace_content(indented)[1] is False
+        assert (
+            self._classify(
+                "pnpm-workspace.yaml",
+                indented,
+                indented.replace("^1.0.0", "^1.0.1"),
+            )
+            == []
+        )
+
+        only_packages = "packages:\n- 'packages/*'\n"
+        assert (
+            auto_mode._parse_pnpm_workspace_content(only_packages)[1] is False
+        )
+        assert (
+            self._classify(
+                "pnpm-workspace.yaml", only_packages, only_packages
+            )
+            == []
+        )
+
+        multi = (
+            "extra:\n"
+            "- one\n"
+            "- two\n"
+            "packages:\n"
+            "- 'packages/*'\n"
+            "- 'apps/*'\n"
+            "onlyBuiltDependencies:\n"
+            "- esbuild\n"
+            "dependencies:\n"
+            "  foo: ^1.0.0\n"
+        )
+        assert auto_mode._parse_pnpm_workspace_content(multi)[1] is False
+        assert (
+            self._classify(
+                "pnpm-workspace.yaml",
+                multi,
+                multi.replace("^1.0.0", "^1.0.1"),
+            )
+            == []
+        )
+        major_classes = self._classify(
+            "pnpm-workspace.yaml",
+            multi,
+            multi.replace("^1.0.0", "^2.0.0"),
+        )
+        assert "major_updates" in major_classes, major_classes
+
+        bad_cases = (
+            "packages:\n- 'packages/*'\n!!str \"x\\q\": 1.0.0\n",
+            "packages:\n- 'packages/*'\npackages:\n- 'other/*'\n",
+            "- 'top-level/*'\nautoInstallPeers: true\n",
+            "packages:\n- 'packages/*'\n*alias: 1\n",
+            "packages:\n- 'p/*'\noverrides:\n  foo: !!str \"^1.0.0\\q\"\n",
+            " packages:\n- 'p/*'\n",
+            "packages:\n- 'p/*'\ndependencies: [foo]\n",
+            "\tpackages:\n- 'p/*'\n",
+            "dependencies:\n- foo\n",
+        )
+        for text in bad_cases:
+            _, bad = auto_mode._parse_pnpm_workspace_content(text)
+            assert bad is True, text
+            assert self._classify(
+                "pnpm-workspace.yaml", text, text
+            ) == ["unclassified"], text

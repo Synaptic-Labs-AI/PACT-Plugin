@@ -6245,6 +6245,76 @@ def _effective_override_descriptors_have_major(old_descriptor, new_descriptor):
     return True
 
 
+_PNPM_META_PEER_GROUP_RE = re.compile(r"\([^()]*\)")
+
+
+def _meta_peer_groups(source: str):
+    if not source.startswith("pnpm-peer:"):
+        return None
+    body = source[len("pnpm-peer:") :]
+    groups = _PNPM_META_PEER_GROUP_RE.findall(body)
+    if not groups:
+        return None
+    if _PNPM_META_PEER_GROUP_RE.sub("", body):
+        return None
+    return sorted(groups)
+
+
+def _meta_descriptor_group_key(descriptor) -> str:
+    """Normalize a package/snapshot meta descriptor for peer-version alignment."""
+    if not isinstance(descriptor, str) or not descriptor:
+        return ""
+    if descriptor.startswith("{"):
+        try:
+            data, _end = json.JSONDecoder().raw_decode(descriptor)
+        except Exception:  # noqa: BLE001 - malformed literal descriptor
+            return descriptor
+        if not isinstance(data, dict):
+            return descriptor
+        peer_block = data.get("descriptor")
+        patch_hashes = data.get("patch_hash")
+        if isinstance(patch_hashes, list):
+            patch_values = sorted(str(value) for value in patch_hashes)
+        elif isinstance(patch_hashes, str):
+            patch_values = [patch_hashes]
+        else:
+            patch_values = []
+        extra = {
+            key: value
+            for key, value in data.items()
+            if key not in ("descriptor", "patch_hash")
+        }
+        if (
+            isinstance(peer_block, str)
+            and peer_block.startswith("pnpm-peer:")
+        ):
+            peers = _meta_peer_groups(peer_block)
+            if peers is None:
+                return descriptor
+            payload = {"peers": peers, "patch_hash": patch_values}
+            if extra:
+                payload["extra"] = json.dumps(
+                    extra, sort_keys=True, separators=(",", ":")
+                )
+            return json.dumps(
+                payload, sort_keys=True, separators=(",", ":")
+            )
+        return json.dumps(data, sort_keys=True, separators=(",", ":"))
+    if descriptor.startswith("pnpm-peer:"):
+        source = descriptor.split("|", 1)[0]
+        peers = _meta_peer_groups(source)
+        if peers is None:
+            return source
+        return json.dumps(
+            {"peers": peers}, sort_keys=True, separators=(",", ":")
+        )
+    if "|" in descriptor:
+        left, right = descriptor.rsplit("|", 1)
+        if right.startswith(("(", "_")):
+            return left
+    return descriptor
+
+
 def _meta_values_have_major(old_meta_values, new_meta_values) -> bool:
     """Compare meta values with version-aware package alignment."""
 
@@ -6274,17 +6344,11 @@ def _meta_values_have_major(old_meta_values, new_meta_values) -> bool:
             return (0, _version_key(version))
         return (1, str(version))
 
-    old_package, old_other = split(old_meta_values)
-    new_package, new_other = split(new_meta_values)
-    if old_other != new_other:
-        return True
-    for group in set(old_package) | set(new_package):
-        old_versions = old_package.get(group, {})
-        new_versions = new_package.get(group, {})
+    def version_maps_match(old_versions, new_versions):
         common = set(old_versions) & set(new_versions)
         for version in common:
             if old_versions[version] != new_versions[version]:
-                return True
+                return False
         old_remaining = sorted(
             (version for version in old_versions if version not in common),
             key=version_sort_key,
@@ -6293,11 +6357,51 @@ def _meta_values_have_major(old_meta_values, new_meta_values) -> bool:
             (version for version in new_versions if version not in common),
             key=version_sort_key,
         )
+        if len(old_remaining) != len(new_remaining):
+            return False
         for old_version, new_version in zip(old_remaining, new_remaining):
             if old_versions[old_version] != new_versions[new_version]:
+                return False
+        return True
+
+    old_package, old_other = split(old_meta_values)
+    new_package, new_other = split(new_meta_values)
+    if old_other != new_other:
+        return True
+    unmatched_old = {}
+    unmatched_new = {}
+    for group in set(old_package) | set(new_package):
+        if group in old_package and group in new_package:
+            if not version_maps_match(
+                old_package[group], new_package[group]
+            ):
                 return True
-        if len(old_remaining) != len(new_remaining):
+            continue
+        scope, owner, descriptor = group
+        normalized = (scope, owner, _meta_descriptor_group_key(descriptor))
+        if group in old_package:
+            target = unmatched_old
+            side = old_package
+        else:
+            target = unmatched_new
+            side = new_package
+        target.setdefault(normalized, []).append((descriptor, side[group]))
+    if set(unmatched_old) != set(unmatched_new):
+        return True
+    for normalized in unmatched_old:
+        old_groups = sorted(
+            unmatched_old[normalized], key=lambda item: str(item[0])
+        )
+        new_groups = sorted(
+            unmatched_new[normalized], key=lambda item: str(item[0])
+        )
+        if len(old_groups) != len(new_groups):
             return True
+        for (_old_desc, old_versions), (_new_desc, new_versions) in zip(
+            old_groups, new_groups
+        ):
+            if not version_maps_match(old_versions, new_versions):
+                return True
     return False
 
 
@@ -7876,6 +7980,7 @@ def _parse_yarn_content(text: str):
     header_indent = None
     metadata_indent = None
     nested_indent = None
+    nested_child_indent = None
 
     def finish():
         nonlocal bad
@@ -7910,16 +8015,34 @@ def _parse_yarn_content(text: str):
     for raw_line in text.splitlines():
         if not raw_line.strip() or raw_line.lstrip().startswith("#"):
             continue
-        indent = len(raw_line) - len(raw_line.lstrip(" \t"))
+        leading = raw_line[: len(raw_line) - len(raw_line.lstrip(" \t"))]
+        indent = len(raw_line) - len(raw_line.lstrip(" "))
+        indent_invalid = len(leading) != indent
+        if indent_invalid:
+            bad = True
         stripped = raw_line.strip()
-        if metadata_indent is not None and indent > metadata_indent:
-            continue
-        if metadata_indent is not None and indent <= metadata_indent:
+        if metadata_indent is not None:
+            if indent_invalid or indent > metadata_indent:
+                continue
             metadata_indent = None
-        if nested_indent is not None and indent > nested_indent:
-            continue
-        if nested_indent is not None and indent <= nested_indent:
+        if nested_indent is not None:
+            if indent_invalid:
+                continue
+            if indent > nested_indent:
+                if indent == nested_indent + 2:
+                    nested_child_indent = (
+                        indent if stripped.endswith(":") else None
+                    )
+                    continue
+                if (
+                    nested_child_indent is not None
+                    and indent == nested_child_indent + 2
+                ):
+                    continue
+                bad = True
+                continue
             nested_indent = None
+            nested_child_indent = None
         if stripped in ("integrity:", "checksum:"):
             bad = True
             continue
@@ -7940,6 +8063,7 @@ def _parse_yarn_content(text: str):
                 if state["name"] is not None and indent != state["indent"] + 2:
                     bad = True
                 nested_indent = indent
+                nested_child_indent = None
                 continue
             if header_indent is not None and indent > header_indent:
                 bad = True
@@ -7957,6 +8081,8 @@ def _parse_yarn_content(text: str):
         if state["name"] is None:
             bad = True
             continue
+        if indent_invalid:
+            indent = state["indent"] + 2
         if indent != state["indent"] + 2:
             bad = True
             continue
@@ -11304,7 +11430,13 @@ def _parse_pnpm_workspace_content(text: str):
             continue
         index += 1
         block_start = index
-        while index < total and entries[index][0] > 0:
+        while index < total and (
+            entries[index][0] > 0
+            or (
+                entries[index][0] == 0
+                and entries[index][1].startswith("-")
+            )
+        ):
             index += 1
         block_end = index
         section = key.casefold()
