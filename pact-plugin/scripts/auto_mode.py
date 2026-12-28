@@ -908,9 +908,16 @@ def _is_requirements_directory_manifest(
     if len(segments) < 2 or "requirements" not in segments[:-1]:
         return False
     name = path.rsplit("/", 1)[-1]
-    if not name or not name.lower().endswith((".txt", ".in")):
+    if not name:
         return False
-    return bool(name[:-4].strip())
+    lowered = name.lower()
+    if lowered.endswith(".txt"):
+        suffix_length = 4
+    elif lowered.endswith(".in"):
+        suffix_length = 3
+    else:
+        return False
+    return bool(name[:-suffix_length].strip())
 
 
 def _is_major_update_manifest_basename(name: str) -> bool:
@@ -1104,6 +1111,10 @@ def validate_policy(doc) -> tuple[dict | None, str | None]:
         title = raw.get("title")
         if not isinstance(target_id, str) or not target_id.strip():
             return None, f"climb_targets[{index}].id must be a non-empty string"
+        if re.fullmatch(r"[A-Za-z0-9._-]+", target_id) is None:
+            return None, (
+                f"climb_targets[{index}].id must match [A-Za-z0-9._-]+"
+            )
         if target_id in climb_ids:
             return None, f"duplicate climb target id {target_id!r}"
         climb_ids.add(target_id)
@@ -3626,6 +3637,64 @@ def _pnpm_paren_suffix_groups_ok(text: str) -> bool:
     return True
 
 
+def _version_from_npm_chain_simple(
+    text: str, *, pep440: bool, _depth: int
+):
+    """Fast linear path for bare nested ``npm:`` alias chains."""
+    length_total = len(text)
+    start = 4
+    pending_outer = None
+    while True:
+        if start >= length_total:
+            return False, None
+        at = text.find("@", start)
+        if at == -1:
+            if pending_outer is None:
+                pending_outer = (start, length_total)
+            segment_start = start
+        else:
+            if at <= start:
+                return False, None
+            segment_start = at + 1
+            if segment_start >= length_total:
+                return False, None
+        length = length_total - segment_start
+        if (
+            length <= 8
+            and text[segment_start:length_total].lower()
+            in _NO_VERSION_SPECS
+        ):
+            ok, version = True, None
+            break
+        if (
+            length >= 6
+            and text[segment_start : segment_start + 6].lower() == "patch:"
+        ):
+            ok, version = _version_from_patch_spec(
+                text[segment_start:length_total], _depth=_depth + 1
+            )
+            break
+        if (
+            length >= 4
+            and text[segment_start : segment_start + 4].lower() == "npm:"
+        ):
+            start = segment_start + 4
+            continue
+        ok, version = _version_from_spec(
+            text[segment_start:length_total], pep440=pep440, _depth=_depth
+        )
+        break
+    if pending_outer is not None and not (ok and version is not None):
+        p_start, p_end = pending_outer
+        if re.fullmatch(
+            r"[A-Za-z0-9][A-Za-z0-9._~-]*", text[p_start:p_end]
+        ):
+            ok, version = True, None
+        else:
+            ok, version = False, None
+    return ok, version
+
+
 def _version_from_npm_chain_spec(text: str, *, pep440: bool, _depth: int):
     """Unwrap leading `npm:` aliases in linear time.
 
@@ -3636,6 +3705,18 @@ def _version_from_npm_chain_spec(text: str, *, pep440: bool, _depth: int):
     if "(" in text or ")" in text:
         if not _pnpm_paren_suffix_groups_ok(text):
             return False, None
+    if (
+        "(" not in text
+        and ")" not in text
+        and "/" not in text
+        and ";" not in text
+        and "'" not in text
+        and '"' not in text
+        and not any(char.isspace() for char in text)
+    ):
+        return _version_from_npm_chain_simple(
+            text, pep440=pep440, _depth=_depth
+        )
     buf = _strip_peer_parentheticals(text)
     n = len(buf)
     at_positions = [match.start() for match in re.finditer("@", buf)]
@@ -4763,7 +4844,6 @@ def _file_source_parts(source):
 
 
 def _lock_source_matches(left: str, right: str) -> bool:
-    # Accepted limit: an absolute file: path matches any relative path sharing its trailing tail; genuine v2<->v3 regeneration stays clean.
     if left == right:
         return True
     left_file = _file_source_parts(left)
@@ -4772,8 +4852,21 @@ def _lock_source_matches(left: str, right: str) -> bool:
         return False
     left_abs, left_path = left_file
     right_abs, right_path = right_file
+    return left_abs == right_abs and left_path == right_path
+
+
+def _npm_lock_source_matches(left: str, right: str) -> bool:
+    """Tail-tolerant match for the npm lock v2/v3 legacy regeneration path."""
+    if _lock_source_matches(left, right):
+        return True
+    left_file = _file_source_parts(left)
+    right_file = _file_source_parts(right)
+    if left_file is None or right_file is None:
+        return False
+    left_abs, left_path = left_file
+    right_abs, right_path = right_file
     if left_abs == right_abs:
-        return left_path == right_path
+        return False
     abs_path = left_path if left_abs else right_path
     rel_path = right_path if left_abs else left_path
     rel_tail = rel_path
@@ -4913,10 +5006,44 @@ def _version_bump_artifacts_allowed(extras, existing_artifacts) -> bool:
     return True
 
 
+def _strip_bump_content_hash(source: str) -> str:
+    """Ignore version-scoped content hashes when comparing sources across bumps."""
+    if not isinstance(source, str):
+        return source
+    if source.startswith("{") and source.endswith("}"):
+        try:
+            data = json.loads(source)
+        except (ValueError, TypeError):
+            return source
+        if isinstance(data, dict) and any(
+            str(key).lower() == "integrity" for key in data
+        ):
+            remaining = {
+                key: value
+                for key, value in data.items()
+                if str(key).lower() != "integrity"
+            }
+            return _canonical_lock_source(remaining) or "{}"
+        return source
+    if re.match(r"^[A-Za-z][A-Za-z0-9+.-]*://", source):
+        hash_index = source.find("#")
+        if hash_index != -1 and re.search(
+            r"\.(?:tgz|tar\.gz|zip)$", source[:hash_index], re.IGNORECASE
+        ):
+            return source[:hash_index]
+    return source
+
+
 def _version_bump_sources_match(
     old_sources, new_sources, *, allow_artifact_membership: bool = True
 ) -> bool:
     """Version-changed provenance: allow artifact membership on existing hosts."""
+    old_sources = {
+        _strip_bump_content_hash(source) for source in (old_sources or ())
+    }
+    new_sources = {
+        _strip_bump_content_hash(source) for source in (new_sources or ())
+    }
     if _source_sets_match(old_sources, new_sources):
         return True
     if not allow_artifact_membership:
@@ -5371,10 +5498,13 @@ def _pnpm_snapshot_peer_suffix(snapshot_key) -> str:
             version_text = text[at_index + 1 :]
         else:
             return ""
+    search_start = 0
+    if version_text.lower().startswith("npm:"):
+        search_start = _pnpm_npm_alias_version_start(version_text)
     indexes = [
         index
         for marker in ("(", "_")
-        for index in (version_text.find(marker),)
+        for index in (version_text.find(marker, search_start),)
         if index != -1
     ]
     if not indexes:
@@ -5423,25 +5553,26 @@ def _edge_name_snapshots(edges):
 
 def _pnpm_npm_alias_version_start(text: str) -> int:
     """Offset of the version after one or more nested ``npm:`` alias names."""
+    length = len(text)
+    lowered = text.lower()
     offset = 0
-    while True:
-        body = text[offset:]
-        if not body.lower().startswith("npm:"):
-            return offset
+    while offset + 4 <= length and lowered.startswith("npm:", offset):
         body_start = offset + 4
-        target = text[body_start:]
-        if target.startswith("@"):
-            slash = target.find("/")
+        if body_start >= length:
+            return length
+        if lowered[body_start] == "@":
+            slash = lowered.find("/", body_start)
             if slash == -1:
-                return len(text)
-            sep = target.find("@", slash + 1)
+                return length
+            sep = lowered.find("@", slash + 1)
         else:
-            sep = target.find("@")
+            sep = lowered.find("@", body_start)
         if sep == -1:
-            return len(text)
-        offset = body_start + sep + 1
-        if not text[offset:].lower().startswith("npm:"):
+            return length
+        offset = sep + 1
+        if offset >= length or not lowered.startswith("npm:", offset):
             return offset
+    return offset
 
 
 def _pnpm_underscore_scan_start(text: str) -> int:
@@ -5455,6 +5586,14 @@ def _pnpm_underscore_scan_start(text: str) -> int:
         "patch:"
     ):
         return 0
+    def _descriptor_start(descriptor_start: int) -> int:
+        if lowered.startswith("npm:", descriptor_start):
+            return (
+                descriptor_start
+                + _pnpm_npm_alias_version_start(text[descriptor_start:])
+            )
+        return descriptor_start
+
     if text.startswith("/"):
         body = text[1:]
         if body.startswith("@"):
@@ -5462,9 +5601,15 @@ def _pnpm_underscore_scan_start(text: str) -> int:
             if first_slash == -1:
                 return len(text)
             sep = body.find("/", first_slash + 1)
-            return len(text) if sep == -1 else 1 + sep + 1
+            if sep == -1:
+                return len(text)
+            return _descriptor_start(1 + sep + 1)
         sep = body.find("/")
-        return len(text) if sep == -1 else 1 + sep + 1
+        if sep == -1:
+            return len(text)
+        if _pnpm_is_git_host(body[:sep]):
+            return len(text)
+        return _descriptor_start(1 + sep + 1)
     if text.startswith("@"):
         first_slash = text.find("/")
         if first_slash == -1:
@@ -5473,8 +5618,13 @@ def _pnpm_underscore_scan_start(text: str) -> int:
         at_sep = text.find("@", rest_start)
         slash_sep = text.find("/", rest_start)
         if slash_sep != -1 and (at_sep == -1 or slash_sep < at_sep):
-            return slash_sep + 1
-        return len(text) if at_sep == -1 else at_sep + 1
+            return _descriptor_start(slash_sep + 1)
+        if at_sep == -1:
+            return len(text)
+        start = at_sep + 1
+        if lowered.startswith("npm:", start):
+            return _pnpm_npm_alias_version_start(text[start:]) + start
+        return start
     if text[0].isdigit() or (
         text[0] in "vV" and len(text) > 1 and text[1].isdigit()
     ):
@@ -5556,7 +5706,7 @@ def _pnpm_key_peer_parts(key):
 
 
 _PNPM_EDGE_PATCH_TAIL_RE = re.compile(
-    r"^patch_hash=[^()\s]+$", re.IGNORECASE
+    r"^patch_hash=[^()\s|]+$", re.IGNORECASE
 )
 
 
@@ -5570,6 +5720,23 @@ def _pnpm_edge_value_base_tail(value):
     if _PNPM_EDGE_PATCH_TAIL_RE.fullmatch(tail) is None:
         return None
     return base, tail
+
+
+def _pnpm_edge_value_valid(value) -> bool:
+    """Validate a pnpm snapshot/package dependency edge value."""
+    if not isinstance(value, str):
+        return False
+    text = _strip_pnpm_quotes(value).strip()
+    if not text:
+        return False
+    parts = _pnpm_edge_value_base_tail(text)
+    if parts is None:
+        return False
+    base = parts[0].strip()
+    if not base:
+        return False
+    ok, _version, _sources = _pnpm_value_identity(base)
+    return ok
 
 
 def _pnpm_edge_maps_differ_only_patch_tail(old_map, new_map) -> bool:
@@ -7024,7 +7191,7 @@ def _parse_npm_lock_content(text: str, *, prior=None):
                 # clean while a genuine protocol switch still flags.
                 suppress_protocol_none = bool(legacy_protocol) and all(
                     any(
-                        _lock_source_matches(source, package_source)
+                        _npm_lock_source_matches(source, package_source)
                         for package_source in package_sources
                     )
                     for source in legacy_protocol
@@ -7532,7 +7699,9 @@ def _pnpm_pop_trailing_parenthetical(text: str):
     return start, text[start + 1 : -1]
 
 
-def _pnpm_strip_descriptor_peer_suffix(version_text: str) -> str:
+def _pnpm_strip_descriptor_peer_suffix(
+    version_text: str, *, allow_underscore_peer: bool = True
+) -> str:
     """Strip a trailing peer suffix from a protocol/git-host descriptor."""
     text = _strip_pnpm_quotes(version_text)
     while True:
@@ -7556,23 +7725,26 @@ def _pnpm_strip_descriptor_peer_suffix(version_text: str) -> str:
                 break
             scan = scan[:start].strip()
             changed = True
-        last_underscore = _pnpm_descriptor_peer_underscore(scan)
-        if last_underscore > 0:
-            tail = scan[last_underscore + 1 :]
-            hash_index = scan.find("#")
-            in_fragment = hash_index != -1 and last_underscore > hash_index
-            if (
-                not in_fragment
-                and _pnpm_underscore_peer_parts(tail) is not None
-            ):
-                scan = scan[:last_underscore].strip()
-                changed = True
+        if allow_underscore_peer:
+            last_underscore = _pnpm_descriptor_peer_underscore(scan)
+            if last_underscore > 0:
+                tail = scan[last_underscore + 1 :]
+                hash_index = scan.find("#")
+                in_fragment = hash_index != -1 and last_underscore > hash_index
+                if (
+                    not in_fragment
+                    and _pnpm_underscore_peer_parts(tail) is not None
+                ):
+                    scan = scan[:last_underscore].strip()
+                    changed = True
         text = scan + "".join(reversed(preserved))
         if not changed:
             return text
 
 
-def _pnpm_normalize_descriptor_peer_suffix(version_text: str) -> str:
+def _pnpm_normalize_descriptor_peer_suffix(
+    version_text: str, *, allow_underscore_peer: bool = True
+) -> str:
     """Keep peer identity but normalize peer versions for descriptor compare."""
     text = _pnpm_escape_peer_marker(_strip_pnpm_quotes(version_text))
     scan = text
@@ -7597,30 +7769,31 @@ def _pnpm_normalize_descriptor_peer_suffix(version_text: str) -> str:
             continue
         preserved.append(f"({parts[0]}@{_PNPM_PEER_VERSION_MARKER})")
         scan = scan[:start]
-    last_underscore = _pnpm_descriptor_peer_underscore(scan)
-    if last_underscore > 0:
-        tail = scan[last_underscore + 1 :]
-        hash_index = scan.find("#")
-        in_fragment = hash_index != -1 and last_underscore > hash_index
-        if not in_fragment:
-            parts = _pnpm_underscore_peer_parts(tail)
-            if parts is None:
-                marker_part = _pnpm_explicit_peer_marker_parts(tail)
-                if marker_part is not None:
-                    parts = marker_part
-            if parts is not None:
-                if _pnpm_explicit_peer_marker_parts(tail) is not None:
-                    marker_version = parts[1]
-                else:
-                    marker_version = _PNPM_PEER_VERSION_MARKER
-                scan = (
-                    scan[:last_underscore]
-                    + "("
-                    + parts[0]
-                    + "@"
-                    + marker_version
-                    + ")"
-                )
+    if allow_underscore_peer:
+        last_underscore = _pnpm_descriptor_peer_underscore(scan)
+        if last_underscore > 0:
+            tail = scan[last_underscore + 1 :]
+            hash_index = scan.find("#")
+            in_fragment = hash_index != -1 and last_underscore > hash_index
+            if not in_fragment:
+                parts = _pnpm_underscore_peer_parts(tail)
+                if parts is None:
+                    marker_part = _pnpm_explicit_peer_marker_parts(tail)
+                    if marker_part is not None:
+                        parts = marker_part
+                if parts is not None:
+                    if _pnpm_explicit_peer_marker_parts(tail) is not None:
+                        marker_version = parts[1]
+                    else:
+                        marker_version = _PNPM_PEER_VERSION_MARKER
+                    scan = (
+                        scan[:last_underscore]
+                        + "("
+                        + parts[0]
+                        + "@"
+                        + marker_version
+                        + ")"
+                    )
     return scan + "".join(reversed(preserved))
 
 
@@ -7719,6 +7892,8 @@ def _pnpm_explicit_peer_marker_parts(content: str):
 def _pnpm_strip_peer_suffix(version_text: str) -> str:
     text = _strip_pnpm_quotes(version_text)
     if _pnpm_protocol_version_text(text):
+        if "_" not in text and "(" not in text and ")" not in text:
+            return text
         return _pnpm_strip_descriptor_peer_suffix(text)
     marker_positions = [
         position for position in (text.find("("), text.find("_")) if position > 0
@@ -8055,8 +8230,10 @@ def _pnpm_lock_double_quoted_escapes_ok(text: str) -> bool:
         if not stripped or stripped.startswith("#"):
             continue
         scalar_start = True
+        scalar_closed = False
         prefix_token = False
         prefix_pending = False
+        prefix_start = 0
         index = 0
         length = len(raw_line)
         while index < length:
@@ -8064,12 +8241,39 @@ def _pnpm_lock_double_quoted_escapes_ok(text: str) -> bool:
             if prefix_token:
                 if char in ("'", '"'):
                     return False
-                if char.isspace() or char in ("{", "[", ",", "}", "]"):
-                    prefix_token = False
-                    if char in ("{", "[", ",", "}", "]"):
-                        scalar_start = True
-                    else:
+                if char == "<":
+                    if (
+                        index == prefix_start + 1
+                        and raw_line[prefix_start] == "!"
+                    ):
+                        close = raw_line.find(">", index + 1)
+                        if close == -1:
+                            return False
+                        tag_body = raw_line[index + 1 : close]
+                        if (
+                            not tag_body
+                            or any(
+                                body_char in "{}[],<"
+                                or body_char.isspace()
+                                for body_char in tag_body
+                            )
+                        ):
+                            return False
+                        index = close + 1
+                        prefix_token = False
+                        if index < length:
+                            if raw_line[index] in ("'", '"'):
+                                return False
+                            if not raw_line[index].isspace():
+                                return False
                         prefix_pending = True
+                        continue
+                    return False
+                if char in ("{", "[", "}", "]", ","):
+                    return False
+                if char.isspace():
+                    prefix_token = False
+                    prefix_pending = True
                     index += 1
                     continue
                 index += 1
@@ -8088,6 +8292,7 @@ def _pnpm_lock_double_quoted_escapes_ok(text: str) -> bool:
                     )
                 ):
                     prefix_token = True
+                    prefix_start = index
                     prefix_pending = False
                     index += 1
                     continue
@@ -8100,6 +8305,28 @@ def _pnpm_lock_double_quoted_escapes_ok(text: str) -> bool:
                     scalar_start = False
                 index += 1
                 continue
+            if scalar_closed:
+                if char.isspace():
+                    index += 1
+                    continue
+                if char == "#":
+                    if index == 0 or raw_line[index - 1].isspace():
+                        break
+                    return False
+                if char == ",":
+                    scalar_closed = False
+                    scalar_start = True
+                    index += 1
+                    continue
+                if char in ("}", "]"):
+                    index += 1
+                    continue
+                if char == ":":
+                    scalar_closed = False
+                    scalar_start = True
+                    index += 1
+                    continue
+                return False
             if char in ("'", '"') and scalar_start:
                 quote = char
                 index += 1
@@ -8118,6 +8345,7 @@ def _pnpm_lock_double_quoted_escapes_ok(text: str) -> bool:
                     else:
                         return False
                     scalar_start = False
+                    scalar_closed = True
                     continue
                 inner_start = index
                 while index < length:
@@ -8136,6 +8364,7 @@ def _pnpm_lock_double_quoted_escapes_ok(text: str) -> bool:
                 else:
                     return False
                 scalar_start = False
+                scalar_closed = True
                 continue
             if scalar_start and (
                 char in ("!", "&", "*")
@@ -8148,6 +8377,7 @@ def _pnpm_lock_double_quoted_escapes_ok(text: str) -> bool:
                 )
             ):
                 prefix_token = True
+                prefix_start = index
                 index += 1
                 continue
             if char in ("{", "[", ",", ":"):
@@ -8171,8 +8401,23 @@ def _pnpm_flow_map_key_norm(raw_key: str) -> str:
     return key.lower()
 
 
+def _yaml_flow_has_prefix(text: str) -> bool:
+    stripped = text.lstrip()
+    if not stripped:
+        return False
+    if stripped[0] in ("!", "&", "*"):
+        return True
+    if stripped[0] == "?" and (
+        len(stripped) == 1 or stripped[1].isspace()
+    ):
+        return True
+    return False
+
+
 def _pnpm_flow_map_duplicate_keys(text: str, depth: int = 0) -> bool:
     value = text.strip()
+    if _yaml_flow_has_prefix(value):
+        return True
     if value.startswith("{"):
         if not value.endswith("}"):
             return False
@@ -8186,6 +8431,8 @@ def _pnpm_flow_map_duplicate_keys(text: str, depth: int = 0) -> bool:
             part = item.strip()
             if not part:
                 continue
+            if _yaml_flow_has_prefix(part):
+                return True
             split = _pnpm_flow_map_entry_split(part)
             if split is not None:
                 key, raw = split
@@ -8194,6 +8441,8 @@ def _pnpm_flow_map_duplicate_keys(text: str, depth: int = 0) -> bool:
             else:
                 key_norm = _pnpm_flow_map_key_norm(part)
                 raw_value = part
+            if _yaml_flow_has_prefix(raw_value):
+                return True
             if key_norm in seen:
                 return True
             seen.add(key_norm)
@@ -8212,6 +8461,8 @@ def _pnpm_flow_map_duplicate_keys(text: str, depth: int = 0) -> bool:
             return True
         for item in items:
             part = item.strip()
+            if _yaml_flow_has_prefix(part):
+                return True
             if part.startswith(("{", "[")) and _pnpm_flow_map_duplicate_keys(
                 part, depth + 1
             ):
@@ -8329,7 +8580,7 @@ def _pnpm_package_header_info(key: str):
                 version_text
             ):
                 git_version_text = _pnpm_strip_descriptor_peer_suffix(
-                    raw_version_text
+                    raw_version_text, allow_underscore_peer=False
                 )
                 segments = git_version_text.split("/")
                 if (
@@ -8342,7 +8593,8 @@ def _pnpm_package_header_info(key: str):
                     if host_repo and revision:
                         descriptor_version_text = (
                             _pnpm_normalize_descriptor_peer_suffix(
-                                raw_version_text
+                                raw_version_text,
+                                allow_underscore_peer=False,
                             )
                         )
                         full_descriptor = (
@@ -8579,6 +8831,7 @@ def _parse_pnpm_content(text: str):
     catalogs_table = {}
     patched_table = {}
     overrides_table = {}
+    settings_table = {}
     scalar_table = {}
     top_dep_entry = None
     patched_entry = None
@@ -9330,6 +9583,19 @@ def _parse_pnpm_content(text: str):
                 else:
                     simple_map_seen.add(override_key)
                     overrides_table[override_key] = override_value
+            elif section == "settings":
+                setting_key, _sep, setting_value = stripped.partition(":")
+                setting_key = _strip_pnpm_quotes(setting_key.strip())
+                setting_value = _strip_pnpm_quotes(setting_value.strip())
+                if (
+                    not setting_key
+                    or not setting_value
+                    or setting_key in simple_map_seen
+                ):
+                    bad = True
+                else:
+                    simple_map_seen.add(setting_key)
+                    settings_table[setting_key] = setting_value
             elif section == "specifiers":
                 spec_key, _sep, spec_value = stripped.partition(":")
                 spec_key = _strip_pnpm_quotes(spec_key.strip()).lower()
@@ -9663,7 +9929,11 @@ def _parse_pnpm_content(text: str):
                         clean_edge = (
                             f"{clean_edge}|{'|'.join(patch_sources)}"
                         )
-                    if not key or not clean_edge:
+                    if (
+                        not key
+                        or not clean_edge
+                        or not _pnpm_edge_value_valid(value)
+                    ):
                         bad = True
                     elif key in package_block_entries_seen:
                         bad = True
@@ -9766,6 +10036,12 @@ def _parse_pnpm_content(text: str):
     if overrides_table:
         pairs.source_tables["overrides"] = json.dumps(
             dict(sorted(overrides_table.items())),
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+    if settings_table:
+        pairs.source_tables["settings"] = json.dumps(
+            dict(sorted(settings_table.items())),
             sort_keys=True,
             separators=(",", ":"),
         )

@@ -361,11 +361,11 @@ class TestArgumentModesAndScriptSurface:
         assert 'python3 "{plugin_root}/scripts/auto_mode.py" status' in text
         assert 'python3 "{plugin_root}/scripts/auto_mode.py" dry-run' in text
         assert (
-            'python3 "{plugin_root}/scripts/auto_mode.py" answer --item <item> '
+            'python3 "{plugin_root}/scripts/auto_mode.py" answer --item "<item>" '
             '--text "<text>"'
         ) not in text
         assert (
-            'python3 "{plugin_root}/scripts/auto_mode.py" answer --item <item> '
+            'python3 "{plugin_root}/scripts/auto_mode.py" answer --item "<item>" '
             '--text="$(cat <<\'PACT_AUTO_MODE_ANSWER_EOF\''
         ) in text
 
@@ -374,11 +374,13 @@ class TestArgumentModesAndScriptSurface:
         for invocation in (
             'python3 "{plugin_root}/scripts/auto_mode.py" begin',
             'python3 "{plugin_root}/scripts/auto_mode.py" select',
-            'python3 "{plugin_root}/scripts/auto_mode.py" job --token <t> --item <item_key>',
+            'python3 "{plugin_root}/scripts/auto_mode.py" job --token <t> --item "<item_key>"',
             'python3 "{plugin_root}/scripts/auto_mode.py" check --token <t> --pr <n>',
             'python3 "{plugin_root}/scripts/auto_mode.py" review --token <t> --pr <n>',
             'python3 "{plugin_root}/scripts/auto_mode.py" gate --token <t> --pr <n>',
-            'python3 "{plugin_root}/scripts/auto_mode.py" park --token <t> --item <key>',
+            'python3 "{plugin_root}/scripts/auto_mode.py" park --token <t> --item "<key>"',
+            'python3 "{plugin_root}/scripts/auto_mode.py" park --token <t> --item "<key>" --needs boundary --reason="<reasons>"',
+            'python3 "{plugin_root}/scripts/auto_mode.py" park --token <t> --item "<key>" --needs <boundary|owner>',
             'python3 "{plugin_root}/scripts/auto_mode.py" job-end --token <t> --job <job_id>',
             'python3 "{plugin_root}/scripts/auto_mode.py" digest',
             'python3 "{plugin_root}/scripts/auto_mode.py" end --token <t>',
@@ -792,7 +794,7 @@ class TestRound2CommandPins:
 
 
 ANSWER_HEREDOC_BLOCK = (
-    'python3 "{plugin_root}/scripts/auto_mode.py" answer --item <item> '
+    'python3 "{plugin_root}/scripts/auto_mode.py" answer --item "<item>" '
     '--text="$(cat <<\'PACT_AUTO_MODE_ANSWER_EOF\'\n'
     "<the owner answer, literally>\n"
     "PACT_AUTO_MODE_ANSWER_EOF\n"
@@ -834,7 +836,7 @@ def _answer_mode_block(text: str) -> str:
 def _answer_mode_violations(text: str) -> list[str]:
     block = _answer_mode_block(text)
     problems = [literal for literal in ANSWER_MODE_LITERALS if literal not in block]
-    if 'answer --item <item> --text "<text>"' in block:
+    if 'answer --item "<item>" --text "<text>"' in block:
         problems.append("unsafe double-quoted answer form present")
     return problems
 
@@ -864,7 +866,7 @@ class TestRound3CommandPins:
         text = COMMAND.read_text(encoding="utf-8")
         mutated = text.replace(
             ANSWER_HEREDOC_BLOCK,
-            'python3 "{plugin_root}/scripts/auto_mode.py" answer --item <item> '
+            'python3 "{plugin_root}/scripts/auto_mode.py" answer --item "<item>" '
             '--text "<text>"',
             1,
         )
@@ -1225,7 +1227,7 @@ class TestRound4CommandPins:
 
 
 ORCHESTRATOR_TEXT_HEREDOC_BLOCK = (
-    'python3 "{plugin_root}/scripts/auto_mode.py" park --token <t> --item <key> '
+    'python3 "{plugin_root}/scripts/auto_mode.py" park --token <t> --item "<key>" '
     '--needs owner --tried="$(cat <<\'PACT_AUTO_MODE_TEXT_EOF\'\n'
     "<what was done, literally>\n"
     "PACT_AUTO_MODE_TEXT_EOF\n"
@@ -1239,8 +1241,8 @@ EQUALS_FORM_LITERALS = (
     'Pass it in the equals form (`--text="$(...)"`), which is required so answer text beginning with `-` is not parsed as an option',
     'Pass `--title` in the equals form (`--title="$(...)"`), which is required so title text beginning with `-` is not parsed as an option',
     'pass that file through a quoted command substitution in the equals form (`--title="$(cat "<path>")"`) so the shell never parses the title',
-    'answer --item <item> --text="$(cat <<\'PACT_AUTO_MODE_ANSWER_EOF\'',
-    'job --token <t> --item <item_key> --motion <motion> --stage planned --title="$(cat <<\'PACT_AUTO_MODE_TITLE_EOF\'',
+    'answer --item "<item>" --text="$(cat <<\'PACT_AUTO_MODE_ANSWER_EOF\'',
+    'job --token <t> --item "<item_key>" --motion <motion> --stage planned --title="$(cat <<\'PACT_AUTO_MODE_TITLE_EOF\'',
     'never as a plain double-quoted string — double quotes still expand backticks and `$(...)` and break on a literal quote; pass that text through a quoted heredoc or a file read (see step 3): pick a quoted delimiter line that does not occur in it (start from `PACT_AUTO_MODE_TEXT_EOF` and while any line equals it, append a suffix until none does)',
     'Orchestrator-authored option text — the `--proposal`, `--tried` and `--recommendation` values — is passed in the equals form as a quoted-heredoc or file-read substitution, never as a plain double-quoted string: choose a quoted delimiter line that does not occur in the text (start from `PACT_AUTO_MODE_TEXT_EOF` and while any line equals it, append a suffix until none does), or write the text to a file with a file tool and pass `--flag="$(cat "<path>")"`.',
     ORCHESTRATOR_TEXT_HEREDOC_BLOCK,
@@ -2103,7 +2105,7 @@ ROUND22_EXIT1_LITERALS = (
 ROUND22_OLD_EXIT1_LITERAL = "Any policy-reading subcommand can exit 1 with `reasons` containing `lease_lost` or `policy_malformed` (for example `select`, which then carries no `action`, `check --pr`, `review`, or `gate`): a `lease_lost` exit 1 stops the run (a stopping limit: report the detail and stop), and a `policy_malformed` exit 1 reports the detail and stops."
 ROUND22_JOB_WEDGE_LITERALS = (
     "`job` exit 1 whose `reasons` include `motion_disabled` or `cap_reached` while updating an already-open job (a resumed job, or a recorded job getting a stage update) means a policy edit disabled the job's motion or lowered `open_pr_cap`: `select` would resume that job on every run.",
-    "Run `park --token <t> --item <item_key> --needs owner --reason=\"<reasons>\"` with `--tried` and `--recommendation` in the shell-safe equals form, then `job-end --token <t> --job <job_id> --outcome parked --why \"<reasons>\"`, and loop back to step 3 to re-select instead of stopping — neither command reads policy.",
+    "Run `park --token <t> --item \"<item_key>\" --needs owner --reason=\"<reasons>\"` with `--tried` and `--recommendation` in the shell-safe equals form, then `job-end --token <t> --job <job_id> --outcome parked --why \"<reasons>\"`, and loop back to step 3 to re-select instead of stopping — neither command reads policy.",
     "A new job refused with those reasons is reported and ends the run at step 9.",
 )
 ROUND22_STEP2_LITERALS = (
