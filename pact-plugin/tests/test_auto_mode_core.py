@@ -20287,3 +20287,315 @@ class TestRound37BMutationGaps:
                     )
                     == []
                 ), (old_value, new_value)
+
+
+class TestRound38Remediation:
+    def _classify(self, path, old, new):
+        return auto_mode.classify_boundary(
+            _content_facts(path, old, new), _policy()
+        )
+
+    def test_round38_a_nested_catalog_specifier_range(self):
+        def nested(specifier, version="1.5.0"):
+            return (
+                "lockfileVersion: '9.0'\n"
+                "catalogs:\n"
+                "  default:\n"
+                "    foo:\n"
+                f"      specifier: {specifier}\n"
+                f"      version: {version}\n"
+            )
+
+        def inline(specifier):
+            return (
+                "lockfileVersion: '9.0'\n"
+                "catalogs:\n"
+                "  default:\n"
+                f"    foo: {specifier}\n"
+            )
+
+        base = nested("^1.5.0")
+        for widening in (">=1.5.0", "^2.0.0"):
+            new = nested(widening)
+            nested_classes = self._classify("pnpm-lock.yaml", base, new)
+            inline_classes = self._classify(
+                "pnpm-lock.yaml", inline("^1.5.0"), inline(widening)
+            )
+            assert "major_updates" in nested_classes, (
+                widening,
+                nested_classes,
+            )
+            assert "unclassified" not in nested_classes, (
+                widening,
+                nested_classes,
+            )
+            assert nested_classes == inline_classes, (
+                widening,
+                nested_classes,
+                inline_classes,
+            )
+        for left, right in (
+            (base, nested("^1.5.0", "1.6.0")),
+            (base, nested("^1.6.0", "1.6.0")),
+        ):
+            assert self._classify("pnpm-lock.yaml", left, right) == [], (
+                left,
+                right,
+            )
+        disagree_old = nested("^2.0.0", "1.5.0")
+        disagree_new = nested("^2.0.0", "1.6.0")
+        classes = self._classify(
+            "pnpm-lock.yaml", disagree_old, disagree_new
+        )
+        assert "unclassified" in classes, classes
+        assert "major_updates" not in classes, classes
+
+    def test_round38_b_pnpm_workspace_and_lockfile_specifier_ranges(self):
+        def workspace(section):
+            return "packages:\n  - 'packages/*'\n" + section
+
+        for section in (
+            "catalog:\n  react: {value}\n",
+            "catalogs:\n  default:\n    react: {value}\n",
+            "dependencies:\n  react: {value}\n",
+            "devDependencies:\n  react: {value}\n",
+        ):
+            old = workspace(section.format(value="^1.0.0"))
+            for value in ("*", ">=1.0.0", "^2.0.0"):
+                new = workspace(section.format(value=value))
+                classes = self._classify("pnpm-workspace.yaml", old, new)
+                assert "major_updates" in classes, (section, value, classes)
+                assert "unclassified" not in classes, (
+                    section,
+                    value,
+                    classes,
+                )
+            minor = workspace(section.format(value="^1.1.0"))
+            assert (
+                self._classify("pnpm-workspace.yaml", old, minor) == []
+            ), section
+            assert (
+                self._classify("pnpm-workspace.yaml", old, old) == []
+            ), section
+        assert (
+            auto_mode._is_stack_dependency_path("pnpm-workspace.yaml") is True
+        )
+        assert (
+            auto_mode._is_stack_dependency_path(
+                "packages/app/pnpm-workspace.yaml"
+            )
+            is True
+        )
+        assert (
+            auto_mode._is_major_update_manifest("pnpm-workspace.yaml") is True
+        )
+        assert (
+            auto_mode._manifest_kind("pnpm-workspace.yaml")
+            == "pnpm_workspace"
+        )
+        motion_policy = _policy(motions=["backlog", "stack"])
+        stack_candidate = {
+            "kind": "pr",
+            "author": "michael-wojcik",
+            "owned": False,
+            "files": ["pnpm-workspace.yaml"],
+        }
+        assert auto_mode.classify_motion(
+            stack_candidate, motion_policy
+        ) == ["stack"]
+        for malformed in (
+            workspace("catalog: {react: ^1.0.0}\n"),
+            workspace("catalog:\n  - react\n"),
+            workspace("catalog:\n  react:\n    nested: ^1.0.0\n"),
+        ):
+            _, bad = auto_mode._parse_manifest_content(
+                malformed, "pnpm_workspace", "pnpm-workspace.yaml"
+            )
+            assert bad is True, malformed
+
+        def importer(specifier, version="1.0.0"):
+            return (
+                "lockfileVersion: '9.0'\n"
+                "importers:\n  .:\n    dependencies:\n      foo:\n"
+                f"        specifier: {specifier}\n"
+                f"        version: {version}\n"
+                "packages:\n  foo@1.0.0: {}\n"
+            )
+
+        base = importer("^1.0.0")
+        for value in (">=1.0.0", "^2.0.0"):
+            classes = self._classify(
+                "pnpm-lock.yaml", base, importer(value)
+            )
+            assert "major_updates" in classes, (value, classes)
+            assert "unclassified" not in classes, (value, classes)
+        assert (
+            self._classify("pnpm-lock.yaml", base, importer("^1.1.0")) == []
+        )
+        assert self._classify("pnpm-lock.yaml", base, base) == []
+        for protocol in ("link:../a", "workspace:*", "file:../a"):
+            lock = importer(protocol, protocol)
+            assert auto_mode._parse_pnpm_content(lock)[1] is False, protocol
+            assert self._classify("pnpm-lock.yaml", lock, lock) == []
+
+        def flat(specifier):
+            return (
+                "lockfileVersion: 5.4\n"
+                "specifiers:\n"
+                f"  foo: {specifier}\n"
+                "packages:\n"
+                "  /foo/1.0.0:\n"
+                "    resolution: {integrity: old}\n"
+            )
+
+        flat_base = flat("^1.0.0")
+        for value in (">=1.0.0", "^2.0.0"):
+            classes = self._classify(
+                "pnpm-lock.yaml", flat_base, flat(value)
+            )
+            assert "major_updates" in classes, (value, classes)
+            assert "unclassified" not in classes, (value, classes)
+        assert (
+            self._classify("pnpm-lock.yaml", flat_base, flat("^1.1.0")) == []
+        )
+        assert (
+            self._classify("pnpm-lock.yaml", flat_base, flat_base) == []
+        )
+
+
+class TestRound38DMutationGaps:
+    def test_round38_d_catalog_nested_specifier_divergence(self):
+        def nested(specifier, version="1.0.0"):
+            return (
+                "lockfileVersion: '9.0'\n"
+                "catalogs:\n"
+                "  default:\n"
+                "    foo:\n"
+                f"      specifier: {specifier}\n"
+                f"      version: {version}\n"
+            )
+
+        def classes(old, new):
+            return auto_mode.classify_boundary(
+                _content_facts("pnpm-lock.yaml", old, new), _policy()
+            )
+
+        base = nested("^1.0.0", "1.0.0")
+        widened = nested("^2.0.0", "1.0.0")
+        forward = classes(base, widened)
+        assert "major_updates" in forward, forward
+        assert "unclassified" not in forward, forward
+        reverse = classes(widened, base)
+        assert "unclassified" in reverse, reverse
+        assert "major_updates" not in reverse, reverse
+
+        plain = nested("^1.5.0", "1.5.0")
+        unbounded = nested(">=1.5.0", "1.5.0")
+        forward_unbounded = classes(plain, unbounded)
+        assert "major_updates" in forward_unbounded, forward_unbounded
+        assert "unclassified" not in forward_unbounded, forward_unbounded
+        assert classes(unbounded, plain) == []
+
+        mismatch_old = nested("^2.0.0", "1.5.0")
+        mismatch_new = nested("^2.0.0", "1.6.0")
+        for left, right in (
+            (mismatch_old, mismatch_new),
+            (mismatch_new, mismatch_old),
+        ):
+            result = classes(left, right)
+            assert "unclassified" in result, result
+            assert "major_updates" not in result, result
+
+        for clean in (nested("^1.0.0", "1.1.0"), nested("^1.1.0", "1.1.0")):
+            for left, right in ((base, clean), (clean, base)):
+                assert classes(left, right) == []
+
+    def test_round38_d_peer_bump_group_limit_cap(self):
+        def group_keys(count, peer, old_major):
+            keys = [
+                f"foo@1.0.0({peer}@{old_major}.0.{index})"
+                for index in range(count)
+            ]
+            edges = {
+                key: {peer: key.split(f"({peer}@", 1)[1][:-1]}
+                for key in keys
+            }
+            return set(keys), edges
+
+        old_128, old_edges_128 = group_keys(128, "react", 1)
+        new_128, new_edges_128 = group_keys(128, "react", 2)
+        assert auto_mode._edge_key_sets_explained_by_peer_bump(
+            old_edges_128, new_edges_128, old_128, new_128
+        ) is True
+        old_129, old_edges_129 = group_keys(129, "react", 1)
+        new_129, new_edges_129 = group_keys(129, "react", 2)
+        assert auto_mode._edge_key_sets_explained_by_peer_bump(
+            old_edges_129, new_edges_129, old_129, new_129
+        ) is False
+
+    def test_round38_d_peer_bump_attempt_limit_cap(self):
+        def group(peer, count):
+            old_keys = {
+                f"foo@1.0.0({peer}@1.0.{index})"
+                for index in range(count)
+            }
+            new_keys = {
+                f"foo@1.0.0({peer}@2.0.{index})"
+                for index in range(count)
+            }
+            old_edges = {
+                key: {peer: key.split(f"({peer}@", 1)[1][:-1]}
+                for key in old_keys
+            }
+            new_edges = {
+                key: {peer: key.split(f"({peer}@", 1)[1][:-1]}
+                for key in new_keys
+            }
+            return old_keys, old_edges, new_keys, new_edges
+
+        o1, e1, n1, f1 = group("react", 101)
+        assert auto_mode._edge_key_sets_explained_by_peer_bump(
+            e1, f1, o1, n1
+        ) is True
+        o2, e2, n2, f2 = group("vue", 101)
+        assert auto_mode._edge_key_sets_explained_by_peer_bump(
+            {**e1, **e2}, {**f1, **f2}, o1 | o2, n1 | n2
+        ) is False
+
+    def test_round38_d_peer_bump_augmenting_reassignment(self):
+        def key(a_version, b_version, c_version):
+            return (
+                f"foo@1.0.0(a@{a_version})"
+                f"(b@{b_version})(c@{c_version})"
+            )
+
+        def edges(key):
+            return {
+                "a": key.split("(a@", 1)[1].split(")", 1)[0],
+                "b": key.split("(b@", 1)[1].split(")", 1)[0],
+                "c": key.split("(c@", 1)[1].split(")", 1)[0],
+            }
+
+        old_first = key("1.0.0", "1.0.0", "1.0.0")
+        old_second = key("1.0.0", "2.0.0", "2.0.0")
+        new_first = key("1.0.0", "2.0.0", "1.0.0")
+        new_second = key("2.0.0", "1.0.0", "1.0.0")
+        old_keys = {old_first, old_second}
+        new_keys = {new_first, new_second}
+        old_edges = {k: edges(k) for k in old_keys}
+        new_edges = {k: edges(k) for k in new_keys}
+        assert auto_mode._pnpm_peer_bump_edges_match(
+            old_first, new_first, old_edges[old_first], new_edges[new_first]
+        ) is True
+        assert auto_mode._pnpm_peer_bump_edges_match(
+            old_first, new_second, old_edges[old_first], new_edges[new_second]
+        ) is True
+        assert auto_mode._pnpm_peer_bump_edges_match(
+            old_second, new_first, old_edges[old_second], new_edges[new_first]
+        ) is True
+        assert auto_mode._pnpm_peer_bump_edges_match(
+            old_second, new_second, old_edges[old_second], new_edges[new_second]
+        ) is False
+        assert auto_mode._edge_key_sets_explained_by_peer_bump(
+            old_edges, new_edges, old_keys, new_keys
+        ) is True

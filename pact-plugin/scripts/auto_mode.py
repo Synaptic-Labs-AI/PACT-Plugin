@@ -225,6 +225,7 @@ MAJOR_UPDATE_BASENAMES = frozenset(
         "package-lock.json",
         "npm-shrinkwrap.json",
         "pnpm-lock.yaml",
+        "pnpm-workspace.yaml",
         "yarn.lock",
         "Cargo.toml",
         "Cargo.lock",
@@ -848,6 +849,7 @@ def _is_stack_dependency_path(path: str) -> bool:
             "package-lock.json",
             "npm-shrinkwrap.json",
             "pnpm-lock.yaml",
+            "pnpm-workspace.yaml",
             "yarn.lock",
             "Cargo.toml",
             "Cargo.lock",
@@ -3475,6 +3477,8 @@ def _manifest_kind(path: str) -> str:
         return "yarn"
     if base == "pnpm-lock.yaml":
         return "pnpm"
+    if base == "pnpm-workspace.yaml":
+        return "pnpm_workspace"
     if base == "poetry.lock":
         return "poetry_lock"
     if base == "uv.lock":
@@ -4298,6 +4302,7 @@ class _DependencyPairs(dict):
         self.override_links: dict[str, set[tuple]] = {}
         self.source_tables: dict[str, str] = {}
         self.editable_provenance: dict[str, set[str]] = {}
+        self.specifier_versions: dict[str, list[object]] = {}
         self.uv_artifact_provenance = False
 
     def record_source(self, name: str, version, source: str | None) -> None:
@@ -4307,6 +4312,9 @@ class _DependencyPairs(dict):
         bucket = per_name.setdefault(version, [])
         if source not in bucket:
             bucket.append(source)
+
+    def record_specifier(self, name: str, version) -> None:
+        self.specifier_versions.setdefault(name, []).append(version)
 
     def record_hash(self, name: str, version, digest: str | None) -> None:
         if not isinstance(digest, str) or not digest:
@@ -4602,36 +4610,88 @@ def _catalog_nested_entry_identity(entry):
         for value in (spec_version, resolved_version)
         if isinstance(value, str) and value
     }
-    return resolved, [*spec_sources, *version_sources], versions
+    return {
+        "resolved": resolved,
+        "spec_version": spec_version,
+        "resolved_version": resolved_version,
+        "sources": [*spec_sources, *version_sources],
+        "versions": versions,
+        "specifier": specifier,
+        "specifier_plain": not spec_sources,
+    }
 
 
-def _catalog_tables_have_major(old_value, new_value) -> bool:
-    if old_value is None and new_value is None:
+def _catalog_range_major_increase(old_version, new_version) -> bool:
+    old_versions = (
+        [old_version]
+        if isinstance(old_version, str) and old_version
+        else []
+    )
+    new_versions = (
+        [new_version]
+        if isinstance(new_version, str) and new_version
+        else []
+    )
+    return _versions_have_major_increase(old_versions, new_versions)
+
+
+def _catalog_nested_entry_mismatch(identity) -> bool:
+    if not identity["specifier_plain"]:
         return False
+    spec_version = identity["spec_version"]
+    resolved = identity["resolved"]
+    if not isinstance(spec_version, str) or not isinstance(resolved, str):
+        return False
+    spec_base, spec_unbounded = _split_unbounded(spec_version)
+    resolved_base, _ = _split_unbounded(resolved)
+    spec_major = _version_epoch_major(spec_base)
+    resolved_major = _version_epoch_major(resolved_base)
+    if spec_major is None or resolved_major is None:
+        return False
+    if spec_unbounded:
+        return resolved_major < spec_major
+    adjusted = _adjust_exclusive_upper_bounds(identity["specifier"])
+    majors = {
+        major
+        for token in _VERSION_TOKEN_RE.findall(adjusted)
+        if (major := _version_epoch_major(token)) is not None
+    }
+    if not majors:
+        return False
+    return resolved_major < min(majors) or resolved_major > max(majors)
+
+
+def _catalog_tables_comparison(old_value, new_value):
+    if old_value is None and new_value is None:
+        return False, False
     if old_value is None:
         old_value = "{}"
     if new_value is None:
         new_value = "{}"
     if old_value == new_value:
-        return False
+        return False, False
     try:
         old_table = json.loads(old_value)
         new_table = json.loads(new_value)
     except (TypeError, json.JSONDecodeError, RecursionError):
-        return True
+        return False, True
     if not isinstance(old_table, dict) or not isinstance(new_table, dict):
-        return True
+        return False, True
     if set(old_table) != set(new_table):
-        return True
+        return True, False
+    major = False
+    unparseable = False
     for group in old_table:
         old_packages = old_table[group]
         new_packages = new_table[group]
         if not isinstance(old_packages, dict) or not isinstance(
             new_packages, dict
         ):
-            return True
+            unparseable = True
+            continue
         if set(old_packages) != set(new_packages):
-            return True
+            major = True
+            continue
         for package in old_packages:
             old_spec = old_packages[package]
             new_spec = new_packages[package]
@@ -4641,28 +4701,43 @@ def _catalog_tables_have_major(old_value, new_value) -> bool:
                 old_identity = _catalog_nested_entry_identity(old_spec)
                 new_identity = _catalog_nested_entry_identity(new_spec)
                 if old_identity is None or new_identity is None:
-                    return True
-                old_version, old_sources, old_versions = old_identity
-                new_version, new_sources, new_versions = new_identity
-                if old_version is not None and new_version is not None:
-                    if _versions_have_major_increase(
-                        [old_version], [new_version]
-                    ):
-                        return True
-                    old_normalized = {
-                        _normalize_source_version_tokens(source, old_versions)
-                        for source in old_sources
-                    }
-                    new_normalized = {
-                        _normalize_source_version_tokens(source, new_versions)
-                        for source in new_sources
-                    }
-                    if old_normalized != new_normalized:
-                        return True
+                    unparseable = True
                     continue
-                return True
-            if not isinstance(old_spec, str) or not isinstance(new_spec, str):
-                return True
+                if _catalog_range_major_increase(
+                    old_identity["spec_version"],
+                    new_identity["spec_version"],
+                ):
+                    major = True
+                if _catalog_range_major_increase(
+                    old_identity["resolved"],
+                    new_identity["resolved"],
+                ):
+                    major = True
+                old_normalized = {
+                    _normalize_source_version_tokens(
+                        source, old_identity["versions"]
+                    )
+                    for source in old_identity["sources"]
+                }
+                new_normalized = {
+                    _normalize_source_version_tokens(
+                        source, new_identity["versions"]
+                    )
+                    for source in new_identity["sources"]
+                }
+                if old_normalized != new_normalized:
+                    major = True
+                if (
+                    _catalog_nested_entry_mismatch(old_identity)
+                    or _catalog_nested_entry_mismatch(new_identity)
+                ):
+                    unparseable = True
+                continue
+            if not isinstance(old_spec, str) or not isinstance(
+                new_spec, str
+            ):
+                unparseable = True
+                continue
             old_ok, old_version, old_sources = _pnpm_value_identity(
                 old_spec
             )
@@ -4678,7 +4753,7 @@ def _catalog_tables_have_major(old_value, new_value) -> bool:
                 if _versions_have_major_increase(
                     [old_version], [new_version]
                 ):
-                    return True
+                    major = True
                 old_normalized = {
                     _normalize_source_version_tokens(
                         source, {old_version}
@@ -4692,8 +4767,33 @@ def _catalog_tables_have_major(old_value, new_value) -> bool:
                     for source in new_sources
                 }
                 if old_normalized != new_normalized:
-                    return True
+                    major = True
                 continue
+            major = True
+    if major:
+        return True, False
+    return False, unparseable
+
+
+def _catalog_tables_have_major(old_value, new_value) -> bool:
+    major, _unparseable = _catalog_tables_comparison(
+        old_value, new_value
+    )
+    return major
+
+
+def _specifier_versions_have_major(old_specifiers, new_specifiers) -> bool:
+    for name, new_raw in new_specifiers.items():
+        old_raw = old_specifiers.get(name)
+        if old_raw is None:
+            continue
+        old_versions = [value for value in old_raw if value is not None]
+        new_versions = [value for value in new_raw if value is not None]
+        old_has_none = any(value is None for value in old_raw)
+        new_has_none = any(value is None for value in new_raw)
+        if old_versions and old_has_none != new_has_none:
+            return True
+        if _versions_have_major_increase(old_versions, new_versions):
             return True
     return False
 
@@ -5419,7 +5519,14 @@ def _compare_dependency_maps(old_pairs, new_pairs, *, strict_identity: bool = Fa
     }
     if old_other_tables != new_other_tables:
         major = True
-    if _catalog_tables_have_major(old_catalogs, new_catalogs):
+    catalog_major, catalog_unparseable = _catalog_tables_comparison(
+        old_catalogs, new_catalogs
+    )
+    if catalog_major:
+        major = True
+    old_specifiers = getattr(old_pairs, "specifier_versions", None) or {}
+    new_specifiers = getattr(new_pairs, "specifier_versions", None) or {}
+    if _specifier_versions_have_major(old_specifiers, new_specifiers):
         major = True
     old_versioned = {
         name for name, values in old_pairs.items() if any(v is not None for v in values)
@@ -5429,7 +5536,7 @@ def _compare_dependency_maps(old_pairs, new_pairs, *, strict_identity: bool = Fa
     }
     unparseable = bool(
         old_versioned and new_versioned and old_versioned.isdisjoint(new_versioned)
-    )
+    ) or catalog_unparseable
     old_declared_targets = getattr(old_pairs, "declared_targets", None) or {}
     new_declared_targets = getattr(new_pairs, "declared_targets", None) or {}
     for declared_key in set(old_declared_targets) & set(new_declared_targets):
@@ -7736,7 +7843,17 @@ def _parse_pnpm_content(text: str):
                                 current_dep[0], version, dep_source
                             )
                         current_dep[2] = True
-                elif key != "specifier":
+                elif key == "specifier":
+                    ok_spec, spec_version, _spec_sources = (
+                        _pnpm_value_identity(value)
+                    )
+                    if not ok_spec:
+                        bad = True
+                    else:
+                        pairs.record_specifier(
+                            current_dep[0], spec_version
+                        )
+                else:
                     bad = True
                 continue
             if deps_section_indent is not None and indent > deps_section_indent:
@@ -7765,6 +7882,23 @@ def _parse_pnpm_content(text: str):
                         stripped
                     ):
                         bad = True
+                    else:
+                        spec_key, _sep, spec_value = stripped.partition(":")
+                        spec_key = _strip_pnpm_quotes(
+                            spec_key.strip()
+                        ).lower()
+                        spec_value = _strip_pnpm_quotes(
+                            spec_value.strip()
+                        )
+                        ok_spec, spec_version, _spec_sources = (
+                            _pnpm_value_identity(spec_value)
+                        )
+                        if not spec_key or not ok_spec:
+                            bad = True
+                        else:
+                            pairs.record_specifier(
+                                spec_key, spec_version
+                            )
                 elif importer_other_name in _PNPM_IMPORTER_META_SECTIONS:
                     if indent == importer_other_indent + 2:
                         if not _pnpm_map_entry_ok(stripped, allow_flow=True):
@@ -7825,6 +7959,15 @@ def _parse_pnpm_content(text: str):
                         bad = True
                         continue
                     top_dep_entry[3] = True
+                    ok_spec, spec_version, _spec_sources = (
+                        _pnpm_value_identity(child_value)
+                    )
+                    if not ok_spec:
+                        bad = True
+                        continue
+                    pairs.record_specifier(
+                        top_dep_entry[1], spec_version
+                    )
                     continue
                 if top_dep_entry[2]:
                     bad = True
@@ -7973,6 +8116,17 @@ def _parse_pnpm_content(text: str):
                     bad = True
                 else:
                     overrides_table[override_key] = override_value
+            elif section == "specifiers":
+                spec_key, _sep, spec_value = stripped.partition(":")
+                spec_key = _strip_pnpm_quotes(spec_key.strip()).lower()
+                spec_value = _strip_pnpm_quotes(spec_value.strip())
+                ok_spec, spec_version, _spec_sources = (
+                    _pnpm_value_identity(spec_value)
+                )
+                if not spec_key or not ok_spec:
+                    bad = True
+                else:
+                    pairs.record_specifier(spec_key, spec_version)
             continue
 
         if section == "catalogs":
@@ -8311,6 +8465,296 @@ def _parse_pnpm_content(text: str):
     if not pairs:
         bad = True
     return pairs, bad
+
+
+_PNPM_WORKSPACE_DEP_SECTIONS = frozenset(
+    {
+        "dependencies",
+        "devdependencies",
+        "optionaldependencies",
+        "peerdependencies",
+        "catalog",
+        "catalogs",
+    }
+)
+
+
+def _yaml_comment_stripped(line: str):
+    out = []
+    quote = None
+    index = 0
+    while index < len(line):
+        char = line[index]
+        if quote is not None:
+            out.append(char)
+            if quote == '"' and char == "\\" and index + 1 < len(line):
+                out.append(line[index + 1])
+                index += 2
+                continue
+            if char == quote:
+                if (
+                    quote == "'"
+                    and index + 1 < len(line)
+                    and line[index + 1] == "'"
+                ):
+                    out.append(line[index + 1])
+                    index += 2
+                    continue
+                quote = None
+            index += 1
+            continue
+        if char in ("'", '"'):
+            quote = char
+            out.append(char)
+            index += 1
+            continue
+        if char == "#" and (index == 0 or line[index - 1].isspace()):
+            break
+        out.append(char)
+        index += 1
+    return "".join(out), quote is not None
+
+
+def _yaml_scalar_value(text: str):
+    value = text.strip()
+    if not value:
+        return None, True
+    if value.startswith(("{", "[")):
+        if value == "{}":
+            return {}, True
+        if value == "[]":
+            return [], True
+        return None, False
+    if value[0] in ("'", '"'):
+        quote = value[0]
+        if len(value) < 2 or value[-1] != quote:
+            return None, False
+        inner = value[1:-1]
+        if quote == "'":
+            return inner.replace("''", "'"), True
+        return inner.replace('\\"', '"').replace("\\\\", "\\"), True
+    return value, True
+
+
+def _yaml_split_key_value(text: str):
+    value = text.strip()
+    if value.startswith(("'", '"')):
+        quote = value[0]
+        index = 1
+        chunks = []
+        while index < len(value):
+            char = value[index]
+            if (
+                quote == "'"
+                and char == "'"
+                and index + 1 < len(value)
+                and value[index + 1] == "'"
+            ):
+                chunks.append("'")
+                index += 2
+                continue
+            if char == quote:
+                rest = value[index + 1 :].strip()
+                if not rest.startswith(":"):
+                    return None, None
+                return "".join(chunks), rest[1:].strip()
+            chunks.append(char)
+            index += 1
+        return None, None
+    if ":" not in value:
+        return None, None
+    key, _sep, rest = value.partition(":")
+    key = key.strip()
+    if not key:
+        return None, None
+    return key, rest.strip()
+
+
+def _parse_pnpm_workspace_content(text: str):
+    entries = []
+    bad = False
+    for raw_line in text.splitlines():
+        line, unterminated = _yaml_comment_stripped(raw_line)
+        if unterminated:
+            bad = True
+        stripped = line.strip()
+        if not stripped or stripped in ("---", "..."):
+            continue
+        leading = line[: len(line) - len(line.lstrip())]
+        if "\t" in leading:
+            bad = True
+            continue
+        entries.append((len(leading), stripped))
+    pairs = _DependencyPairs()
+    nonlocal_bad = [bad]
+
+    def parse_scalar(raw):
+        value, ok = _yaml_scalar_value(raw)
+        if not ok:
+            nonlocal_bad[0] = True
+        return value
+
+    def parse_map(index, end, indent):
+        result = {}
+        while index < end:
+            cur_indent, content = entries[index]
+            if cur_indent < indent:
+                break
+            if cur_indent > indent:
+                nonlocal_bad[0] = True
+                index += 1
+                continue
+            if content.startswith("-"):
+                nonlocal_bad[0] = True
+                index += 1
+                continue
+            key, rest = _yaml_split_key_value(content)
+            if not key:
+                nonlocal_bad[0] = True
+                index += 1
+                while index < end and entries[index][0] > indent:
+                    index += 1
+                continue
+            if key in result:
+                nonlocal_bad[0] = True
+            index += 1
+            if rest:
+                value = parse_scalar(rest)
+                if index < end and entries[index][0] > indent:
+                    nonlocal_bad[0] = True
+                    while index < end and entries[index][0] > indent:
+                        index += 1
+            elif index < end and entries[index][0] > indent:
+                value, index = parse_node(
+                    index, end, entries[index][0]
+                )
+            else:
+                value = None
+            result[key] = value
+        return result, index
+
+    def parse_seq(index, end, indent):
+        result = []
+        while index < end:
+            cur_indent, content = entries[index]
+            if cur_indent < indent:
+                break
+            if cur_indent > indent:
+                nonlocal_bad[0] = True
+                index += 1
+                continue
+            if not content.startswith("-"):
+                break
+            rest = content[1:].strip()
+            index += 1
+            if rest:
+                result.append(parse_scalar(rest))
+                if index < end and entries[index][0] > indent:
+                    nonlocal_bad[0] = True
+                    while index < end and entries[index][0] > indent:
+                        index += 1
+            elif index < end and entries[index][0] > indent:
+                value, index = parse_node(
+                    index, end, entries[index][0]
+                )
+                result.append(value)
+            else:
+                result.append(None)
+        return result, index
+
+    def parse_node(index, end, indent):
+        if entries[index][1].startswith("-"):
+            return parse_seq(index, end, indent)
+        return parse_map(index, end, indent)
+
+    def add_workspace_dep(name, raw_spec, source_context=None):
+        if (
+            not isinstance(name, str)
+            or not name.strip()
+            or not isinstance(raw_spec, str)
+            or not raw_spec.strip()
+        ):
+            nonlocal_bad[0] = True
+            return
+        spec = raw_spec.strip()
+        ok, version = _version_from_spec(spec)
+        if not ok:
+            nonlocal_bad[0] = True
+            return
+        alias_target = _npm_alias_target(spec)
+        dep_key = (alias_target or name).strip().lower()
+        pairs.setdefault(dep_key, []).append(version)
+        source = _manifest_url_source(spec)
+        if source:
+            pairs.record_source(dep_key, version, source)
+        elif alias_target is not None:
+            pairs.record_source(dep_key, version, f"npm:{alias_target}")
+        if source_context:
+            pairs.record_source(dep_key, version, source_context)
+
+    index = 0
+    total = len(entries)
+    while index < total:
+        indent, content = entries[index]
+        if indent != 0:
+            nonlocal_bad[0] = True
+            index += 1
+            continue
+        key, rest = _yaml_split_key_value(content)
+        if not key:
+            nonlocal_bad[0] = True
+            index += 1
+            continue
+        index += 1
+        block_start = index
+        while index < total and entries[index][0] > 0:
+            index += 1
+        block_end = index
+        section = key.casefold()
+        if section not in _PNPM_WORKSPACE_DEP_SECTIONS:
+            continue
+        if rest:
+            if rest == "{}" and block_start == block_end:
+                section_value = {}
+            else:
+                nonlocal_bad[0] = True
+                continue
+        elif block_start < block_end:
+            section_value, consumed = parse_node(
+                block_start, block_end, entries[block_start][0]
+            )
+            if consumed != block_end:
+                nonlocal_bad[0] = True
+        else:
+            section_value = {}
+        if not isinstance(section_value, dict):
+            nonlocal_bad[0] = True
+            continue
+        if section == "catalog":
+            for dep_name, raw_spec in section_value.items():
+                add_workspace_dep(
+                    dep_name,
+                    raw_spec,
+                    "pnpm-workspace-catalog:default",
+                )
+        elif section == "catalogs":
+            for group_name, group_entries in section_value.items():
+                if not isinstance(group_name, str) or not isinstance(
+                    group_entries, dict
+                ):
+                    nonlocal_bad[0] = True
+                    continue
+                source_context = (
+                    f"pnpm-workspace-catalog:{group_name.strip()}"
+                )
+                for dep_name, raw_spec in group_entries.items():
+                    add_workspace_dep(
+                        dep_name, raw_spec, source_context
+                    )
+        else:
+            for dep_name, raw_spec in section_value.items():
+                add_workspace_dep(dep_name, raw_spec)
+    return pairs, nonlocal_bad[0]
 
 
 _UV_PYPROJECT_SOURCE_KEYS = frozenset(
@@ -9146,6 +9590,8 @@ def _parse_manifest_content(text: str, kind: str, path: str | None = None, *, np
         return _parse_yarn_content(text)
     if kind == "pnpm":
         return _parse_pnpm_content(text)
+    if kind == "pnpm_workspace":
+        return _parse_pnpm_workspace_content(text)
     if kind in ("poetry_lock", "uv_lock"):
         return _parse_poetry_lock_content(text, uv=(kind == "uv_lock"))
     if kind == "pipfile_lock":
@@ -10154,6 +10600,21 @@ def cmd_job(ctx: Context, args):
     policy = ctx.policy()
     root = ctx.state_root()
     _require_lease_readonly(root, args.token, utcnow())
+    existing_before = any(
+        job.get("item_key") == args.item
+        for job in open_jobs(read_ledger(root))
+    )
+    if (
+        not existing_before
+        and (
+            not args.motion
+            or args.title is None
+            or not args.title.strip()
+        )
+    ):
+        raise UsageError(
+            "creating a job requires --motion and a non-empty --title"
+        )
     _record_rows_with_lease(root, args.token, [])
     prefetched_open_prs = None
     if args.opens_pr or args.pr is not None:
@@ -10521,6 +10982,8 @@ def cmd_review(ctx: Context, args):
     reviewed_base = str(args.base).lower() if isinstance(args.base, str) else ""
     if not _is_sha(reviewed_base):
         raise UsageError("--base must be a full 40-hex commit SHA")
+    if not isinstance(args.review_doc, str) or not args.review_doc.strip():
+        raise UsageError("--review-doc must be non-empty")
     policy = ctx.policy()
     root = ctx.state_root()
     _require_lease_readonly(root, args.token, utcnow())

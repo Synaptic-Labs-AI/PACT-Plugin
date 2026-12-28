@@ -4843,3 +4843,95 @@ class TestFreshWorktreeErrorsAndMissingHead:
         assert proc.returncode == 3, (proc.stdout, proc.stderr)
         assert payload["error"] == "ref_unreadable"
         assert not any(row["event"] == "receipt" for row in h.ledger_rows())
+
+
+class TestRound38CRoundRemediationCli:
+    def test_round38_c_job_creation_validation_before_state_refresh(
+        self, tmp_path
+    ):
+        repo, main_sha = _setup_repo(tmp_path)
+        h = Harness(tmp_path, repo, _state(main_sha))
+        token, _ = _begin(h)
+        state_path = h.state_dir / "state.json"
+        before_bytes = state_path.read_bytes()
+        before_inode = state_path.stat().st_ino
+        before_rows = h.ledger_rows()
+        for extra in (("--title", "T"), ("--motion", "bugs")):
+            proc, payload = h.run(
+                "job", "--token", token, "--item", "issue:7", *extra
+            )
+            assert proc.returncode == 2, (
+                extra,
+                proc.stdout,
+                proc.stderr,
+            )
+            assert payload["error"] == "usage", (extra, payload)
+            assert state_path.read_bytes() == before_bytes, extra
+            assert state_path.stat().st_ino == before_inode, extra
+            assert h.ledger_rows() == before_rows, extra
+        proc, payload = h.run(
+            "job",
+            "--token",
+            token,
+            "--item",
+            "issue:7",
+            "--motion",
+            "bugs",
+            "--title",
+            "T",
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert payload["job_id"]
+        assert payload["stage"] == "planned"
+
+    def test_round38_c_review_doc_validation_before_side_effects(
+        self, tmp_path
+    ):
+        repo, main_sha = _setup_repo(tmp_path)
+        h = Harness(tmp_path, repo, _state(main_sha))
+        token, _ = _begin(h)
+        state_path = h.state_dir / "state.json"
+        before_bytes = state_path.read_bytes()
+        before_inode = state_path.stat().st_ino
+        before_rows = h.ledger_rows()
+        before_gh_log = list(h.gh_log())
+        base_review = (
+            "review",
+            "--token",
+            token,
+            "--pr",
+            12,
+            "--verdict",
+            "merge-ready",
+            "--head",
+            "a" * 40,
+            "--base",
+            "b" * 40,
+        )
+        for review_doc in ("", "   "):
+            proc, payload = h.run(
+                *base_review,
+                "--review-doc",
+                review_doc,
+                policy_ref="no-such-policy-ref",
+            )
+            assert proc.returncode == 2, (
+                review_doc,
+                proc.stdout,
+                proc.stderr,
+            )
+            assert payload["error"] == "usage", (review_doc, payload)
+            assert state_path.read_bytes() == before_bytes, review_doc
+            assert state_path.stat().st_ino == before_inode, review_doc
+            assert h.ledger_rows() == before_rows, review_doc
+            assert h.gh_log() == before_gh_log, review_doc
+        proc, payload = h.run(
+            *base_review,
+            policy_ref="no-such-policy-ref",
+        )
+        assert proc.returncode == 2, (proc.stdout, proc.stderr)
+        assert payload["error"] == "usage", payload
+        assert state_path.read_bytes() == before_bytes
+        assert state_path.stat().st_ino == before_inode
+        assert h.ledger_rows() == before_rows
+        assert h.gh_log() == before_gh_log
