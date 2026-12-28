@@ -2324,8 +2324,11 @@ def select_next(
     omitted pin classifies allow-gated PRs as stale (re-gateable), which is
     the fail-closed default. `default_branch`, when given, excludes PRs whose
     `baseRefName` differs (skip reason `non_default_base`). `pr_states`, when
-    given, maps non-open merge-ready issue PR numbers to their live state so
-    such an issue settles only while its PR is open or merged.
+    given, maps every non-`pr:` merge-ready item key's PR number (for
+    `main-red:`, `climb:`, `create:` and `issue:` keys) to its live state;
+    `skip_reason` re-checks it for all non-`pr:` merge-ready keys, so an issue
+    settles while its PR is open or merged while a non-issue item releases
+    only on an explicit CLOSED unmerged state.
     """
     cap = cap_counts(policy, ledger, prs)
     skipped: list[dict] = []
@@ -3923,7 +3926,7 @@ def _is_effective_line(line: str) -> bool:
     return True
 
 
-def _manifest_pairs_for_lines(lines, kind: str, path: str | None = None):
+def _manifest_pairs_for_lines(lines, kind: str):
     if kind not in _LINE_MANIFEST_KINDS:
         return {}, True
     pairs: dict[str, list[str | None]] = (
@@ -4435,6 +4438,59 @@ def _normalized_flat_sources(source_map, versions) -> set[str]:
     return normalized
 
 
+def _lock_artifact_scheme_host(source: str):
+    if not isinstance(source, str) or not source.startswith("artifact:"):
+        return None
+    try:
+        parsed = urlsplit(source[len("artifact:") :])
+    except ValueError:
+        return None
+    scheme = (parsed.scheme or "").lower()
+    netloc = (parsed.netloc or "").lower()
+    if not scheme or not netloc:
+        return None
+    return scheme, netloc
+
+
+def _version_bump_sources_match(old_sources, new_sources) -> bool:
+    """Version-changed provenance: allow artifact membership on existing hosts."""
+    if _source_sets_match(old_sources, new_sources):
+        return True
+    old_set = set(old_sources or ())
+    new_set = set(new_sources or ())
+    if not old_set or not new_set:
+        return False
+    old_artifacts = {
+        source for source in old_set if source.startswith("artifact:")
+    }
+    new_artifacts = {
+        source for source in new_set if source.startswith("artifact:")
+    }
+    old_other = old_set - old_artifacts
+    new_other = new_set - new_artifacts
+    if not _source_sets_match(old_other, new_other):
+        return False
+    if old_artifacts <= new_artifacts:
+        extras = new_artifacts - old_artifacts
+        existing = {
+            _lock_artifact_scheme_host(source) for source in old_artifacts
+        } - {None}
+        return all(
+            _lock_artifact_scheme_host(extra) in existing
+            for extra in extras
+        )
+    if new_artifacts <= old_artifacts:
+        extras = old_artifacts - new_artifacts
+        existing = {
+            _lock_artifact_scheme_host(source) for source in new_artifacts
+        } - {None}
+        return all(
+            _lock_artifact_scheme_host(extra) in existing
+            for extra in extras
+        )
+    return False
+
+
 def _catalog_tables_have_major(old_value, new_value) -> bool:
     if old_value is None and new_value is None:
         return False
@@ -4743,6 +4799,140 @@ def _edge_name_snapshots(edges):
     return _edge_group_snapshots(edges, _edge_snapshot_name)
 
 
+def _pnpm_key_peer_parts(key):
+    """Trailing peer (name, version) pairs from a pnpm key; patch_hash skipped."""
+    text = _strip_pnpm_quotes(key)
+    parts = []
+    scan = text
+    while scan.endswith(")"):
+        popped = _pnpm_pop_trailing_parenthetical(scan)
+        if popped is None:
+            break
+        start, inner = popped
+        if _pnpm_is_patch_hash_inner(inner):
+            scan = scan[:start]
+            continue
+        peer_part = _pnpm_peer_suffix_parts(inner)
+        if peer_part is None:
+            break
+        parts.append((peer_part[0].lower(), peer_part[1]))
+        scan = scan[:start]
+    last_underscore = scan.rfind("_")
+    if last_underscore > 0:
+        tail = scan[last_underscore + 1 :]
+        hash_index = scan.find("#")
+        in_fragment = hash_index != -1 and last_underscore > hash_index
+        if "/" not in tail and not in_fragment:
+            peer_part = _pnpm_peer_suffix_parts(tail)
+            if peer_part is not None:
+                parts.append((peer_part[0].lower(), peer_part[1]))
+    parts.reverse()
+    return parts
+
+
+def _pnpm_edge_version_matches(left, right) -> bool:
+    if left == right:
+        return True
+    left_ok, left_version = _version_from_spec(left)
+    right_ok, right_version = _version_from_spec(right)
+    return (
+        left_ok
+        and right_ok
+        and left_version is not None
+        and right_version is not None
+        and left_version == right_version
+    )
+
+
+def _pnpm_edge_peer_marker(value, peer_version):
+    if not isinstance(peer_version, str) or not isinstance(value, str):
+        return None
+    version_part, separator, tail = value.partition("|")
+    if not _pnpm_edge_version_matches(version_part, peer_version):
+        return None
+    if separator:
+        return f"{_PNPM_PEER_VERSION_MARKER}|{tail}"
+    return _PNPM_PEER_VERSION_MARKER
+
+
+def _pnpm_peer_bump_edges_match(old_key, new_key, old_map, new_map) -> bool:
+    old_name, old_version, old_header, old_malformed = _pnpm_package_header(
+        old_key
+    )
+    new_name, new_version, new_header, new_malformed = _pnpm_package_header(
+        new_key
+    )
+    if (
+        not old_header
+        or not new_header
+        or old_malformed
+        or new_malformed
+        or old_name is None
+        or new_name is None
+        or old_version is None
+        or new_version is None
+        or old_name != new_name
+        or old_version != new_version
+    ):
+        return False
+    old_peers = dict(_pnpm_key_peer_parts(old_key))
+    new_peers = dict(_pnpm_key_peer_parts(new_key))
+    if not old_peers or set(old_peers) != set(new_peers):
+        return False
+    changed = [
+        peer for peer in old_peers if old_peers[peer] != new_peers[peer]
+    ]
+    if len(changed) != 1:
+        return False
+    peer = changed[0]
+    old_peer_version = old_peers[peer]
+    new_peer_version = new_peers[peer]
+    if set(old_map) != set(new_map):
+        return False
+    for dependency, old_value in old_map.items():
+        new_value = new_map[dependency]
+        if dependency.lower() == peer:
+            old_marker = _pnpm_edge_peer_marker(old_value, old_peer_version)
+            new_marker = _pnpm_edge_peer_marker(new_value, new_peer_version)
+            if old_marker is None or new_marker is None:
+                return False
+            if old_marker != new_marker:
+                return False
+        elif old_value != new_value:
+            return False
+    return True
+
+
+def _edge_key_sets_explained_by_peer_bump(
+    old_edges, new_edges, old_keys, new_keys
+) -> bool:
+    old_only = sorted(old_keys - new_keys)
+    new_only = sorted(new_keys - old_keys)
+    if not old_only or len(old_only) != len(new_only):
+        return False
+    used = [False] * len(new_only)
+
+    def match(index):
+        if index == len(old_only):
+            return True
+        for pos, new_key in enumerate(new_only):
+            if used[pos]:
+                continue
+            if _pnpm_peer_bump_edges_match(
+                old_only[index],
+                new_key,
+                old_edges[old_only[index]],
+                new_edges[new_key],
+            ):
+                used[pos] = True
+                if match(index + 1):
+                    return True
+                used[pos] = False
+        return False
+
+    return match(0)
+
+
 def _dependency_effective_descriptor(
     name, pairs_map, sources_map, override_links
 ):
@@ -4920,7 +5110,7 @@ def _compare_dependency_maps(old_pairs, new_pairs, *, strict_identity: bool = Fa
                     for old_version, new_version in zip(
                         old_ranked, new_ranked
                     ):
-                        if not _source_sets_match(
+                        if not _version_bump_sources_match(
                             old_normalized_by_version.get(
                                 old_version, set()
                             ),
@@ -4930,7 +5120,7 @@ def _compare_dependency_maps(old_pairs, new_pairs, *, strict_identity: bool = Fa
                         ):
                             major = True
                             break
-                if not major and not _source_sets_match(
+                if not major and not _version_bump_sources_match(
                     _normalized_flat_sources(
                         old_dep_sources, old_version_tokens
                     ),
@@ -5062,8 +5252,14 @@ def _compare_dependency_maps(old_pairs, new_pairs, *, strict_identity: bool = Fa
             old_edge_keys[name] != new_edge_keys[name]
             and old_edge_groups[name] != new_edge_groups[name]
         ):
-            unparseable = True
-            break
+            if not _edge_key_sets_explained_by_peer_bump(
+                old_edges,
+                new_edges,
+                old_edge_keys[name],
+                new_edge_keys[name],
+            ):
+                unparseable = True
+                break
     if not unparseable:
         old_identity_snapshots = _edge_identity_snapshots(old_edges)
         new_identity_snapshots = _edge_identity_snapshots(new_edges)
@@ -5112,7 +5308,9 @@ def _compare_dependency_maps(old_pairs, new_pairs, *, strict_identity: bool = Fa
             for (_old_sort, old_map), (_new_sort, new_map) in zip(
                 old_entries, new_entries
             ):
-                if old_map != new_map:
+                if old_map != new_map and not _pnpm_peer_bump_edges_match(
+                    _old_sort[1], _new_sort[1], old_map, new_map
+                ):
                     unparseable = True
                     break
             if unparseable:
@@ -6381,27 +6579,34 @@ def _pnpm_strip_descriptor_peer_suffix(version_text: str) -> str:
     text = _strip_pnpm_quotes(version_text)
     while True:
         changed = False
-        while text.endswith(")"):
-            popped = _pnpm_pop_trailing_parenthetical(text)
+        scan = text
+        preserved = []
+        while scan.endswith(")"):
+            popped = _pnpm_pop_trailing_parenthetical(scan)
             if popped is None:
                 break
             start, inner = popped
+            if _pnpm_is_patch_hash_inner(inner):
+                preserved.append(scan[start:])
+                scan = scan[:start]
+                continue
             if _pnpm_peer_suffix_parts(inner) is None:
                 break
-            text = text[:start].strip()
+            scan = scan[:start].strip()
             changed = True
-        last_underscore = text.rfind("_")
+        last_underscore = scan.rfind("_")
         if last_underscore > 0:
-            tail = text[last_underscore + 1 :]
-            hash_index = text.find("#")
+            tail = scan[last_underscore + 1 :]
+            hash_index = scan.find("#")
             in_fragment = hash_index != -1 and last_underscore > hash_index
             if (
                 "/" not in tail
                 and not in_fragment
                 and _pnpm_peer_suffix_parts(tail) is not None
             ):
-                text = text[:last_underscore].strip()
+                scan = scan[:last_underscore].strip()
                 changed = True
+        text = scan + "".join(reversed(preserved))
         if not changed:
             return text
 
@@ -6409,45 +6614,51 @@ def _pnpm_strip_descriptor_peer_suffix(version_text: str) -> str:
 def _pnpm_normalize_descriptor_peer_suffix(version_text: str) -> str:
     """Keep peer identity but normalize peer versions for descriptor compare."""
     text = _pnpm_escape_peer_marker(_strip_pnpm_quotes(version_text))
-    peer_groups = []
-    end = len(text)
-    while end > 0 and text[end - 1] == ")":
-        popped = _pnpm_pop_trailing_parenthetical(text[:end])
+    scan = text
+    preserved = []
+    while scan.endswith(")"):
+        popped = _pnpm_pop_trailing_parenthetical(scan)
         if popped is None:
             break
         start, inner = popped
+        if _pnpm_is_patch_hash_inner(inner):
+            preserved.append(scan[start:])
+            scan = scan[:start]
+            continue
         parts = _pnpm_peer_suffix_parts(inner)
         if parts is None:
             break
-        peer_groups.append(parts[0])
-        end = start
-    if peer_groups:
-        text = text[:end] + "".join(
-            f"({peer}@{_PNPM_PEER_VERSION_MARKER})"
-            for peer in reversed(peer_groups)
-        )
-    last_underscore = text.rfind("_")
+        preserved.append(f"({parts[0]}@{_PNPM_PEER_VERSION_MARKER})")
+        scan = scan[:start]
+    last_underscore = scan.rfind("_")
     if last_underscore > 0:
-        tail = text[last_underscore + 1 :]
-        hash_index = text.find("#")
+        tail = scan[last_underscore + 1 :]
+        hash_index = scan.find("#")
         in_fragment = hash_index != -1 and last_underscore > hash_index
         if "/" not in tail and not in_fragment:
             parts = _pnpm_peer_suffix_parts(tail)
             if parts is not None:
-                text = (
-                    text[:last_underscore]
+                scan = (
+                    scan[:last_underscore]
                     + "_"
                     + parts[0]
                     + "@"
                     + _PNPM_PEER_VERSION_MARKER
                 )
-    return text
+    return scan + "".join(reversed(preserved))
 
 
 _PNPM_PATCH_HASH_RE = re.compile(r"\(patch_hash=([^()\s]+)\)", re.IGNORECASE)
+_PNPM_PATCH_HASH_INNER_RE = re.compile(
+    r"patch_hash=[^()\s]+", re.IGNORECASE
+)
 _PNPM_ALIAS_NAME_RE = re.compile(
     r"^(?:@[A-Za-z0-9][A-Za-z0-9._-]*/)?[A-Za-z0-9][A-Za-z0-9._-]*$"
 )
+
+
+def _pnpm_is_patch_hash_inner(inner: str) -> bool:
+    return _PNPM_PATCH_HASH_INNER_RE.fullmatch(inner.strip()) is not None
 
 
 def _pnpm_patch_hash_sources(text: str) -> list[str]:
@@ -6473,7 +6684,7 @@ def _pnpm_peer_identity(version_text: str) -> str:
         if popped is None:
             break
         start, inner = popped
-        if _PNPM_PATCH_HASH_RE.fullmatch(inner.strip()):
+        if _pnpm_is_patch_hash_inner(inner):
             scan = scan[:start]
             continue
         parts = _pnpm_peer_suffix_parts(inner)
@@ -6883,6 +7094,8 @@ def _parse_pnpm_content(text: str):
     catalog_group = None
     catalogs_table = {}
     patched_table = {}
+    overrides_table = {}
+    scalar_table = {}
     top_dep_entry = None
     patched_entry = None
     patched_indent = None
@@ -7021,6 +7234,7 @@ def _parse_pnpm_content(text: str):
                         bad = True
                     else:
                         lockfile_major = int(major_match.group(1))
+                        scalar_table["lockfileversion"] = clean_version
                 elif key == "ignoredoptionaldependencies":
                     if not _pnpm_inline_name_list_ok(value):
                         bad = True
@@ -7031,6 +7245,8 @@ def _parse_pnpm_content(text: str):
                 ):
                     if not value or value.startswith(("{", "[")):
                         bad = True
+                    else:
+                        scalar_table[key] = _strip_pnpm_quotes(value.strip())
                 continue
             bad = True
             continue
@@ -7404,6 +7620,17 @@ def _parse_pnpm_content(text: str):
                 continue
             if not _pnpm_map_entry_ok(stripped, allow_flow=allow_flow):
                 bad = True
+                continue
+            if section == "overrides":
+                override_key, _sep, override_value = stripped.partition(":")
+                override_key = _strip_pnpm_quotes(override_key.strip())
+                override_value = _strip_pnpm_quotes(
+                    override_value.strip()
+                )
+                if not override_key or not override_value:
+                    bad = True
+                else:
+                    overrides_table[override_key] = override_value
             continue
 
         if section == "catalogs":
@@ -7678,6 +7905,18 @@ def _parse_pnpm_content(text: str):
                 key: dict(sorted(entry.items()))
                 for key, entry in sorted(patched_table.items())
             },
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+    if overrides_table:
+        pairs.source_tables["overrides"] = json.dumps(
+            dict(sorted(overrides_table.items())),
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+    if scalar_table:
+        pairs.source_tables["pnpmScalars"] = json.dumps(
+            dict(sorted(scalar_table.items())),
             sort_keys=True,
             separators=(",", ":"),
         )
@@ -8522,7 +8761,7 @@ def _parse_manifest_content(text: str, kind: str, path: str | None = None, *, np
     if kind == "toml":
         return _parse_toml_content(text)
     if kind in _LINE_MANIFEST_KINDS:
-        return _manifest_pairs_for_lines(text.splitlines(), kind, path)
+        return _manifest_pairs_for_lines(text.splitlines(), kind)
     return {}, True
 
 
@@ -8606,8 +8845,8 @@ def _analyse_manifests(paths, added, deleted, manifest_contents=None):
         deleted_lines = deleted.get(path) or []
         if not added_lines and not deleted_lines:
             continue
-        old_pairs, old_bad = _manifest_pairs_for_lines(deleted_lines, kind, path)
-        new_pairs, new_bad = _manifest_pairs_for_lines(added_lines, kind, path)
+        old_pairs, old_bad = _manifest_pairs_for_lines(deleted_lines, kind)
+        new_pairs, new_bad = _manifest_pairs_for_lines(added_lines, kind)
         if old_bad or new_bad:
             unparseable = True
         path_major, path_unparseable = _compare_dependency_maps(

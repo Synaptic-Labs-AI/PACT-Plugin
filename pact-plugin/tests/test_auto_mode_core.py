@@ -17997,6 +17997,705 @@ foo@1.1.1:
         ) == ([], False)
         assert not hasattr(auto_mode, "_UV_LOCAL_SOURCE_KEYS")
 
+    def test_round35_a_pnpm_patch_hash_peer_identity_both_orders(self):
+        def importer(value):
+            return (
+                "lockfileVersion: '9.0'\n"
+                "importers:\n  .:\n    dependencies:\n      foo:\n"
+                "        specifier: ^1.0.0\n"
+                f"        version: {value}\n"
+            )
+
+        def key_lock(key, section="packages"):
+            return (
+                "lockfileVersion: '9.0'\n"
+                f"{section}:\n  {key}: {{}}\n"
+            )
+
+        def expect_major(old, new, tag):
+            for left, right in ((old, new), (new, old)):
+                classes = self._classify(
+                    self._content_facts("pnpm-lock.yaml", left, right)
+                )
+                assert "major_updates" in classes, (tag, classes)
+                assert "unclassified" not in classes, (tag, classes)
+
+        def expect_clean(old, new, tag):
+            for left, right in ((old, new), (new, old)):
+                assert (
+                    self._classify(
+                        self._content_facts("pnpm-lock.yaml", left, right)
+                    )
+                    == []
+                ), tag
+
+        for old_value, new_value in (
+            (
+                "18.2.0(react@18)(patch_hash=abc)",
+                "18.2.0(vue@18)(patch_hash=abc)",
+            ),
+            ("18.2.0(react@18)(patch_hash=abc)", "18.2.0(patch_hash=abc)"),
+            ("18.2.0(patch_hash=abc)", "18.2.0(react@18)(patch_hash=abc)"),
+            (
+                "18.2.0(patch_hash=abc)(react@18)",
+                "18.2.0(patch_hash=abc)(vue@18)",
+            ),
+            ("18.2.0(patch_hash=abc)(react@18)", "18.2.0(patch_hash=abc)"),
+            (
+                "18.2.0(react@18)(patch_hash=abc)",
+                "18.2.0(react@18)(patch_hash=def)",
+            ),
+            (
+                "18.2.0(patch_hash=abc)(react@18)",
+                "18.2.0(patch_hash=abc)(react@18)(patch_hash=def)",
+            ),
+        ):
+            expect_major(
+                importer(old_value),
+                importer(new_value),
+                f"importer {old_value}->{new_value}",
+            )
+        for old_value, new_value in (
+            (
+                "18.2.0(react@18)(patch_hash=abc)",
+                "18.2.0(react@19)(patch_hash=abc)",
+            ),
+            (
+                "18.2.0(patch_hash=abc)(react@18)",
+                "18.2.0(patch_hash=abc)(react@19)",
+            ),
+        ):
+            expect_clean(
+                importer(old_value),
+                importer(new_value),
+                f"importer peer-version {old_value}->{new_value}",
+            )
+        for old_value, new_value in (
+            (
+                "file:../lib(react@18)(patch_hash=abc)",
+                "file:../lib(react@19)(patch_hash=abc)",
+            ),
+            (
+                "file:../lib(patch_hash=abc)(react@18)",
+                "file:../lib(patch_hash=abc)(react@19)",
+            ),
+        ):
+            expect_clean(
+                importer(old_value),
+                importer(new_value),
+                f"importer protocol peer-version {old_value}->{new_value}",
+            )
+        for old_value, new_value in (
+            (
+                "file:../lib(react@18)(patch_hash=abc)",
+                "file:../lib(vue@18)(patch_hash=abc)",
+            ),
+            (
+                "file:../lib(react@18)(patch_hash=abc)",
+                "file:../lib(patch_hash=abc)",
+            ),
+            (
+                "file:../lib(patch_hash=abc)(react@18)",
+                "file:../lib(patch_hash=abc)(vue@18)",
+            ),
+            (
+                "file:../lib(react@18)(patch_hash=abc)",
+                "file:../lib(react@18)(patch_hash=def)",
+            ),
+        ):
+            expect_major(
+                importer(old_value),
+                importer(new_value),
+                f"importer protocol {old_value}->{new_value}",
+            )
+
+        for section in ("packages", "snapshots"):
+            for old_key, new_key in (
+                (
+                    "foo@1.0.0(react@18)(patch_hash=abc)",
+                    "foo@1.0.0(vue@18)(patch_hash=abc)",
+                ),
+                (
+                    "foo@1.0.0(react@18)(patch_hash=abc)",
+                    "foo@1.0.0(patch_hash=abc)",
+                ),
+                (
+                    "foo@1.0.0(patch_hash=abc)(react@18)",
+                    "foo@1.0.0(patch_hash=abc)(vue@18)",
+                ),
+                (
+                    "foo@1.0.0(patch_hash=abc)(react@18)",
+                    "foo@1.0.0(patch_hash=abc)",
+                ),
+                (
+                    "foo@1.0.0(react@18)(patch_hash=abc)",
+                    "foo@1.0.0(react@18)(patch_hash=def)",
+                ),
+                (
+                    "foo@1.0.0(patch_hash=abc)(react@18)",
+                    "foo@1.0.0(patch_hash=abc)(react@18)(patch_hash=def)",
+                ),
+            ):
+                expect_major(
+                    key_lock(old_key, section),
+                    key_lock(new_key, section),
+                    f"{section} {old_key}->{new_key}",
+                )
+            for old_key, new_key in (
+                (
+                    "foo@1.0.0(react@18)(patch_hash=abc)",
+                    "foo@1.0.0(react@19)(patch_hash=abc)",
+                ),
+                (
+                    "foo@1.0.0(patch_hash=abc)(react@18)",
+                    "foo@1.0.0(patch_hash=abc)(react@19)",
+                ),
+            ):
+                expect_clean(
+                    key_lock(old_key, section),
+                    key_lock(new_key, section),
+                    f"{section} peer-version {old_key}->{new_key}",
+                )
+
+        for old_key, new_key in (
+            (
+                "foo@file:../lib(react@18)(patch_hash=abc)",
+                "foo@file:../lib(react@19)(patch_hash=abc)",
+            ),
+            (
+                "foo@file:../lib(patch_hash=abc)(react@18)",
+                "foo@file:../lib(patch_hash=abc)(react@19)",
+            ),
+        ):
+            expect_clean(
+                key_lock(old_key),
+                key_lock(new_key),
+                f"protocol peer-version {old_key}->{new_key}",
+            )
+        for old_key, new_key in (
+            (
+                "foo@file:../lib(react@18)(patch_hash=abc)",
+                "foo@file:../lib(vue@18)(patch_hash=abc)",
+            ),
+            (
+                "foo@file:../lib(react@18)(patch_hash=abc)",
+                "foo@file:../lib(patch_hash=abc)",
+            ),
+            (
+                "foo@file:../lib(patch_hash=abc)(react@18)",
+                "foo@file:../lib(patch_hash=abc)(vue@18)",
+            ),
+            (
+                "foo@file:../lib(patch_hash=abc)(react@18)",
+                "foo@file:../lib(patch_hash=abc)",
+            ),
+            (
+                "foo@file:../lib(react@18)(patch_hash=abc)",
+                "foo@file:../lib(react@18)(patch_hash=def)",
+            ),
+        ):
+            expect_major(
+                key_lock(old_key),
+                key_lock(new_key),
+                f"protocol {old_key}->{new_key}",
+            )
+        for value in (
+            "file:../lib(react@18)(patch_hash=abc)",
+            "file:../lib(patch_hash=abc)(react@18)",
+        ):
+            assert auto_mode._pnpm_strip_descriptor_peer_suffix(
+                value
+            ) == "file:../lib(patch_hash=abc)"
+            expected = (
+                "file:../lib(react@__peer__)(patch_hash=abc)"
+                if value.startswith("file:../lib(react")
+                else "file:../lib(patch_hash=abc)(react@__peer__)"
+            )
+            assert (
+                auto_mode._pnpm_normalize_descriptor_peer_suffix(value)
+                == expected
+            )
+        assert auto_mode._pnpm_patch_hash_sources(
+            "1.0.0(react@18)(patch_hash=abc)"
+        ) == ["patch_hash=abc"]
+        assert auto_mode._pnpm_patch_hash_sources(
+            "1.0.0(patch_hash=abc)(react@18)"
+        ) == ["patch_hash=abc"]
+        trailing_info = auto_mode._pnpm_package_header_info(
+            "foo@1.0.0(react@18)(patch_hash=abc)"
+        )
+        leading_info = auto_mode._pnpm_package_header_info(
+            "foo@1.0.0(patch_hash=abc)(react@18)"
+        )
+        assert trailing_info == leading_info
+        assert "pnpm-peer:(react@__peer__)" in trailing_info[4]
+        assert "patch_hash=abc" in trailing_info[4]
+
+    def test_round35_b_pnpm_v9_snapshot_edge_peer_bump(self):
+        def lock(
+            react_version,
+            react_edge,
+            peer_version=None,
+            peer_name="react",
+            base_version="18.2.0",
+            extra="",
+        ):
+            pv = peer_version if peer_version is not None else react_version
+            return (
+                "lockfileVersion: '9.0'\n"
+                "importers:\n  .:\n    dependencies:\n"
+                "      react:\n        specifier: ^18.2.0\n"
+                f"        version: {react_version}\n"
+                "      react-dom:\n        specifier: ^18.2.0\n"
+                f"        version: {base_version}({peer_name}@{pv})\n"
+                "packages:\n"
+                f"  react@{react_version}: {{}}\n"
+                f"  react-dom@{base_version}({peer_name}@{pv}):\n"
+                "    peerDependencies:\n      react: ^18.2.0\n"
+                "snapshots:\n"
+                f"  react@{react_version}: {{}}\n"
+                f"  react-dom@{base_version}({peer_name}@{pv}):\n"
+                "    dependencies:\n"
+                f"      {peer_name}: {react_edge}\n" + extra
+            )
+
+        old = lock("18.2.0", "18.2.0")
+        for new in (
+            lock("18.2.1", "18.2.1"),
+            lock("18.3.0", "18.3.0"),
+        ):
+            for left, right in ((old, new), (new, old)):
+                assert (
+                    auto_mode._parse_pnpm_content(left)[1] is False
+                )
+                assert (
+                    auto_mode._parse_pnpm_content(right)[1] is False
+                )
+                classes = self._classify(
+                    self._content_facts("pnpm-lock.yaml", left, right)
+                )
+                assert classes == [], classes
+        wrong_edge = lock("18.2.1", "18.2.2")
+        for left, right in (
+            (old, wrong_edge),
+            (wrong_edge, old),
+        ):
+            classes = self._classify(
+                self._content_facts("pnpm-lock.yaml", left, right)
+            )
+            assert "unclassified" in classes, classes
+        extra_old = lock(
+            "18.2.0", "18.2.0", extra="      extra: 1.0.0\n"
+        )
+        extra_new = lock(
+            "18.2.1", "18.2.1", extra="      extra: 2.0.0\n"
+        )
+        for left, right in (
+            (extra_old, extra_new),
+            (extra_new, extra_old),
+        ):
+            classes = self._classify(
+                self._content_facts("pnpm-lock.yaml", left, right)
+            )
+            assert "unclassified" in classes, classes
+        name_old = lock("18.2.0", "18.2.0", peer_name="react")
+        name_new = lock(
+            "18.2.0", "18.2.0", peer_version="18.2.0", peer_name="vue"
+        )
+        for left, right in ((name_old, name_new), (name_new, name_old)):
+            classes = self._classify(
+                self._content_facts("pnpm-lock.yaml", left, right)
+            )
+            assert "unclassified" in classes, classes
+        bare_new = (
+            "lockfileVersion: '9.0'\n"
+            "packages:\n  react-dom@18.2.0: {}\n"
+            "snapshots:\n  react-dom@18.2.0: {}\n"
+        )
+        old_with_peer = (
+            "lockfileVersion: '9.0'\n"
+            "packages:\n"
+            "  react-dom@18.2.0(react@18.2.0): {}\n"
+            "snapshots:\n"
+            "  react-dom@18.2.0(react@18.2.0):\n"
+            "    dependencies:\n      react: 18.2.0\n"
+        )
+        for left, right in (
+            (old_with_peer, bare_new),
+            (bare_new, old_with_peer),
+        ):
+            classes = self._classify(
+                self._content_facts("pnpm-lock.yaml", left, right)
+            )
+            assert "unclassified" in classes, classes
+        base_bump_old = lock(
+            "18.2.0", "18.2.0", peer_version="18.2.0", base_version="18.2.0"
+        )
+        base_bump_new = lock(
+            "18.2.0", "18.2.1", peer_version="18.2.0", base_version="18.2.1"
+        )
+        for left, right in (
+            (base_bump_old, base_bump_new),
+            (base_bump_new, base_bump_old),
+        ):
+            classes = self._classify(
+                self._content_facts("pnpm-lock.yaml", left, right)
+            )
+            assert "unclassified" in classes, classes
+        same_key_changed = lock("18.2.0", "18.2.1")
+        for left, right in (
+            (old, same_key_changed),
+            (same_key_changed, old),
+        ):
+            classes = self._classify(
+                self._content_facts("pnpm-lock.yaml", left, right)
+            )
+            assert "unclassified" in classes, classes
+
+    def test_round35_c_uv_wheel_membership_on_version_bump(self):
+        def uv_lock(version, wheel_specs, sdist_host="https://files.pythonhosted.org"):
+            lines = [
+                "version = 1\n[[package]]\nname = \"foo\"\n",
+                f'version = "{version}"\n',
+                'source = { registry = "https://pypi.org/simple" }\n',
+                f'sdist = {{ url = "{sdist_host}/foo-{version}.tar.gz", '
+                f'hash = "sha256:S{version}", size = 1 }}\n',
+                "wheels = [\n",
+            ]
+            for index, (host, filename) in enumerate(wheel_specs):
+                lines.append(
+                    f'    {{ url = "{host}/{filename}", '
+                    f'hash = "sha256:H{version}-{index}", size = 1 }},\n'
+                )
+            lines.append("]\n")
+            return "".join(lines)
+
+        host = "https://files.pythonhosted.org"
+        old = uv_lock(
+            "1.0.0",
+            [
+                (host, "foo-1.0.0-linux.whl"),
+                (host, "foo-1.0.0-mac.whl"),
+            ],
+        )
+        same = uv_lock(
+            "1.0.1",
+            [
+                (host, "foo-1.0.1-linux.whl"),
+                (host, "foo-1.0.1-mac.whl"),
+            ],
+        )
+        added = uv_lock(
+            "1.0.1",
+            [
+                (host, "foo-1.0.1-linux.whl"),
+                (host, "foo-1.0.1-mac.whl"),
+                (host, "foo-1.0.1-win.whl"),
+            ],
+        )
+        dropped = uv_lock(
+            "1.0.1",
+            [(host, "foo-1.0.1-linux.whl")],
+        )
+        for tag, other in (
+            ("same membership bump", same),
+            ("added platform wheel", added),
+            ("dropped platform wheel", dropped),
+        ):
+            assert auto_mode._parse_poetry_lock_content(
+                other, uv=True
+            )[1] is False, tag
+            for left, right in ((old, other), (other, old)):
+                classes = self._classify(
+                    self._content_facts("uv.lock", left, right)
+                )
+                assert classes == [], (tag, classes)
+        new_host = uv_lock(
+            "1.0.1",
+            [
+                (host, "foo-1.0.1-linux.whl"),
+                (host, "foo-1.0.1-mac.whl"),
+                ("https://evil.example", "foo-1.0.1-win.whl"),
+            ],
+        )
+        host_change = uv_lock(
+            "1.0.1",
+            [
+                ("https://evil.example", "foo-1.0.1-linux.whl"),
+                (host, "foo-1.0.1-mac.whl"),
+            ],
+        )
+        scheme_change = uv_lock(
+            "1.0.1",
+            [
+                ("http://files.pythonhosted.org", "foo-1.0.1-linux.whl"),
+                (host, "foo-1.0.1-mac.whl"),
+            ],
+        )
+        renamed = uv_lock(
+            "1.0.1",
+            [
+                (host, "evil-1.0.1-linux.whl"),
+                (host, "foo-1.0.1-mac.whl"),
+            ],
+        )
+        same_version_added = uv_lock(
+            "1.0.0",
+            [
+                (host, "foo-1.0.0-linux.whl"),
+                (host, "foo-1.0.0-mac.whl"),
+                (host, "foo-1.0.0-win.whl"),
+            ],
+        )
+        same_version_hash = uv_lock(
+            "1.0.0",
+            [
+                (host, "foo-1.0.0-linux.whl"),
+                (host, "foo-1.0.0-mac.whl"),
+            ],
+        ).replace("H1.0.0-0", "H1.0.0-X")
+        for tag, other in (
+            ("new host addition", new_host),
+            ("common host change", host_change),
+            ("common scheme change", scheme_change),
+            ("common filename change", renamed),
+            ("same-version membership change", same_version_added),
+            ("same-version hash change", same_version_hash),
+        ):
+            for left, right in ((old, other), (other, old)):
+                classes = self._classify(
+                    self._content_facts("uv.lock", left, right)
+                )
+                assert "major_updates" in classes, (tag, classes)
+                assert "unclassified" not in classes, (tag, classes)
+
+    def test_round35_d_pnpm_overrides_and_checksum_scalars(self):
+        def lock(
+            overrides=None,
+            pnpm_checksum=None,
+            ext_checksum=None,
+            hook=None,
+            version="'9.0'",
+        ):
+            lines = [f"lockfileVersion: {version}\n"]
+            if pnpm_checksum is not None:
+                lines.append(f"pnpmfileChecksum: {pnpm_checksum}\n")
+            if ext_checksum is not None:
+                lines.append(
+                    f"packageExtensionsChecksum: {ext_checksum}\n"
+                )
+            if hook is not None:
+                lines.append(
+                    f"untrackedPnpmfileReadPackageHook: {hook}\n"
+                )
+            if overrides is not None:
+                lines.append("overrides:\n")
+                for key, value in overrides:
+                    lines.append(f"  {key}: {value}\n")
+            lines.append("packages:\n  foo@1.0.0: {}\n")
+            return "".join(lines)
+
+        base = lock(
+            overrides=[("foo", "1.0.0"), ("'bar@^1.0.0'", "2.0.0")],
+            pnpm_checksum="sha256-AAA",
+            ext_checksum="sha256-EXT",
+            hook="true",
+        )
+        pairs, bad = auto_mode._parse_pnpm_content(base)
+        assert bad is False
+        assert "overrides" in pairs.source_tables
+        assert "pnpmScalars" in pairs.source_tables
+        assert "foo" in pairs.source_tables["overrides"]
+        assert "pnpmfilechecksum" in pairs.source_tables["pnpmScalars"]
+        assert "sha256-AAA" in pairs.source_tables["pnpmScalars"]
+        assert self._classify(
+            self._content_facts("pnpm-lock.yaml", base, base)
+        ) == []
+        reordered = lock(
+            overrides=[("'bar@^1.0.0'", "2.0.0"), ("foo", "1.0.0")],
+            pnpm_checksum="sha256-AAA",
+            ext_checksum="sha256-EXT",
+            hook="true",
+        )
+        for left, right in ((base, reordered), (reordered, base)):
+            assert (
+                self._classify(
+                    self._content_facts("pnpm-lock.yaml", left, right)
+                )
+                == []
+            )
+        major_cases = (
+            (
+                "override value",
+                lock(
+                    overrides=[
+                        ("foo", "2.0.0"),
+                        ("'bar@^1.0.0'", "2.0.0"),
+                    ],
+                    pnpm_checksum="sha256-AAA",
+                    ext_checksum="sha256-EXT",
+                    hook="true",
+                ),
+            ),
+            (
+                "override key",
+                lock(
+                    overrides=[
+                        ("baz", "1.0.0"),
+                        ("'bar@^1.0.0'", "2.0.0"),
+                    ],
+                    pnpm_checksum="sha256-AAA",
+                    ext_checksum="sha256-EXT",
+                    hook="true",
+                ),
+            ),
+            (
+                "override added",
+                lock(
+                    overrides=[
+                        ("foo", "1.0.0"),
+                        ("'bar@^1.0.0'", "2.0.0"),
+                        ("extra", "1.0.0"),
+                    ],
+                    pnpm_checksum="sha256-AAA",
+                    ext_checksum="sha256-EXT",
+                    hook="true",
+                ),
+            ),
+            (
+                "override removed",
+                lock(
+                    overrides=[("foo", "1.0.0")],
+                    pnpm_checksum="sha256-AAA",
+                    ext_checksum="sha256-EXT",
+                    hook="true",
+                ),
+            ),
+            (
+                "pnpmfileChecksum",
+                lock(
+                    overrides=[
+                        ("foo", "1.0.0"),
+                        ("'bar@^1.0.0'", "2.0.0"),
+                    ],
+                    pnpm_checksum="sha256-BBB",
+                    ext_checksum="sha256-EXT",
+                    hook="true",
+                ),
+            ),
+            (
+                "packageExtensionsChecksum",
+                lock(
+                    overrides=[
+                        ("foo", "1.0.0"),
+                        ("'bar@^1.0.0'", "2.0.0"),
+                    ],
+                    pnpm_checksum="sha256-AAA",
+                    ext_checksum="sha256-EXT2",
+                    hook="true",
+                ),
+            ),
+            (
+                "untracked hook",
+                lock(
+                    overrides=[
+                        ("foo", "1.0.0"),
+                        ("'bar@^1.0.0'", "2.0.0"),
+                    ],
+                    pnpm_checksum="sha256-AAA",
+                    ext_checksum="sha256-EXT",
+                    hook="false",
+                ),
+            ),
+            (
+                "checksum removed",
+                lock(
+                    overrides=[
+                        ("foo", "1.0.0"),
+                        ("'bar@^1.0.0'", "2.0.0"),
+                    ],
+                    pnpm_checksum=None,
+                    ext_checksum="sha256-EXT",
+                    hook="true",
+                ),
+            ),
+            (
+                "lockfileVersion value",
+                lock(
+                    overrides=[
+                        ("foo", "1.0.0"),
+                        ("'bar@^1.0.0'", "2.0.0"),
+                    ],
+                    pnpm_checksum="sha256-AAA",
+                    ext_checksum="sha256-EXT",
+                    hook="true",
+                    version="'9.1'",
+                ),
+            ),
+        )
+        for tag, changed in major_cases:
+            assert auto_mode._parse_pnpm_content(changed)[1] is False, tag
+            for left, right in ((base, changed), (changed, base)):
+                classes = self._classify(
+                    self._content_facts("pnpm-lock.yaml", left, right)
+                )
+                assert "major_updates" in classes, (tag, classes)
+                assert "unclassified" not in classes, (tag, classes)
+        malformed_cases = (
+            (
+                "overrides flow map",
+                "lockfileVersion: '9.0'\noverrides: {foo: 2.0.0}\n"
+                "packages:\n  foo@1.0.0: {}\n",
+            ),
+            (
+                "overrides nested value",
+                "lockfileVersion: '9.0'\noverrides:\n  foo:\n"
+                "packages:\n  foo@1.0.0: {}\n",
+            ),
+            (
+                "overrides flow value",
+                "lockfileVersion: '9.0'\noverrides:\n  foo: [1.0.0]\n"
+                "packages:\n  foo@1.0.0: {}\n",
+            ),
+            (
+                "pnpmfileChecksum flow",
+                "lockfileVersion: '9.0'\npnpmfileChecksum: {a: 1}\n"
+                "packages:\n  foo@1.0.0: {}\n",
+            ),
+            (
+                "pnpmfileChecksum block",
+                "lockfileVersion: '9.0'\npnpmfileChecksum:\n  a: 1\n"
+                "packages:\n  foo@1.0.0: {}\n",
+            ),
+            (
+                "hook list",
+                "lockfileVersion: '9.0'\n"
+                "untrackedPnpmfileReadPackageHook: [true]\n"
+                "packages:\n  foo@1.0.0: {}\n",
+            ),
+        )
+        for tag, content in malformed_cases:
+            assert auto_mode._parse_pnpm_content(content)[1] is True, tag
+            classes = self._classify(
+                self._content_facts("pnpm-lock.yaml", base, content)
+            )
+            assert "unclassified" in classes, (tag, classes)
+
+    def test_round35_e_docstring_and_manifest_helper_cleanup(self):
+        doc = auto_mode.select_next.__doc__ or ""
+        assert "non-`pr:` merge-ready item key" in doc
+        for name in ("main-red:", "climb:", "create:", "issue:"):
+            assert name in doc, name
+        assert "non-open merge-ready issue PR numbers" not in doc
+        helper = auto_mode._manifest_pairs_for_lines
+        code = helper.__code__
+        assert code.co_argcount == 2
+        assert code.co_varnames[: code.co_argcount] == ("lines", "kind")
+        assert helper(["django==4.2"], "requirements") == (
+            {"django": ["4.2"]},
+            False,
+        )
+
 
 class TestCollectDiffFactsFailClosed:
     class _Proc:
@@ -18296,3 +18995,169 @@ class TestAnswerLockOrdering:
         assert rows[-1]["event"] == "answer"
         assert rows[-1]["item_key"] == "issue:1"
         assert rows[-1]["text"] == "go ahead"
+
+
+class TestRound35FMutationGaps:
+    def test_round35_f_wide_peer_version_regex(self):
+        def importer(value):
+            return (
+                "lockfileVersion: '9.0'\n"
+                "importers:\n  .:\n    dependencies:\n      foo:\n"
+                "        specifier: ^1.0.0\n"
+                f"        version: {value}\n"
+            )
+
+        for left_value, right_value in (
+            ("18.2.0(react@1.2.3.4)", "18.2.0(react@1.2.3.5)"),
+            ("18.2.0(react@latest)", "18.2.0(react@next)"),
+        ):
+            left, right = importer(left_value), importer(right_value)
+            for a, b in ((left, right), (right, left)):
+                assert auto_mode.classify_boundary(
+                    _content_facts("pnpm-lock.yaml", a, b), _policy()
+                ) == []
+        for left_value, right_value in (
+            ("18.2.0(react@1.2.3.4)", "18.2.0(vue@1.2.3.4)"),
+            ("18.2.0(react@latest)", "18.2.0(vue@latest)"),
+        ):
+            left, right = importer(left_value), importer(right_value)
+            for a, b in ((left, right), (right, left)):
+                classes = auto_mode.classify_boundary(
+                    _content_facts("pnpm-lock.yaml", a, b), _policy()
+                )
+                assert "major_updates" in classes, (
+                    left_value,
+                    right_value,
+                    classes,
+                )
+                assert "unclassified" not in classes
+
+    def test_round35_f_security_motion_guard_with_alerts_source(self):
+        pr = {
+            "number": 9,
+            "title": "PR 9",
+            "author": "michael-wojcik",
+            "headRefOid": "h" * 40,
+            "baseRefName": "main",
+        }
+        alert = {"id": "1", "source": "dependabot", "title": "D"}
+        item_key = "security:alert:dependabot:1"
+        ledger = [
+            _job(job_id="j1", item_key=item_key, motion="security", pr=9),
+            _row("job-end", job_id="j1", outcome="merge-ready"),
+            _row(
+                "gate",
+                pr=9,
+                decision="deny",
+                head_sha="h" * 40,
+                base_sha="b" * 40,
+                policy_sha="p" * 40,
+            ),
+            _row(
+                "park",
+                item_key=item_key,
+                needs="owner",
+                tried="t",
+                recommendation="r",
+                at="2026-12-26T12:05:00Z",
+            ),
+            _row(
+                "answer",
+                item_key=item_key,
+                text="proceed",
+                at="2026-12-26T12:10:00Z",
+            ),
+        ]
+
+        def select(policy, alerts):
+            return auto_mode.select_next(
+                policy,
+                _main_health(),
+                "b" * 40,
+                [],
+                [pr],
+                alerts,
+                {9: ["src/a.py"]},
+                ledger,
+                policy_sha="p" * 40,
+                default_branch="main",
+            )
+
+        disabled = select(
+            _policy(motions=["backlog", "stack"], security_source="alerts"),
+            [alert],
+        )
+        assert disabled["action"] == "start"
+        assert disabled["item"]["item_key"] == "pr:9"
+        assert not any(
+            entry["item_key"] == "pr:9"
+            and entry["reason"] == "origin_answered"
+            for entry in disabled["skipped"]
+        )
+        enabled = select(
+            _policy(
+                motions=["security", "backlog", "stack"],
+                security_source="alerts",
+            ),
+            [alert],
+        )
+        assert enabled["action"] == "none"
+        assert enabled["reason"] == "nothing_actionable"
+        resolved = select(
+            _policy(
+                motions=["security", "backlog", "stack"],
+                security_source="alerts",
+            ),
+            [],
+        )
+        assert resolved["action"] == "start"
+        assert resolved["item"]["item_key"] == "pr:9"
+
+    def test_round35_f_build_observation_merged_closed_pr_state(
+        self, monkeypatch
+    ):
+        class Ctx:
+            repo = Path(".")
+
+            def repo_info(self):
+                return {
+                    "owner": "owner",
+                    "repo": "repo",
+                    "default_branch": "main",
+                    "slug": "owner/repo",
+                    "host": "github.com",
+                }
+
+        views = {
+            9: {"state": "CLOSED", "mergedAt": "2026-12-26T12:00:00Z"},
+            10: {"mergedAt": "2026-12-26T12:00:00Z"},
+            11: {"state": "CLOSED", "mergedAt": None},
+        }
+        queried = []
+
+        def fake_pr_view(repo, number, fields, code=None):
+            queried.append((number, fields))
+            return dict(views[number])
+
+        monkeypatch.setattr(auto_mode, "_gh_base_tip", lambda *a, **k: "tip")
+        monkeypatch.setattr(auto_mode, "_fetch_check_runs", lambda *a, **k: [])
+        monkeypatch.setattr(auto_mode, "_fetch_open_issues", lambda *a, **k: [])
+        monkeypatch.setattr(auto_mode, "_fetch_open_prs", lambda *a, **k: [])
+        monkeypatch.setattr(auto_mode, "_gh_pr_view", fake_pr_view)
+        policy = {"effective": _policy(motions=["create"]), "policy_sha": "p" * 40}
+        ledger = [
+            _job(job_id="j1", item_key="create:one", motion="create", pr=9),
+            _row("job-end", job_id="j1", outcome="merge-ready"),
+            _job(job_id="j2", item_key="climb:perf", motion="climb", pr=10),
+            _row("job-end", job_id="j2", outcome="merge-ready"),
+            _job(job_id="j3", item_key="main-red:abc", motion="main-red", pr=11),
+            _row("job-end", job_id="j3", outcome="merge-ready"),
+        ]
+        observation = auto_mode.build_observation(Ctx(), policy, ledger)
+        assert observation["pr_states"] == {
+            9: "MERGED",
+            10: "MERGED",
+            11: "CLOSED",
+        }
+        assert sorted(number for number, _fields in queried) == [9, 10, 11]
+        assert all(fields == "state,mergedAt" for _number, fields in queried)
