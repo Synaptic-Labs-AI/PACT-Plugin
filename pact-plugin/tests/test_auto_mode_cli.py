@@ -4693,7 +4693,10 @@ class TestFailClosedFallbacks:
         home.mkdir()
         h = Harness(tmp_path, repo, _state(main_sha, fail_substrings=["repo view"]))
         h.env["HOME"] = str(home)
-        proc, payload = h.run("begin", state_dir=False)
+        proc, payload = h.run(
+            "answer", "--item", "issue:1", "--text", "proceed",
+            state_dir=False, policy_ref=False,
+        )
         assert proc.returncode == 3, (proc.stdout, proc.stderr)
         assert payload["error"] == "gh_unreadable"
         assert "cannot determine repository identity" in payload["detail"]
@@ -4706,7 +4709,10 @@ class TestFailClosedFallbacks:
         home.mkdir()
         h = Harness(tmp_path, repo, _state(main_sha, fail_substrings=["repo view"]))
         h.env["HOME"] = str(home)
-        proc, payload = h.run("begin", state_dir=False)
+        proc, payload = h.run(
+            "answer", "--item", "issue:1", "--text", "proceed",
+            state_dir=False, policy_ref=False,
+        )
         assert proc.returncode == 3, (proc.stdout, proc.stderr)
         assert payload["error"] == "gh_unreadable"
         assert "invalid repository host" in payload["detail"]
@@ -5591,3 +5597,218 @@ class TestRound49RemediationB:
         proc, payload = h.run("status")
         assert proc.returncode == 0, (proc.stdout, proc.stderr)
         assert payload["state_dir"] == str(h.state_dir), payload
+
+
+class TestRound50Remediation:
+    _DETAIL = (
+        "--policy-ref requires a non-default state root; "
+        "pass --state-dir outside the production state root"
+    )
+
+    def _run_raw(self, h, argv):
+        return subprocess.run(
+            [PYTHON, str(SCRIPT), *argv, "--repo", str(h.repo)],
+            capture_output=True,
+            text=True,
+            env=h.env,
+            timeout=90,
+            cwd=str(h.repo),
+        )
+
+    def test_round50_a_policy_ref_refusal_has_no_gh_or_git_side_effects(
+        self, tmp_path
+    ):
+        repo, main_sha = _setup_repo(tmp_path)
+        home = tmp_path / "home"
+        home.mkdir()
+        h = Harness(tmp_path, repo, _state(main_sha))
+        h.env["HOME"] = str(home)
+        production_root = home / ".claude" / "pact-auto-mode"
+
+        real_git = shutil.which("git")
+        assert real_git
+        spy_bin = tmp_path / "spybin"
+        spy_bin.mkdir()
+        spy_log = tmp_path / "git_spy.log"
+        spy_git = spy_bin / "git"
+        spy_git.write_text(
+            "#!/bin/sh\n"
+            'printf \'%s\\n\' "$*" >> "$GIT_SPY_LOG"\n'
+            'exec "$REAL_GIT" "$@"\n',
+            encoding="utf-8",
+        )
+        spy_git.chmod(0o755)
+        h.env["PATH"] = str(spy_bin) + os.pathsep + h.env["PATH"]
+        h.env["GIT_SPY_LOG"] = str(spy_log)
+        h.env["REAL_GIT"] = real_git
+
+        forms = (
+            None,
+            production_root,
+            production_root / "github.com" / "owner" / "repo",
+            production_root / "github.com" / "owner" / "otherrepo",
+            production_root / "custom-state",
+        )
+        for state_dir in forms:
+            if h.log_file.exists():
+                h.log_file.unlink()
+            if spy_log.exists():
+                spy_log.unlink()
+            argv = ["policy", "--policy-ref", "main"]
+            if state_dir is not None:
+                argv += ["--state-dir", str(state_dir)]
+            proc = self._run_raw(h, argv)
+            payload = json.loads(proc.stdout)
+            assert proc.returncode == 2, (state_dir, proc.stdout, proc.stderr)
+            assert payload["error"] == "usage", (state_dir, payload)
+            assert payload["detail"] == self._DETAIL, (state_dir, payload)
+            assert h.gh_log() == [], (state_dir, h.gh_log())
+            git_calls = (
+                spy_log.read_text(encoding="utf-8").splitlines()
+                if spy_log.exists()
+                else []
+            )
+            assert git_calls == [], (state_dir, git_calls)
+
+    def test_round50_a_policy_ref_offline_default_refusal_and_outside_allowed(
+        self, tmp_path
+    ):
+        repo, main_sha = _setup_repo(tmp_path)
+        home = tmp_path / "home"
+        home.mkdir()
+        state = _state(main_sha, fail_substrings=["repo view"])
+        h = Harness(tmp_path, repo, state)
+        h.env["HOME"] = str(home)
+
+        if h.log_file.exists():
+            h.log_file.unlink()
+        proc, payload = h.run("policy", state_dir=False)
+        assert proc.returncode == 2, (proc.stdout, proc.stderr)
+        assert payload["error"] == "usage", payload
+        assert payload["detail"] == self._DETAIL, payload
+        assert h.gh_log() == [], h.gh_log()
+
+        h.set_state(_state(main_sha, fail_substrings=["repo view"]))
+        if h.log_file.exists():
+            h.log_file.unlink()
+        proc, payload = h.run("policy")
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert payload["source"] == "ref:main", payload
+        assert h.gh_log() == [], h.gh_log()
+
+        production_root = home / ".claude" / "pact-auto-mode"
+        if h.log_file.exists():
+            h.log_file.unlink()
+        proc = self._run_raw(
+            h,
+            [
+                "policy",
+                "--policy-ref",
+                "main",
+                "--state-dir",
+                str(production_root),
+            ],
+        )
+        payload = json.loads(proc.stdout)
+        assert proc.returncode == 2, (proc.stdout, proc.stderr)
+        assert payload["error"] == "usage", payload
+        assert payload["detail"] == self._DETAIL, payload
+        assert h.gh_log() == [], h.gh_log()
+
+
+class TestRound50RemediationB:
+    _DETAIL = (
+        "--policy-ref requires a non-default state root; "
+        "pass --state-dir outside the production state root"
+    )
+
+    def _raw(self, h, argv):
+        return subprocess.run(
+            [PYTHON, str(SCRIPT), *argv, "--repo", str(h.repo)],
+            capture_output=True,
+            text=True,
+            env=h.env,
+            timeout=90,
+            cwd=str(h.repo),
+        )
+
+    def test_round50_b_guard_refuses_path_forms_with_zero_spawns(self, tmp_path):
+        repo, main_sha = _setup_repo(tmp_path)
+        home = tmp_path / "home"
+        home.mkdir()
+        production_root = home / ".claude" / "pact-auto-mode"
+        production_root.mkdir(parents=True)
+        h = Harness(tmp_path, repo, _state(main_sha))
+        h.env["HOME"] = str(home)
+
+        real_git = shutil.which("git")
+        assert real_git
+        spy_bin = tmp_path / "spybin_b"
+        spy_bin.mkdir()
+        spy_log = tmp_path / "git_spy_b.log"
+        spy_git = spy_bin / "git"
+        spy_git.write_text(
+            "#!/bin/sh\n"
+            'printf \'%s\\n\' "$*" >> "$GIT_SPY_LOG"\n'
+            'exec "$REAL_GIT" "$@"\n',
+            encoding="utf-8",
+        )
+        spy_git.chmod(0o755)
+        h.env["PATH"] = str(spy_bin) + os.pathsep + h.env["PATH"]
+        h.env["GIT_SPY_LOG"] = str(spy_log)
+        h.env["REAL_GIT"] = real_git
+
+        symlink_root = tmp_path / "prod-link"
+        symlink_root.symlink_to(production_root)
+        forms = (
+            str(production_root / "github.com" / "owner" / "repo" / ".." / "repo"),
+            str(symlink_root),
+            str(symlink_root / "subdir"),
+            "../home/.claude/pact-auto-mode/github.com/owner/repo",
+            "../home/.claude/pact-auto-mode/custom",
+        )
+        for state_dir in forms:
+            if h.log_file.exists():
+                h.log_file.unlink()
+            if spy_log.exists():
+                spy_log.unlink()
+            proc = self._raw(
+                h,
+                [
+                    "policy",
+                    "--policy-ref",
+                    "main",
+                    "--state-dir",
+                    state_dir,
+                ],
+            )
+            payload = json.loads(proc.stdout)
+            assert proc.returncode == 2, (state_dir, proc.stdout, proc.stderr)
+            assert payload["error"] == "usage", (state_dir, payload)
+            assert payload["detail"] == self._DETAIL, (state_dir, payload)
+            assert h.gh_log() == [], (state_dir, h.gh_log())
+            git_calls = (
+                spy_log.read_text(encoding="utf-8").splitlines()
+                if spy_log.exists()
+                else []
+            )
+            assert git_calls == [], (state_dir, git_calls)
+
+        h.set_state(_state(main_sha, fail_substrings=["repo view"]))
+        outside = tmp_path / "outside-state"
+        if h.log_file.exists():
+            h.log_file.unlink()
+        proc = self._raw(
+            h,
+            [
+                "policy",
+                "--policy-ref",
+                "main",
+                "--state-dir",
+                str(outside),
+            ],
+        )
+        payload = json.loads(proc.stdout)
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert payload["source"] == "ref:main", payload
+        assert h.gh_log() == [], h.gh_log()

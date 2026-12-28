@@ -2504,7 +2504,15 @@ def select_next(
             for key in pr_origin_item_keys(number)
         )
 
-    def issue_owned_open_pr(item_key: str) -> int | None:
+    def pr_origin_answered_ineligible(number: int) -> bool:
+        return any(
+            not key.startswith(("issue:", "pr:"))
+            and parked_answered(key, ledger)
+            and not origin_item_eligible(key)
+            for key in pr_origin_item_keys(number)
+        )
+
+    def owned_open_pr_for_item(item_key: str) -> int | None:
         latest = latest_jobs(ledger)
         found = None
         for row in ledger:
@@ -2531,7 +2539,10 @@ def select_next(
         return None
 
     retryable_prs = set(stale_prs) | {
-        number for number in owned if parked_answered(f"pr:{number}", ledger)
+        number
+        for number in owned
+        if parked_answered(f"pr:{number}", ledger)
+        or pr_origin_answered_ineligible(number)
     }
 
     def is_non_default_base(number: int) -> bool:
@@ -2622,7 +2633,7 @@ def select_next(
                 number = int(item_key.split(":", 1)[1])
             except ValueError:
                 return None
-            owned_pr = issue_owned_open_pr(item_key)
+            owned_pr = owned_open_pr_for_item(item_key)
             if owned_pr is not None:
                 if parked_unanswered(f"pr:{owned_pr}", ledger):
                     return "parked_skip"
@@ -2663,6 +2674,10 @@ def select_next(
 
     def started(item: dict) -> dict:
         item = dict(item)
+        if item.get("pr_number") is None:
+            existing_pr = owned_open_pr_for_item(item["item_key"])
+            if existing_pr is not None:
+                item["pr_number"] = existing_pr
         item["plan_path"] = latest_plan_path(item["item_key"], ledger)
         answer = latest_answer_row(item["item_key"], ledger)
         if answer is not None:
@@ -2680,7 +2695,7 @@ def select_next(
     def issue_item(issue: dict, motion: str) -> dict:
         number = int(issue["number"])
         key = f"issue:{number}"
-        owned_pr = issue_owned_open_pr(key)
+        owned_pr = owned_open_pr_for_item(key)
         pr_entry = pr_by_number.get(owned_pr) if owned_pr is not None else None
         return {
             "item_key": key,
@@ -4496,8 +4511,14 @@ def _manifest_pairs_for_lines(lines, kind: str):
                 )
             for digest in hashes:
                 pairs.record_hash(name, version, digest)
-    if kind == "go_mod" and go_block is not None:
-        unparseable = True
+    if kind == "go_mod":
+        if go_block is not None:
+            unparseable = True
+        elif not pairs and not any(
+            line.strip() and not line.strip().startswith("//")
+            for line in lines
+        ):
+            unparseable = True
     if kind == "requirements":
         if requirement_options:
             pairs.source_tables["requirements.options"] = json.dumps(
@@ -4768,7 +4789,7 @@ class _DependencyPairs(dict):
         *,
         version: str | None = None,
     ) -> None:
-        if scope == "package":
+        if scope in ("package", "snapshot"):
             key = (scope, owner, version, section, entry, field)
         else:
             key = (scope, owner, section, entry, field)
@@ -6144,12 +6165,12 @@ def _meta_values_have_major(old_meta_values, new_meta_values) -> bool:
             if (
                 isinstance(key, tuple)
                 and len(key) == 6
-                and key[0] == "package"
+                and key[0] in ("package", "snapshot")
             ):
-                _scope, owner, version, section, entry, field = key
-                package.setdefault(owner, {}).setdefault(version, {})[
-                    (section, entry, field)
-                ] = set(values or ())
+                scope, owner, version, section, entry, field = key
+                package.setdefault((scope, owner), {}).setdefault(
+                    version, {}
+                )[(section, entry, field)] = set(values or ())
             else:
                 other[key] = set(values or ())
         return package, other
@@ -6163,9 +6184,9 @@ def _meta_values_have_major(old_meta_values, new_meta_values) -> bool:
     new_package, new_other = split(new_meta_values)
     if old_other != new_other:
         return True
-    for owner in set(old_package) | set(new_package):
-        old_versions = old_package.get(owner, {})
-        new_versions = new_package.get(owner, {})
+    for group in set(old_package) | set(new_package):
+        old_versions = old_package.get(group, {})
+        new_versions = new_package.get(group, {})
         common = set(old_versions) & set(new_versions)
         for version in common:
             if old_versions[version] != new_versions[version]:
@@ -7486,6 +7507,8 @@ def _parse_cargo_content(text: str):
     except (tomllib.TOMLDecodeError, ValueError, RecursionError):
         return {}, True
     if not isinstance(doc, dict):
+        return {}, True
+    if not doc:
         return {}, True
     pairs = _DependencyPairs()
     bad = False
@@ -8931,12 +8954,17 @@ def _record_pnpm_meta_entry_value(
     return True
 
 
+def _pnpm_meta_scope(section: str | None) -> str:
+    return "snapshot" if section == "snapshots" else "package"
+
+
 def _record_pnpm_meta_direct_flow(
     pairs,
     owner: str,
     section: str,
     raw: str,
     *,
+    scope: str = "package",
     version: str | None = None,
 ) -> bool:
     entries = _pnpm_flow_map_raw_entries(raw)
@@ -8945,12 +8973,12 @@ def _record_pnpm_meta_direct_flow(
     for entry, raw_value in entries.items():
         if raw_value.startswith("{"):
             if not _record_pnpm_meta_entry_flow(
-                pairs, "package", owner, section, entry, raw_value, version=version
+                pairs, scope, owner, section, entry, raw_value, version=version
             ):
                 return False
         else:
             pairs.record_meta(
-                "package",
+                scope,
                 owner,
                 section,
                 entry,
@@ -10419,14 +10447,20 @@ def _parse_pnpm_content(text: str):
                     elif key in _PNPM_PACKAGE_META_BLOCK_FIELDS:
                         owner = current[0] if current and current[0] else ""
                         version = current[1] if current and current[1] else None
+                        scope = _pnpm_meta_scope(section)
                         if value.startswith("{"):
                             if not _record_pnpm_meta_direct_flow(
-                                pairs, owner, key, value, version=version
+                                pairs,
+                                owner,
+                                key,
+                                value,
+                                scope=scope,
+                                version=version,
                             ):
                                 bad = True
                         elif value:
                             pairs.record_meta(
-                                "package",
+                                scope,
                                 owner,
                                 key,
                                 "",
@@ -10477,9 +10511,10 @@ def _parse_pnpm_content(text: str):
                         package_meta_current_entry = entry_key
                         owner = current[0] if current and current[0] else ""
                         version = current[1] if current and current[1] else None
+                        scope = _pnpm_meta_scope(section)
                         if not _record_pnpm_meta_entry_value(
                             pairs,
-                            "package",
+                            scope,
                             owner,
                             package_block_key,
                             entry_key,
@@ -10505,7 +10540,7 @@ def _parse_pnpm_content(text: str):
                         owner = current[0] if current and current[0] else ""
                         version = current[1] if current and current[1] else None
                         pairs.record_meta(
-                            "package",
+                            _pnpm_meta_scope(section),
                             owner,
                             package_block_key,
                             package_meta_current_entry,
@@ -14077,21 +14112,13 @@ def main(argv=None) -> int:
         if ctx.policy_ref:
             production_root = get_auto_mode_dir().resolve()
             override = ctx.state_dir_override
-            needs_check = override is None
-            if override is not None:
-                try:
-                    needs_check = override.resolve().is_relative_to(
-                        production_root
-                    )
-                except OSError:
-                    needs_check = True
-            if needs_check:
-                default_root = _default_state_root_for(ctx)
-                if ctx.state_root().resolve() == default_root.resolve():
-                    raise UsageError(
-                        "--policy-ref requires a non-default state root; "
-                        "pass --state-dir outside the production state root"
-                    )
+            if override is None or override.resolve().is_relative_to(
+                production_root
+            ):
+                raise UsageError(
+                    "--policy-ref requires a non-default state root; "
+                    "pass --state-dir outside the production state root"
+                )
         payload, code = args.handler(ctx, args)
     except UsageError as exc:
         _emit({"error": "usage", "detail": str(exc)})

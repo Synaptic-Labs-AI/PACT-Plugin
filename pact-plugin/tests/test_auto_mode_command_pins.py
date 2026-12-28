@@ -173,7 +173,11 @@ ROW_SPECS = {
             '"Continue working"',
             '"Pause work for now"',
         ),
-        "answer": ('**"Yes, create PR"**', "invoke peer-review"),
+        "answer": (
+            '**"Yes, create PR"**',
+            "continue at step 8; do not start peer-review from comPACT",
+        ),
+        "forbidden_answer": ("invoke peer-review",),
     },
     8: {
         "checkpoint": (
@@ -2377,3 +2381,105 @@ class TestRound36CommandPins:
         assert "resume reviewed omission sentence missing or repeated" in (
             _round36_command_violations(mutated)
         )
+
+
+ROUND50_STEP7_INTERCEPTION = (
+    "Stop orchestrate or comPACT before its terminal peer-review invocation — and "
+    "stop orchestrate before its completion/backlog step, whose backlog status write "
+    "targets an item id auto-mode never defines — then continue at step 8: step 8 "
+    "governs peer-review and the first publish."
+)
+ROUND50_STEP8_INTERCEPTION = (
+    "**Step 8 owns peer-review and the first publish.** Never let orchestrate or "
+    "comPACT start peer-review, and never run orchestrate's completion/backlog step."
+)
+ROUND50_ROW7_ANSWER = (
+    '**"Yes, create PR"** → continue at step 8; do not start peer-review from comPACT.'
+)
+ROUND50_OLD_ROW7_ANSWER = "invoke peer-review"
+
+
+def _round50_interception_violations(text: str) -> list[str]:
+    problems: list[str] = []
+    step7 = _numbered_step(text, 7)
+    step8 = _numbered_step(text, 8)
+    if ROUND50_STEP7_INTERCEPTION not in step7:
+        problems.append("step 7 interception clause missing")
+    if text.count(ROUND50_STEP7_INTERCEPTION) != 1:
+        problems.append("step 7 interception clause missing or repeated")
+    if ROUND50_STEP8_INTERCEPTION not in step8:
+        problems.append("step 8 interception clause missing")
+    if text.count(ROUND50_STEP8_INTERCEPTION) != 1:
+        problems.append("step 8 interception clause missing or repeated")
+    peer_review_read = "Read `{plugin_root}/commands/peer-review.md`"
+    if (
+        ROUND50_STEP8_INTERCEPTION in step8
+        and peer_review_read in step8
+        and step8.index(ROUND50_STEP8_INTERCEPTION)
+        > step8.index(peer_review_read)
+    ):
+        problems.append(
+            "step 8 interception clause does not precede the peer-review read"
+        )
+    rows = _answer_rows(text)
+    row7 = rows.get(7)
+    if row7 is None:
+        problems.append("row 7 missing from the answer table")
+    else:
+        if ROUND50_ROW7_ANSWER not in row7["answer"]:
+            problems.append("row 7 does not route to step 8 / forbid comPACT peer-review")
+        if ROUND50_OLD_ROW7_ANSWER in row7["answer"]:
+            problems.append("old row 7 invoke peer-review answer present")
+    return problems
+
+
+class TestRound50CommandPins:
+    def test_round50_interception_prose_is_pinned(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        assert _round50_interception_violations(text) == []
+
+    def test_deleting_round50_step7_interception_reds(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace(ROUND50_STEP7_INTERCEPTION, "", 1)
+        assert mutated != text
+        assert "step 7 interception clause missing" in (
+            _round50_interception_violations(mutated)
+        )
+
+    def test_deleting_round50_step8_interception_reds(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace(ROUND50_STEP8_INTERCEPTION, "", 1)
+        assert mutated != text
+        assert "step 8 interception clause missing" in (
+            _round50_interception_violations(mutated)
+        )
+
+    def test_reordering_round50_step8_interception_reds(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        moved = text.replace(ROUND50_STEP8_INTERCEPTION + " ", "", 1)
+        assert moved != text
+        marker = "Read `{plugin_root}/commands/peer-review.md`"
+        mutated = moved.replace(marker, marker, 1)
+        lines = mutated.splitlines()
+        for index, line in enumerate(lines):
+            if line.startswith("8. **peer-review, publish, then gate.**") and marker in line:
+                lines[index] = line.replace(
+                    marker, marker + " " + ROUND50_STEP8_INTERCEPTION, 1
+                )
+                break
+        mutated = "\n".join(lines) + "\n"
+        assert "step 8 interception clause does not precede the peer-review read" in (
+            _round50_interception_violations(mutated)
+        )
+
+    def test_restoring_old_row7_answer_reds(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace(
+            ROUND50_ROW7_ANSWER,
+            '**"Yes, create PR"** → invoke peer-review.',
+            1,
+        )
+        assert mutated != text
+        problems = _round50_interception_violations(mutated)
+        assert "row 7 does not route to step 8 / forbid comPACT peer-review" in problems
+        assert "old row 7 invoke peer-review answer present" in problems

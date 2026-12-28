@@ -29569,3 +29569,502 @@ class TestRound49RemediationB:
                 "headRefName,baseRefName"
             )
             assert "baseRefOid" not in fields
+
+
+class TestRound50Remediation:
+    def _classify(self, path, old, new):
+        return auto_mode.classify_boundary(
+            _content_facts(path, old, new), _policy()
+        )
+
+    def test_round50_a_snapshot_meta_keyed_separately(self):
+        def lock9(body):
+            return "lockfileVersion: '9.0'\n" + body
+
+        def block_doc(pkg_value, snap_value):
+            return lock9(
+                "packages:\n"
+                "  foo@1.0.0:\n"
+                "    resolution: {integrity: a}\n"
+                "    dependenciesMeta:\n"
+                "      bar:\n"
+                f"        injected: {pkg_value}\n"
+                "snapshots:\n"
+                "  foo@1.0.0:\n"
+                "    dependenciesMeta:\n"
+                "      bar:\n"
+                f"        injected: {snap_value}\n"
+            )
+
+        old = block_doc("true", "false")
+        new = block_doc("false", "true")
+        for left, right in ((old, new), (new, old)):
+            classes = self._classify("pnpm-lock.yaml", left, right)
+            assert "major_updates" in classes, classes
+            assert "unclassified" not in classes, classes
+
+        for left, right in (
+            (block_doc("true", "false"), block_doc("true", "true")),
+            (block_doc("true", "true"), block_doc("true", "false")),
+        ):
+            classes = self._classify("pnpm-lock.yaml", left, right)
+            assert "major_updates" in classes, classes
+
+        def flow_doc(pkg_value, snap_value):
+            return lock9(
+                "packages:\n"
+                "  foo@1.0.0:\n"
+                "    dependenciesMeta: "
+                f"{{bar: {{injected: {pkg_value}}}}}\n"
+                "snapshots:\n"
+                "  foo@1.0.0:\n"
+                "    dependenciesMeta: "
+                f"{{bar: {{injected: {snap_value}}}}}\n"
+            )
+
+        flow_old = flow_doc("true", "false")
+        flow_new = flow_doc("false", "true")
+        for left, right in ((flow_old, flow_new), (flow_new, flow_old)):
+            classes = self._classify("pnpm-lock.yaml", left, right)
+            assert "major_updates" in classes, classes
+            assert "unclassified" not in classes, classes
+
+        aligned_old = block_doc("true", "false")
+        aligned_new = aligned_old.replace("foo@1.0.0", "foo@1.0.1")
+        for left, right in (
+            (aligned_old, aligned_new),
+            (aligned_new, aligned_old),
+        ):
+            assert self._classify("pnpm-lock.yaml", left, right) == []
+
+        packages_only = lock9(
+            "packages:\n"
+            "  foo@1.0.0:\n"
+            "    dependenciesMeta:\n"
+            "      bar:\n"
+            "        injected: true\n"
+        )
+        packages_flip = packages_only.replace("true", "false")
+        for left, right in (
+            (packages_only, packages_flip),
+            (packages_flip, packages_only),
+        ):
+            classes = self._classify("pnpm-lock.yaml", left, right)
+            assert "major_updates" in classes, classes
+            assert "unclassified" not in classes, classes
+
+    def test_round50_a_empty_go_mod_and_cargo_toml_fail_closed(self):
+        go_valid = (
+            "module example.com/m\n\ngo 1.22\n\n"
+            "require example.com/x v1.2.0\n"
+        )
+        for empty in ("", "// comment only\n", "\n\n"):
+            for left, right in ((go_valid, empty), (empty, go_valid)):
+                classes = self._classify("go.mod", left, right)
+                assert "unclassified" in classes, (empty, classes)
+        assert self._classify("go.mod", go_valid, go_valid) == []
+        go_removed = "module example.com/m\n\ngo 1.22\n"
+        for left, right in (
+            (go_valid, go_removed),
+            (go_removed, go_valid),
+        ):
+            classes = self._classify("go.mod", left, right)
+            assert "major_updates" not in classes, classes
+            assert "unclassified" not in classes, classes
+        assert self._classify("go.mod", go_removed, go_removed) == []
+
+        cargo_valid = '[dependencies]\nfoo = "1.0"\n'
+        for empty in ("", "# comment only\n", "\n\n"):
+            for left, right in (
+                (cargo_valid, empty),
+                (empty, cargo_valid),
+            ):
+                classes = self._classify("Cargo.toml", left, right)
+                assert "unclassified" in classes, (empty, classes)
+        assert self._classify("Cargo.toml", cargo_valid, cargo_valid) == []
+        cargo_removed = (
+            '[package]\nname = "x"\nversion = "0.1.0"\n'
+        )
+        for left, right in (
+            (cargo_valid, cargo_removed),
+            (cargo_removed, cargo_valid),
+        ):
+            classes = self._classify("Cargo.toml", left, right)
+            assert "major_updates" not in classes, classes
+            assert "unclassified" not in classes, classes
+        assert self._classify(
+            "Cargo.toml", cargo_removed, cargo_removed
+        ) == []
+
+    def test_round50_a_answered_ineligible_origin_selects_owned_pr(self):
+        pr = {
+            "number": 9,
+            "title": "PR 9",
+            "author": "michael-wojcik",
+            "headRefOid": "h" * 40,
+            "baseRefName": "main",
+        }
+        tip = "b" * 40
+
+        def ledger(key, motion):
+            return [
+                _job(job_id="j1", item_key=key, motion=motion, pr=9),
+                _row("job-end", job_id="j1", outcome="parked"),
+                _row(
+                    "park",
+                    item_key=key,
+                    needs="owner",
+                    tried="t",
+                    recommendation="r",
+                    at=T0,
+                ),
+                _row("answer", item_key=key, text="proceed", at=T1),
+            ]
+
+        def select(policy, health, key, motion, proposal=None):
+            return auto_mode.select_next(
+                policy,
+                health,
+                tip,
+                [],
+                [pr],
+                [],
+                {9: ["src/a.py"]},
+                ledger(key, motion),
+                proposal=proposal,
+                policy_sha="p" * 40,
+                default_branch="main",
+            )
+
+        create_key = auto_mode.create_item_key("New feature")
+        result = select(
+            _policy(motions=["backlog", "stack", "create"]),
+            _main_health(),
+            create_key,
+            "create",
+        )
+        assert result["action"] == "start", result
+        assert result["item"]["item_key"] == "pr:9", result
+        assert result["skipped"] == [], result
+
+        result = select(
+            _policy(
+                motions=["main-red", "backlog", "stack"]
+            ),
+            _main_health(state="green", tip=tip),
+            f"main-red:{tip}",
+            "main-red",
+        )
+        assert result["action"] == "start", result
+        assert result["item"]["item_key"] == "pr:9", result
+        assert result["skipped"] == [], result
+
+        result = select(
+            _policy(motions=["backlog", "stack", "climb"]),
+            _main_health(),
+            "climb:gone",
+            "climb",
+        )
+        assert result["action"] == "start", result
+        assert result["item"]["item_key"] == "pr:9", result
+        assert result["skipped"] == [], result
+
+    def test_round50_a_eligible_origin_attaches_existing_pr_number(self):
+        pr = {
+            "number": 9,
+            "title": "PR 9",
+            "author": "michael-wojcik",
+            "headRefOid": "h" * 40,
+            "baseRefName": "main",
+        }
+        tip = "b" * 40
+
+        def ledger(key, motion):
+            return [
+                _job(job_id="j1", item_key=key, motion=motion, pr=9),
+                _row("job-end", job_id="j1", outcome="parked"),
+                _row(
+                    "park",
+                    item_key=key,
+                    needs="owner",
+                    tried="t",
+                    recommendation="r",
+                    at=T0,
+                ),
+                _row("answer", item_key=key, text="proceed", at=T1),
+            ]
+
+        def select(policy, health, key, motion, proposal=None):
+            return auto_mode.select_next(
+                policy,
+                health,
+                tip,
+                [],
+                [pr],
+                [],
+                {9: ["src/a.py"]},
+                ledger(key, motion),
+                proposal=proposal,
+                policy_sha="p" * 40,
+                default_branch="main",
+            )
+
+        create_key = auto_mode.create_item_key("New feature")
+        result = select(
+            _policy(motions=["backlog", "stack", "create"]),
+            _main_health(),
+            create_key,
+            "create",
+            proposal="New feature",
+        )
+        assert result["action"] == "start", result
+        assert result["item"]["item_key"] == create_key, result
+        assert result["item"]["pr_number"] == 9, result
+
+        result = select(
+            _policy(motions=["main-red", "backlog", "stack"]),
+            _main_health(state="red", tip=tip, failing=["ci"]),
+            f"main-red:{tip}",
+            "main-red",
+        )
+        assert result["action"] == "start", result
+        assert result["item"]["item_key"] == f"main-red:{tip}", result
+        assert result["item"]["pr_number"] == 9, result
+
+        result = select(
+            _policy(
+                motions=["backlog", "stack", "climb"],
+                climb_targets=[{"id": "perf", "title": "Perf"}],
+            ),
+            _main_health(),
+            "climb:perf",
+            "climb",
+        )
+        assert result["action"] == "start", result
+        assert result["item"]["item_key"] == "climb:perf", result
+        assert result["item"]["pr_number"] == 9, result
+
+
+class TestRound50RemediationB:
+    def _classify(self, path, old, new):
+        return auto_mode.classify_boundary(
+            _content_facts(path, old, new), _policy()
+        )
+
+    def test_round50_b_snapshot_optional_meta_and_scope_keys(self):
+        def lock9(body):
+            return "lockfileVersion: '9.0'\n" + body
+
+        def optional_doc(pkg_value, snap_value, form):
+            if form == "block":
+                pkg = (
+                    "packages:\n"
+                    "  foo@1.0.0:\n"
+                    "    peerDependenciesMeta:\n"
+                    "      react:\n"
+                    f"        optional: {pkg_value}\n"
+                )
+                snap = (
+                    "snapshots:\n"
+                    "  foo@1.0.0:\n"
+                    "    peerDependenciesMeta:\n"
+                    "      react:\n"
+                    f"        optional: {snap_value}\n"
+                )
+            else:
+                pkg = (
+                    "packages:\n"
+                    "  foo@1.0.0:\n"
+                    "    peerDependenciesMeta: "
+                    f"{{react: {{optional: {pkg_value}}}}}\n"
+                )
+                snap = (
+                    "snapshots:\n"
+                    "  foo@1.0.0:\n"
+                    "    peerDependenciesMeta: "
+                    f"{{react: {{optional: {snap_value}}}}}\n"
+                )
+            return lock9(pkg + snap)
+
+        for form in ("block", "flow"):
+            old = optional_doc("true", "false", form)
+            new = optional_doc("false", "true", form)
+            for left, right in ((old, new), (new, old)):
+                classes = self._classify("pnpm-lock.yaml", left, right)
+                assert "major_updates" in classes, (form, classes)
+                assert "unclassified" not in classes, (form, classes)
+            for left, right in (
+                (old, optional_doc("true", "true", form)),
+                (optional_doc("true", "true", form), old),
+            ):
+                classes = self._classify("pnpm-lock.yaml", left, right)
+                assert "major_updates" in classes, (form, classes)
+            for left, right in (
+                (old, optional_doc("false", "false", form)),
+                (optional_doc("false", "false", form), old),
+            ):
+                classes = self._classify("pnpm-lock.yaml", left, right)
+                assert "major_updates" in classes, (form, classes)
+                assert "unclassified" not in classes, (form, classes)
+            aligned = old.replace("foo@1.0.0", "foo@1.0.1")
+            for left, right in ((old, aligned), (aligned, old)):
+                assert self._classify("pnpm-lock.yaml", left, right) == []
+
+        snap_old = lock9(
+            "snapshots:\n"
+            "  foo@1.0.0:\n"
+            "    peerDependenciesMeta:\n"
+            "      react:\n"
+            "        optional: true\n"
+        )
+        snap_new = snap_old.replace("optional: true", "optional: false")
+        for left, right in ((snap_old, snap_new), (snap_new, snap_old)):
+            classes = self._classify("pnpm-lock.yaml", left, right)
+            assert "major_updates" in classes, classes
+            assert "unclassified" not in classes, classes
+
+        assert auto_mode._pnpm_meta_scope("snapshots") == "snapshot"
+        assert auto_mode._pnpm_meta_scope("packages") == "package"
+        assert auto_mode._pnpm_meta_scope(None) == "package"
+        package_key = (
+            "package",
+            "foo",
+            "1.0.0",
+            "peerdependenciesmeta",
+            "react",
+            "optional",
+        )
+        snapshot_key = (
+            "snapshot",
+            "foo",
+            "1.0.0",
+            "peerdependenciesmeta",
+            "react",
+            "optional",
+        )
+        assert auto_mode._meta_values_have_major(
+            {package_key: {"true"}, snapshot_key: {"false"}},
+            {package_key: {"false"}, snapshot_key: {"true"}},
+        ) is True
+        assert auto_mode._meta_values_have_major(
+            {package_key: {"true"}, snapshot_key: {"false"}},
+            {package_key: {"true"}, snapshot_key: {"false"}},
+        ) is False
+        assert auto_mode._meta_values_have_major(
+            {package_key: {"true"}, snapshot_key: {"false"}},
+            {package_key: {"false"}, snapshot_key: {"false"}},
+        ) is True
+        assert auto_mode._meta_values_have_major(
+            {package_key: {"true"}, snapshot_key: {"false"}},
+            {package_key: {"true"}, snapshot_key: {"true"}},
+        ) is True
+
+    def test_round50_b_empty_manifest_direct_helpers_and_valid_controls(self):
+        cargo_empty_pairs, cargo_empty_bad = auto_mode._parse_cargo_content("")
+        assert cargo_empty_pairs == {}
+        assert cargo_empty_bad is True
+        for text in ("# comment only\n", "\n\n"):
+            pairs, bad = auto_mode._parse_cargo_content(text)
+            assert pairs == {}, text
+            assert bad is True, text
+        cargo_pairs, cargo_bad = auto_mode._parse_manifest_content(
+            "", "cargo", "Cargo.toml"
+        )
+        assert cargo_pairs == {}
+        assert cargo_bad is True
+
+        for text in ("", "// comment only\n", "\n\n"):
+            pairs, bad = auto_mode._parse_manifest_content(
+                text, "go_mod", "go.mod"
+            )
+            assert pairs == {}, text
+            assert bad is True, text
+
+        go_valid = (
+            "module example.com/m\n\ngo 1.22\n\n"
+            "require example.com/x v1.2.0\n"
+        )
+        go_pairs, go_bad = auto_mode._parse_manifest_content(
+            go_valid, "go_mod", "go.mod"
+        )
+        assert go_bad is False
+        assert go_pairs
+        cargo_valid = '[dependencies]\nfoo = "1.0"\n'
+        cargo_pairs, cargo_bad = auto_mode._parse_cargo_content(cargo_valid)
+        assert cargo_bad is False
+        assert "foo" in cargo_pairs
+
+    def test_round50_b_answered_origin_with_gate_row_and_alert_origin(self):
+        pr = {
+            "number": 9,
+            "title": "PR 9",
+            "author": "michael-wojcik",
+            "headRefOid": "h" * 40,
+            "baseRefName": "main",
+        }
+        tip = "b" * 40
+        alert = {"id": "1", "source": "dependabot", "title": "D"}
+        alert_key = "security:alert:dependabot:1"
+
+        def ledger(key, motion, gate):
+            rows = [
+                _job(job_id="j1", item_key=key, motion=motion, pr=9),
+                _row("job-end", job_id="j1", outcome="parked"),
+                _row(
+                    "park",
+                    item_key=key,
+                    needs="owner",
+                    tried="t",
+                    recommendation="r",
+                    at=T0,
+                ),
+                _row("answer", item_key=key, text="proceed", at=T1),
+            ]
+            if gate:
+                rows.insert(
+                    2,
+                    _row(
+                        "gate",
+                        pr=9,
+                        decision="deny",
+                        head_sha="h" * 40,
+                        base_sha=tip,
+                        policy_sha="p" * 40,
+                    ),
+                )
+            return rows
+
+        create_key = auto_mode.create_item_key("New feature")
+        result = auto_mode.select_next(
+            _policy(motions=["backlog", "stack", "create"]),
+            _main_health(),
+            tip,
+            [],
+            [pr],
+            [],
+            {9: ["src/a.py"]},
+            ledger(create_key, "create", gate=True),
+            policy_sha="p" * 40,
+            default_branch="main",
+        )
+        assert result["action"] == "start", result
+        assert result["item"]["item_key"] == "pr:9", result
+        assert result["item"]["pr_number"] == 9, result
+        assert result["skipped"] == [], result
+
+        result = auto_mode.select_next(
+            _policy(motions=["backlog", "stack"], security_source="alerts"),
+            _main_health(),
+            tip,
+            [],
+            [pr],
+            [alert],
+            {9: ["src/a.py"]},
+            ledger(alert_key, "security", gate=False),
+            policy_sha="p" * 40,
+            default_branch="main",
+        )
+        assert result["action"] == "start", result
+        assert result["item"]["item_key"] == "pr:9", result
+        assert result["item"]["pr_number"] == 9, result
+        assert result["skipped"] == [], result
