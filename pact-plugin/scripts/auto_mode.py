@@ -3252,14 +3252,19 @@ def _adjust_exclusive_upper_bounds(text: str, *, pep440: bool = False) -> str:
     """
     def replace(match):
         token = match.group("token")
+        if not _version_digit_runs_within_limit(token):
+            return match.group(0)
         parts = re.fullmatch(r"v?(?:(\d+)!)?(\d+)((?:\.\d+)*)(.*)", token)
         if parts is None:
             return match.group(0)
-        epoch = int(parts.group(1)) if parts.group(1) is not None else 0
-        major = int(parts.group(2))
-        release_rest = [
-            int(part) for part in re.findall(r"\d+", parts.group(3) or "")
-        ]
+        try:
+            epoch = int(parts.group(1)) if parts.group(1) is not None else 0
+            major = int(parts.group(2))
+            release_rest = [
+                int(part) for part in re.findall(r"\d+", parts.group(3) or "")
+            ]
+        except (ValueError, OverflowError):
+            return match.group(0)
         suffix = parts.group(4)
         if any(part != 0 for part in release_rest):
             return match.group(0)
@@ -3864,7 +3869,7 @@ def _parse_go_replace_pairs(body: str):
         if not left_tokens[1].startswith(("v", "V")):
             return [], False
         left_version = left_tokens[1].lstrip("vV")
-        if not left_version:
+        if not left_version or not _version_digit_runs_within_limit(left_version):
             return [], False
     left_key = (
         f"{left_module}@{left_version}" if left_version else left_module
@@ -3882,7 +3887,7 @@ def _parse_go_replace_pairs(body: str):
         if not right_tokens[1].startswith(("v", "V")):
             return [], False
         right_version = right_tokens[1].lstrip("vV")
-        if not right_version:
+        if not right_version or not _version_digit_runs_within_limit(right_version):
             return [], False
         module = _go_replace_module_name(right_name)
         if not module:
@@ -4182,6 +4187,8 @@ def _parse_go_sum_line(stripped: str):
         version = tokens[1]
         if version.endswith("/go.mod"):
             version = version[: -len("/go.mod")]
+        if not _version_digit_runs_within_limit(version):
+            return [], [], False
         hashes = tokens[2:]
         if hashes and (
             all(tok.startswith("h1:") for tok in hashes)
@@ -4233,11 +4240,15 @@ def _parse_manifest_line(line: str, kind: str):
             return [], _GO_EXCLUDE_RE.match(stripped) is not None
         match = _GO_REQUIRE_RE.match(stripped)
         if match:
+            if not _version_digit_runs_within_limit(match.group(2)):
+                return [], False
             return [
                 (_go_module_identity(match.group(1)), match.group(2).lstrip("vV"))
             ], True
         match = re.match(r"^(\S+)\s+(v\d\S*?)(?:\s+//.*)?$", stripped)
         if match:
+            if not _version_digit_runs_within_limit(match.group(2)):
+                return [], False
             return [
                 (_go_module_identity(match.group(1)), match.group(2).lstrip("vV"))
             ], True
@@ -5417,18 +5428,25 @@ def _pnpm_key_peer_parts(key):
             continue
         peer_part = _pnpm_peer_suffix_parts(inner)
         if peer_part is None:
-            break
+            marker_part = _pnpm_explicit_peer_marker_parts(inner)
+            if marker_part is None:
+                break
+            peer_part = marker_part
         parts.append((peer_part[0].lower(), peer_part[1]))
         scan = scan[:start]
-    last_underscore = scan.rfind("_")
-    if last_underscore > 0:
-        tail = scan[last_underscore + 1 :]
-        hash_index = scan.find("#")
-        in_fragment = hash_index != -1 and last_underscore > hash_index
-        if not in_fragment:
-            peer_part = _pnpm_underscore_peer_parts(tail)
-            if peer_part is not None:
-                parts.append((peer_part[0].lower(), peer_part[1]))
+    hash_index = scan.find("#")
+    for underscore in range(1, len(scan)):
+        if scan[underscore] != "_":
+            continue
+        if hash_index != -1 and underscore > hash_index:
+            continue
+        tail = scan[underscore + 1 :]
+        peer_part = _pnpm_underscore_peer_parts(tail)
+        if peer_part is None:
+            peer_part = _pnpm_explicit_peer_marker_parts(tail)
+        if peer_part is not None:
+            parts.append((peer_part[0].lower(), peer_part[1]))
+            break
     parts.reverse()
     return parts
 
@@ -7252,7 +7270,13 @@ def _parse_yarn_content(text: str):
 def _strip_pnpm_quotes(text: str) -> str:
     value = text.strip()
     if len(value) >= 2 and value[0] in ("'", '"') and value[-1] == value[0]:
-        value = value[1:-1].strip()
+        inner = value[1:-1].strip()
+        if value[0] == '"':
+            if _pnpm_double_quoted_escapes_ok(inner):
+                inner = _pnpm_unescape_double_quoted(inner).strip()
+            value = inner
+        else:
+            value = inner
     return value
 
 
@@ -7337,7 +7361,10 @@ def _pnpm_strip_descriptor_peer_suffix(version_text: str) -> str:
                 preserved.append(f"(patch_hash={patch_value})")
                 scan = scan[:start]
                 continue
-            if _pnpm_peer_suffix_parts(inner) is None:
+            if (
+                _pnpm_peer_suffix_parts(inner) is None
+                and _pnpm_explicit_peer_marker_parts(inner) is None
+            ):
                 break
             scan = scan[:start].strip()
             changed = True
@@ -7374,7 +7401,12 @@ def _pnpm_normalize_descriptor_peer_suffix(version_text: str) -> str:
             continue
         parts = _pnpm_peer_suffix_parts(inner)
         if parts is None:
-            break
+            marker_part = _pnpm_explicit_peer_marker_parts(inner)
+            if marker_part is None:
+                break
+            preserved.append(f"({marker_part[0]}@{marker_part[1]})")
+            scan = scan[:start]
+            continue
         preserved.append(f"({parts[0]}@{_PNPM_PEER_VERSION_MARKER})")
         scan = scan[:start]
     last_underscore = scan.rfind("_")
@@ -7384,13 +7416,21 @@ def _pnpm_normalize_descriptor_peer_suffix(version_text: str) -> str:
         in_fragment = hash_index != -1 and last_underscore > hash_index
         if not in_fragment:
             parts = _pnpm_underscore_peer_parts(tail)
+            if parts is None:
+                marker_part = _pnpm_explicit_peer_marker_parts(tail)
+                if marker_part is not None:
+                    parts = marker_part
             if parts is not None:
+                if _pnpm_explicit_peer_marker_parts(tail) is not None:
+                    marker_version = parts[1]
+                else:
+                    marker_version = _PNPM_PEER_VERSION_MARKER
                 scan = (
                     scan[:last_underscore]
                     + "("
                     + parts[0]
                     + "@"
-                    + _PNPM_PEER_VERSION_MARKER
+                    + marker_version
                     + ")"
                 )
     return scan + "".join(reversed(preserved))
@@ -7443,25 +7483,34 @@ def _pnpm_peer_identity(version_text: str) -> str:
             scan = scan[:start]
             continue
         parts = _pnpm_peer_suffix_parts(inner)
-        if parts is None:
-            break
-        tail_groups.append(parts[0])
+        if parts is not None:
+            tail_groups.append(f"({parts[0]}@{_PNPM_PEER_VERSION_MARKER})")
+        else:
+            marker_part = _pnpm_explicit_peer_marker_parts(inner)
+            if marker_part is None:
+                break
+            tail_groups.append(f"({marker_part[0]}@{marker_part[1]})")
         scan = scan[:start]
-    suffix = "".join(
-        f"({peer}@{_PNPM_PEER_VERSION_MARKER})"
-        for peer in reversed(tail_groups)
-    )
-    last_underscore = scan.rfind("_")
-    if last_underscore > 0:
-        tail = scan[last_underscore + 1 :]
-        hash_index = scan.find("#")
-        in_fragment = hash_index != -1 and last_underscore > hash_index
-        if not in_fragment:
-            parts = _pnpm_underscore_peer_parts(tail)
-            if parts is not None:
-                suffix = (
-                    f"({parts[0]}@{_PNPM_PEER_VERSION_MARKER})" + suffix
-                )
+    suffix = "".join(reversed(tail_groups))
+    hash_index = scan.find("#")
+    for underscore in range(1, len(scan)):
+        if scan[underscore] != "_":
+            continue
+        if hash_index != -1 and underscore > hash_index:
+            continue
+        tail = scan[underscore + 1 :]
+        parts = _pnpm_underscore_peer_parts(tail)
+        if parts is not None:
+            suffix = (
+                f"({parts[0]}@{_PNPM_PEER_VERSION_MARKER})" + suffix
+            )
+            break
+        marker_part = _pnpm_explicit_peer_marker_parts(tail)
+        if marker_part is not None:
+            suffix = (
+                f"({marker_part[0]}@{marker_part[1]})" + suffix
+            )
+            break
     return suffix
 
 
@@ -7579,13 +7628,21 @@ def _pnpm_ignored_dep_entry_ok(text: str) -> bool:
     return _validate_glob_pattern(candidate) is None
 
 
-def _pnpm_split_inline_list(inner: str) -> list[str]:
+def _pnpm_split_inline_list(inner: str) -> list[str] | None:
+    """Split a flow collection at top-level commas.
+
+    Quote characters open a quoted scalar only at scalar start (after the
+    entry start, `{`, `[`, comma or colon); elsewhere they are plain-scalar
+    characters. Unclosed or malformed quoted scalars return None.
+    """
     items: list[str] = []
     buf: list[str] = []
     brace = 0
     bracket = 0
     quote = None
     escaped = False
+    scalar_start = True
+    quote_closed = False
     index = 0
     length = len(inner)
     while index < length:
@@ -7598,6 +7655,7 @@ def _pnpm_split_inline_list(inner: str) -> list[str]:
                     index += 2
                     continue
                 quote = None
+                quote_closed = True
             index += 1
             continue
         if quote == '"':
@@ -7608,29 +7666,52 @@ def _pnpm_split_inline_list(inner: str) -> list[str]:
                 escaped = True
             elif char == '"':
                 quote = None
+                quote_closed = True
             index += 1
             continue
-        if char in ("'", '"'):
+        if quote_closed:
+            if char.isspace():
+                buf.append(char)
+                index += 1
+                continue
+            if char not in ",:]}":
+                return None
+            quote_closed = False
+        if char in ("'", '"') and scalar_start:
             quote = char
             escaped = False
+            scalar_start = False
             buf.append(char)
             index += 1
             continue
         if char == "{":
             brace += 1
+            scalar_start = True
         elif char == "}":
             brace = max(0, brace - 1)
+            scalar_start = False
         elif char == "[":
             bracket += 1
+            scalar_start = True
         elif char == "]":
             bracket = max(0, bracket - 1)
-        if char == "," and brace == 0 and bracket == 0:
-            items.append("".join(buf))
-            buf = []
-            index += 1
-            continue
+            scalar_start = False
+        elif char == ":":
+            scalar_start = True
+        elif char == ",":
+            if brace == 0 and bracket == 0:
+                items.append("".join(buf))
+                buf = []
+                scalar_start = True
+                index += 1
+                continue
+            scalar_start = True
+        elif not char.isspace():
+            scalar_start = False
         buf.append(char)
         index += 1
+    if quote is not None:
+        return None
     if buf or items:
         items.append("".join(buf))
     return items
@@ -7639,11 +7720,17 @@ def _pnpm_split_inline_list(inner: str) -> list[str]:
 def _pnpm_flow_map_entry_split(part: str):
     """Split a flow-map entry at the first colon outside quoted text.
 
-    Double-quoted text uses backslash escapes; single-quoted text follows
-    YAML rules: backslash is literal and quotes escape by doubling.
+    Quote characters open a quoted scalar only at scalar start (entry start,
+    `{`, `[`, comma or colon); mid-token quote characters are plain-scalar
+    characters. Double-quoted text uses backslash escapes; single-quoted text
+    follows YAML rules: backslash is literal and quotes escape by doubling.
+    Unclosed or malformed quoted scalars return None.
     """
     quote = None
     escaped = False
+    scalar_start = True
+    quote_closed = False
+    colon_index = None
     index = 0
     length = len(part)
     while index < length:
@@ -7654,6 +7741,7 @@ def _pnpm_flow_map_entry_split(part: str):
                     index += 2
                     continue
                 quote = None
+                quote_closed = True
             index += 1
             continue
         if quote == '"':
@@ -7663,17 +7751,38 @@ def _pnpm_flow_map_entry_split(part: str):
                 escaped = True
             elif char == '"':
                 quote = None
+                quote_closed = True
             index += 1
             continue
-        if char in ("'", '"'):
+        if quote_closed:
+            if char.isspace():
+                index += 1
+                continue
+            if char not in ",:]}":
+                return None
+            quote_closed = False
+        if char in ("'", '"') and scalar_start:
             quote = char
             escaped = False
+            scalar_start = False
             index += 1
             continue
         if char == ":":
-            return part[:index], part[index + 1 :]
+            if colon_index is None:
+                colon_index = index
+            scalar_start = True
+        elif char == "{":
+            scalar_start = True
+        elif char == "[":
+            scalar_start = True
+        elif char == ",":
+            scalar_start = True
+        elif char in "}]" or not char.isspace():
+            scalar_start = False
         index += 1
-    return None
+    if quote is not None or colon_index is None:
+        return None
+    return part[:colon_index], part[colon_index + 1 :]
 
 
 _PNPM_DOUBLE_QUOTE_ESCAPES = {
@@ -7731,6 +7840,94 @@ def _pnpm_unescape_double_quoted(text: str) -> str:
     return "".join(out)
 
 
+def _pnpm_double_quoted_escapes_ok(text: str) -> bool:
+    """True when every backslash in a double-quoted body is a valid YAML escape."""
+    index = 0
+    length = len(text)
+    while index < length:
+        if text[index] != "\\":
+            index += 1
+            continue
+        if index + 1 >= length:
+            return False
+        next_char = text[index + 1]
+        if next_char in _PNPM_DOUBLE_QUOTE_ESCAPES:
+            index += 2
+            continue
+        if next_char in ("x", "u", "U"):
+            digits = {"x": 2, "u": 4, "U": 8}[next_char]
+            chunk = text[index + 2 : index + 2 + digits]
+            if len(chunk) == digits and all(
+                ch in "0123456789abcdefABCDEF" for ch in chunk
+            ):
+                code_point = int(chunk, 16)
+                if next_char == "x" or code_point <= 0x10FFFF:
+                    index += 2 + digits
+                    continue
+        return False
+    return True
+
+
+def _pnpm_lock_double_quoted_escapes_ok(text: str) -> bool:
+    """True when every double-quoted scalar in lock text has valid escapes."""
+    for raw_line in text.splitlines():
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        scalar_start = True
+        index = 0
+        length = len(raw_line)
+        while index < length:
+            char = raw_line[index]
+            if char in ("'", '"') and scalar_start:
+                quote = char
+                index += 1
+                if quote == "'":
+                    while index < length:
+                        if raw_line[index] == "'":
+                            if (
+                                index + 1 < length
+                                and raw_line[index + 1] == "'"
+                            ):
+                                index += 2
+                                continue
+                            index += 1
+                            break
+                        index += 1
+                    else:
+                        return False
+                    scalar_start = False
+                    continue
+                inner_start = index
+                while index < length:
+                    current = raw_line[index]
+                    if current == "\\":
+                        index += 2
+                        continue
+                    if current == '"':
+                        if not _pnpm_double_quoted_escapes_ok(
+                            raw_line[inner_start:index]
+                        ):
+                            return False
+                        index += 1
+                        break
+                    index += 1
+                else:
+                    return False
+                scalar_start = False
+                continue
+            if char in ("{", "[", ",", ":"):
+                scalar_start = True
+            elif char == "-" and (
+                index == 0 or raw_line[index - 1].isspace()
+            ):
+                scalar_start = True
+            elif not char.isspace():
+                scalar_start = False
+            index += 1
+    return True
+
+
 def _pnpm_flow_map_key_norm(raw_key: str) -> str:
     key = raw_key.strip()
     if len(key) >= 2 and key[0] == '"' and key[-1] == '"':
@@ -7748,7 +7945,10 @@ def _pnpm_flow_map_duplicate_keys(text: str, depth: int = 0) -> bool:
         if depth > 32:
             return True
         seen = set()
-        for item in _pnpm_split_inline_list(value[1:-1]):
+        items = _pnpm_split_inline_list(value[1:-1])
+        if items is None:
+            return True
+        for item in items:
             part = item.strip()
             if not part:
                 continue
@@ -7773,7 +7973,10 @@ def _pnpm_flow_map_duplicate_keys(text: str, depth: int = 0) -> bool:
             return False
         if depth > 32:
             return True
-        for item in _pnpm_split_inline_list(value[1:-1]):
+        items = _pnpm_split_inline_list(value[1:-1])
+        if items is None:
+            return True
+        for item in items:
             part = item.strip()
             if part.startswith(("{", "[")) and _pnpm_flow_map_duplicate_keys(
                 part, depth + 1
@@ -7790,7 +7993,10 @@ def _pnpm_inline_name_list_ok(value: str) -> bool:
     inner = text[1:-1].strip()
     if not inner:
         return True
-    for item in _pnpm_split_inline_list(inner):
+    items = _pnpm_split_inline_list(inner)
+    if items is None:
+        return False
+    for item in items:
         if not _pnpm_ignored_dep_entry_ok(item):
             return False
     return True
@@ -8034,23 +8240,79 @@ def _pnpm_value_identity(value: str):
     return True, version, patch_sources
 
 
+def _pnpm_resolution_balance_ok(inner: str) -> bool:
+    brace = 0
+    bracket = 0
+    index = 0
+    length = len(inner)
+    while index < length:
+        char = inner[index]
+        if char in ("'", '"'):
+            quote = char
+            index += 1
+            while index < length:
+                cur = inner[index]
+                if quote == '"' and cur == "\\":
+                    index += 2
+                    continue
+                if cur == quote:
+                    if (
+                        quote == "'"
+                        and index + 1 < length
+                        and inner[index + 1] == "'"
+                    ):
+                        index += 2
+                        continue
+                    index += 1
+                    break
+                index += 1
+            continue
+        if char == "{":
+            brace += 1
+        elif char == "}":
+            if brace == 0:
+                return False
+            brace -= 1
+        elif char == "[":
+            bracket += 1
+        elif char == "]":
+            if bracket == 0:
+                return False
+            bracket -= 1
+        index += 1
+    return brace == 0 and bracket == 0
+
+
 def _pnpm_resolution_source(value: str) -> str | None:
     text = value.strip()
     if not text.startswith("{") or not text.endswith("}"):
         return None
+    inner = text[1:-1]
+    if not _pnpm_resolution_balance_ok(inner):
+        return None
+    items = _pnpm_split_inline_list(inner)
+    if items is None:
+        return None
+    while items and not items[-1].strip():
+        items.pop()
+    if not items:
+        return None
     fields = {}
-    for part in _pnpm_split_inline_list(text[1:-1]):
-        part = part.strip()
+    for item in items:
+        part = item.strip()
         if not part:
-            continue
+            return None
         split = _pnpm_flow_map_entry_split(part)
         if split is None:
             return None
         key, raw = split
         source_key = _pnpm_flow_map_key_norm(key)
-        if not source_key:
+        if not source_key or any(ch in "{}[]" for ch in key):
             return None
-        fields[source_key] = _strip_pnpm_quotes(raw.strip())
+        raw_value = raw.strip()
+        if any(ch in "{}[]" for ch in raw_value):
+            return None
+        fields[source_key] = _strip_pnpm_quotes(raw_value)
     if not fields:
         return None
     return _canonical_lock_source(fields)
@@ -8058,7 +8320,7 @@ def _pnpm_resolution_source(value: str) -> str | None:
 
 def _parse_pnpm_content(text: str):
     pairs = _DependencyPairs()
-    bad = False
+    bad = not _pnpm_lock_double_quoted_escapes_ok(text)
     section = None
     current = None
     current_key = None
@@ -8103,6 +8365,7 @@ def _parse_pnpm_content(text: str):
     package_meta_headers_seen = set()
     package_meta_children_seen = set()
     package_block_entries_seen = set()
+    package_resolution_children = 0
     lockfile_major = None
     saw_flat_top_section = False
     saw_importers = False
@@ -8111,10 +8374,21 @@ def _parse_pnpm_content(text: str):
     saw_snapshots = False
     top_level_seen = False
 
+    def finish_package_block():
+        nonlocal bad, package_resolution_children
+        if (
+            package_block_key == "resolution"
+            and package_block_indent is not None
+            and package_resolution_children == 0
+        ):
+            bad = True
+        package_resolution_children = 0
+
     def finish_package():
         nonlocal current, current_key, current_sources
         nonlocal bad, package_block_indent, package_block_list
         nonlocal package_block_key
+        finish_package_block()
         if current is not None:
             name, version, _indent, provided = current
             if current_key:
@@ -8956,6 +9230,7 @@ def _parse_pnpm_content(text: str):
                         if key_lower not in _PNPM_PACKAGE_FIELDS:
                             bad = True
                         else:
+                            finish_package_block()
                             package_block_indent = indent
                             package_block_list = (
                                 key_lower in _PNPM_PACKAGE_LIST_FIELDS
@@ -9092,6 +9367,7 @@ def _parse_pnpm_content(text: str):
                         )
                         if tarball_source:
                             current_sources.append(tarball_source)
+                    finish_package_block()
                     package_block_indent = None
                     package_block_list = False
                     package_block_key = None
@@ -9170,11 +9446,25 @@ def _parse_pnpm_content(text: str):
                         bad = True
                     else:
                         package_block_entries_seen.add(key)
-                    resolution_value = _strip_pnpm_quotes(value)
-                    if resolution_value:
-                        current_sources.append(
-                            _canonical_lock_source({key: resolution_value})
-                        )
+                    if key not in ("integrity", "tarball", "directory"):
+                        bad = True
+                        continue
+                    raw_value = value.strip()
+                    if (
+                        not raw_value
+                        or raw_value.startswith(("{", "["))
+                        or any(ch in "{}[]" for ch in raw_value)
+                    ):
+                        bad = True
+                        continue
+                    resolution_value = _strip_pnpm_quotes(raw_value)
+                    if not resolution_value:
+                        bad = True
+                        continue
+                    current_sources.append(
+                        _canonical_lock_source({key: resolution_value})
+                    )
+                    package_resolution_children += 1
                     continue
                 if key == "version":
                     header_indent = current[2]
@@ -9308,6 +9598,64 @@ def _yaml_comment_stripped(line: str):
     return "".join(out), quote is not None
 
 
+def _yaml_quoted_parts(value: str):
+    """(decoded_inner, rest) for a leading single/double-quoted YAML scalar."""
+    if not value or value[0] not in ("'", '"'):
+        return None, None
+    quote = value[0]
+    index = 1
+    length = len(value)
+    while index < length:
+        char = value[index]
+        if quote == '"' and char == "\\":
+            if index + 1 >= length:
+                return None, None
+            index += 2
+            continue
+        if char == quote:
+            if (
+                quote == "'"
+                and index + 1 < length
+                and value[index + 1] == "'"
+            ):
+                index += 2
+                continue
+            inner = value[1:index]
+            if quote == '"':
+                if not _pnpm_double_quoted_escapes_ok(inner):
+                    return None, None
+                inner = _pnpm_unescape_double_quoted(inner)
+            else:
+                inner = inner.replace("''", "'")
+            return inner, value[index + 1 :]
+        index += 1
+    return None, None
+
+
+def _yaml_key_escape_bearing(content: str) -> bool:
+    text = content.strip()
+    if not text:
+        return False
+    if text[0] in ("'", '"'):
+        quote = text[0]
+        index = 1
+        while index < len(text):
+            char = text[index]
+            if quote == '"' and char == "\\":
+                return True
+            if char == quote:
+                if (
+                    quote == "'"
+                    and index + 1 < len(text)
+                    and text[index + 1] == "'"
+                ):
+                    return True
+                return False
+            index += 1
+        return True
+    return "\\" in text.partition(":")[0]
+
+
 def _yaml_scalar_value(text: str):
     value = text.strip()
     if not value:
@@ -9319,41 +9667,23 @@ def _yaml_scalar_value(text: str):
             return [], True
         return None, False
     if value[0] in ("'", '"'):
-        quote = value[0]
-        if len(value) < 2 or value[-1] != quote:
+        inner, rest = _yaml_quoted_parts(value)
+        if inner is None or rest.strip():
             return None, False
-        inner = value[1:-1]
-        if quote == "'":
-            return inner.replace("''", "'"), True
-        return inner.replace('\\"', '"').replace("\\\\", "\\"), True
+        return inner, True
     return value, True
 
 
 def _yaml_split_key_value(text: str):
     value = text.strip()
     if value.startswith(("'", '"')):
-        quote = value[0]
-        index = 1
-        chunks = []
-        while index < len(value):
-            char = value[index]
-            if (
-                quote == "'"
-                and char == "'"
-                and index + 1 < len(value)
-                and value[index + 1] == "'"
-            ):
-                chunks.append("'")
-                index += 2
-                continue
-            if char == quote:
-                rest = value[index + 1 :].strip()
-                if not rest.startswith(":"):
-                    return None, None
-                return "".join(chunks), rest[1:].strip()
-            chunks.append(char)
-            index += 1
-        return None, None
+        inner, rest = _yaml_quoted_parts(value)
+        if inner is None:
+            return None, None
+        rest = rest.strip()
+        if not rest.startswith(":"):
+            return None, None
+        return inner, rest[1:].strip()
     if ":" not in value:
         return None, None
     key, _sep, rest = value.partition(":")
@@ -9480,7 +9810,7 @@ def _parse_pnpm_workspace_content(text: str):
             nonlocal_bad[0] = True
             return
         alias_target = _npm_alias_target(spec)
-        dep_key = (alias_target or name).strip().lower()
+        dep_key = name.strip().lower()
         pairs.setdefault(dep_key, []).append(version)
         source = _manifest_url_source(spec)
         if source:
@@ -9622,6 +9952,8 @@ def _parse_pnpm_workspace_content(text: str):
             section not in _PNPM_WORKSPACE_DEP_SECTIONS
             and section not in _PNPM_WORKSPACE_RESOLUTION_SECTIONS
         ):
+            if _yaml_key_escape_bearing(content) or "\\" in key:
+                nonlocal_bad[0] = True
             continue
         if rest:
             if rest == "{}" and block_start == block_end:

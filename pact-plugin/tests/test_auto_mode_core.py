@@ -21619,7 +21619,7 @@ class TestRound40DMutationGaps:
             auto_mode._parse_pnpm_content(
                 lock_with_resolution(nested(30))
             )[1]
-            is False
+            is True
         )
         assert (
             auto_mode._parse_pnpm_content(
@@ -22240,13 +22240,15 @@ class TestRound41FMutationGaps:
         assert auto_mode._pnpm_flow_map_duplicate_keys(
             "{foo: " + shallow + "}"
         ) is False
-        clean = lock(
+        nested = lock(
             "resolution: {foo: [{a: 1, b: 2}]}\n"
             "    os: [linux]\n"
             "    cpu: [x64]"
         )
-        assert auto_mode._parse_pnpm_content(clean)[1] is False
-        assert self._classify("pnpm-lock.yaml", clean, clean) == []
+        assert auto_mode._parse_pnpm_content(nested)[1] is True
+        assert self._classify(
+            "pnpm-lock.yaml", nested, nested
+        ) == ["unclassified"]
 
     def test_round41_f_linear_npm_unwrap_and_parity(self):
         assert auto_mode._version_from_spec(
@@ -23508,3 +23510,984 @@ class TestRound43FMutationGaps:
         assert (
             self._classify("pnpm-lock.yaml", shallow, shallow) == []
         )
+
+
+class TestRound44Remediation:
+    def _classify(self, path, old, new):
+        return auto_mode.classify_boundary(
+            _content_facts(path, old, new), _policy()
+        )
+
+    def test_round44_a_plain_scalar_quote_and_malformed_resolution(self):
+        assert (
+            auto_mode._pnpm_split_inline_list("a'b, c") == ["a'b", " c"]
+        )
+        assert auto_mode._pnpm_split_inline_list('"a') is None
+        assert auto_mode._pnpm_flow_map_entry_split('a: "b') is None
+        assert auto_mode._pnpm_flow_map_entry_split("a'b: 1") == (
+            "a'b",
+            " 1",
+        )
+        for text in (
+            "{integrity: a'b, integrity: c}",
+            '{integrity: a"b, integrity: c}',
+            "{a'b: 1, c: 1, c: 2}",
+            '{a"b: 1, c: 1, c: 2}',
+        ):
+            assert (
+                auto_mode._pnpm_flow_map_duplicate_keys(text) is True
+            ), text
+        for clean in (
+            "{integrity: a'b, tarball: c}",
+            '{"integrity": "a\'b", tarball: c}',
+            "{c: 1}",
+        ):
+            assert (
+                auto_mode._pnpm_flow_map_duplicate_keys(clean) is False
+            ), clean
+
+        def lock(body):
+            return (
+                "lockfileVersion: '9.0'\npackages:\n"
+                f"  foo@1.0.0:\n{body}"
+            )
+
+        quoted_res = lock('    resolution: {integrity: "a\'b, integrity: c"}\n')
+        plain_res = lock("    resolution: {integrity: x}\n")
+        clean_res = lock('    resolution: {integrity: "a\'b"}\n')
+        assert auto_mode._parse_pnpm_content(quoted_res)[1] is False
+        assert auto_mode._parse_pnpm_content(clean_res)[1] is False
+        bad_resolution = lock(
+            "    resolution: {integrity: a'b, integrity: c}\n"
+        )
+        assert auto_mode._parse_pnpm_content(bad_resolution)[1] is True
+        for left, right in (
+            (plain_res, bad_resolution),
+            (bad_resolution, plain_res),
+            (quoted_res, bad_resolution),
+            (bad_resolution, quoted_res),
+        ):
+            classes = self._classify("pnpm-lock.yaml", left, right)
+            assert "unclassified" in classes, classes
+
+        for field in (
+            "peerDependenciesMeta",
+            "engines",
+            "os",
+            "cpu",
+            "libc",
+        ):
+            old = lock(f"    {field}: {{c: 1}}\n")
+            for bad_value in (
+                f"    {field}: {{a'b: 1, c: 1, c: 2}}\n",
+                f'    {field}: {{a"b: 1, c: 1, c: 2}}\n',
+            ):
+                new = lock(bad_value)
+                assert auto_mode._parse_pnpm_content(old)[1] is False
+                assert auto_mode._parse_pnpm_content(new)[1] is True
+                for left, right in ((old, new), (new, old)):
+                    classes = self._classify(
+                        "pnpm-lock.yaml", left, right
+                    )
+                    assert "unclassified" in classes, (
+                        field,
+                        classes,
+                    )
+
+        for malformed in (
+            "nonsenseA",
+            "nonsenseB",
+            "[A]",
+            "{integrity: A",
+            "{}",
+            "{ }",
+            "{: A}",
+            "{integrity}",
+            '{integrity: "a',
+            "{integrity: 'a",
+            "{integrity: {b: c}}",
+            "{integrity: [b, c]}",
+            "{integrity: a} {tarball: b}",
+            "{integrity: a}}",
+            "{{integrity: a}}",
+            "{, integrity: a}",
+            "{'a'': 1, 'a'': 2}",
+            "{'a: 1, 'a': 2}",
+            '{"a: 1, "a: 2}',
+        ):
+            doc = lock(f"    resolution: {malformed}\n")
+            assert auto_mode._parse_pnpm_content(doc)[1] is True, malformed
+            for left, right in ((plain_res, doc), (doc, plain_res)):
+                classes = self._classify("pnpm-lock.yaml", left, right)
+                assert "unclassified" in classes, (
+                    malformed,
+                    classes,
+                )
+        for malformed_quote in (
+            "{'a'': 1, 'a'': 2}",
+            "{'a: 1, 'a': 2}",
+            '{"a: 1, "a: 2}',
+        ):
+            assert (
+                auto_mode._pnpm_flow_map_duplicate_keys(malformed_quote)
+                is True
+            ), malformed_quote
+        for good in (
+            "{integrity: A}",
+            "{integrity: A, }",
+            "{integrity: \"A\"}",
+            "{directory: ../pkg, type: directory}",
+        ):
+            assert (
+                auto_mode._parse_pnpm_content(
+                    lock(f"    resolution: {good}\n")
+                )[1]
+                is False
+            ), good
+            assert auto_mode._pnpm_resolution_source(good) is not None
+        for block_body, expected_bad in (
+            ("    resolution:\n      integrity: x\n", False),
+            ("    resolution:\n", True),
+            ("    resolution:\n      bad: x\n", True),
+            ("    resolution:\n      integrity: {a: b}\n", True),
+            ("    resolution:\n      integrity: [a, b]\n", True),
+            (
+                "    resolution:\n      integrity: a\n      integrity: b\n",
+                True,
+            ),
+            ("    resolution:\n      integrity: x\n      tarball:\n", True),
+        ):
+            assert (
+                auto_mode._parse_pnpm_content(lock(block_body))[1]
+                is expected_bad
+            ), block_body
+
+        huge = "1" * 4301
+        unchanged = "<" + huge
+        assert (
+            auto_mode._adjust_exclusive_upper_bounds(unchanged)
+            == unchanged
+        )
+        assert auto_mode._adjust_exclusive_upper_bounds("<2.0.0") == "<1.0.0"
+
+        old_go = "module a\n\ngo 1.22\n\nrequire foo v1.2.3\n"
+        new_go = "module a\n\ngo 1.22\n\nrequire foo v" + huge + "\n"
+        old_sum = "foo v1.2.3 h1:abc=\n"
+        new_sum = "foo v" + huge + " h1:abc=\n"
+        for path, kind, old, new in (
+            ("go.mod", "go_mod", old_go, new_go),
+            ("go.sum", "go_sum", old_sum, new_sum),
+        ):
+            assert auto_mode._parse_manifest_content(old, kind, path)[1] is False
+            assert auto_mode._parse_manifest_content(new, kind, path)[1] is True
+            for left, right in ((old, new), (new, old)):
+                classes = self._classify(path, left, right)
+                assert "unclassified" in classes, (path, classes)
+        assert (
+            auto_mode._parse_manifest_content(
+                "module a\n\ngo 1.22\n\nrequire foo v" + "1" * 4300 + "\n",
+                "go_mod",
+                "go.mod",
+            )[1]
+            is False
+        )
+
+    def test_round44_a_workspace_yaml_escapes_and_alias_retarget(self):
+        def classify(old, new):
+            return self._classify("pnpm-workspace.yaml", old, new)
+
+        escaped_section = (
+            "dependencies:\n  foo: ^1.0.0\n  qux: ^1.0.0\n"
+        )
+        escaped_section_new = (
+            '"dependencie\\u0073":\n  foo: ^2.0.0\n  qux: ^2.0.0\n'
+        )
+        assert (
+            auto_mode._parse_pnpm_workspace_content(escaped_section_new)[1]
+            is False
+        )
+        classes = classify(escaped_section, escaped_section_new)
+        assert "major_updates" in classes, classes
+        assert "unclassified" not in classes, classes
+
+        dep_key_old = "dependencies:\n  foo: ^1.0.0\n  bar: ^1.0.0\n"
+        dep_key_new = (
+            'dependencies:\n  foo: ^1.0.0\n  "\\u0062ar": ^2.0.0\n'
+        )
+        assert auto_mode._parse_pnpm_workspace_content(dep_key_new)[1] is False
+        classes = classify(dep_key_old, dep_key_new)
+        assert "major_updates" in classes, classes
+        assert "unclassified" not in classes, classes
+
+        same_old = "dependencies:\n  foo: ^1.0.0\n"
+        same_new = '"dependencie\\u0073":\n  foo: ^1.0.0\n'
+        assert classify(same_old, same_new) == []
+        assert classify(same_new, same_old) == []
+
+        mixed_old = "dependencies:\n  foo: ^1.0.0\n  bar: ^1.0.0\n"
+        mixed_new = (
+            "dependencies:\n  foo: ^1.0.0\n"
+            '"dependencie\\u0073":\n  bar: ^9.0.0\n'
+        )
+        assert auto_mode._parse_pnpm_workspace_content(mixed_new)[1] is True
+        for left, right in (
+            (mixed_old, mixed_new),
+            (mixed_new, mixed_old),
+        ):
+            classes = classify(left, right)
+            assert "unclassified" in classes, classes
+
+        for old, new in (
+            (
+                "dependencies:\n  foo: ^1.0.0\n",
+                'dependencies:\n  foo: "\\u005e2.0.0"\n',
+            ),
+            (
+                "catalog:\n  foo: ^1.0.0\n",
+                '"catalog":\n  "\\u0066oo": ^2.0.0\n',
+            ),
+            (
+                "catalogs:\n  default:\n    foo: ^1.0.0\n",
+                'catalogs:\n  "\\u0064efault":\n    foo: ^2.0.0\n',
+            ),
+            (
+                "overrides:\n  foo: ^1.0.0\n",
+                'overrides:\n  "\\u0066oo": ^2.0.0\n',
+            ),
+        ):
+            assert auto_mode._parse_pnpm_workspace_content(new)[1] is False
+            classes = classify(old, new)
+            assert "major_updates" in classes, (new, classes)
+            assert "unclassified" not in classes, (new, classes)
+
+        escaped_unknown = '"\\u0066oo": bar\n'
+        assert auto_mode._parse_pnpm_workspace_content(escaped_unknown)[1] is True
+        for left, right in (
+            ("packages:\n  - 'packages/*'\n", escaped_unknown),
+            (escaped_unknown, "packages:\n  - 'packages/*'\n"),
+        ):
+            classes = classify(left, right)
+            assert "unclassified" in classes, classes
+        assert (
+            auto_mode._parse_pnpm_workspace_content("foo: bar\n")[1]
+            is False
+        )
+
+        alias_old = (
+            "dependencies:\n  foo: npm:bar@^1.0.0\n  qux: ^1.0.0\n"
+        )
+        for alias_new in (
+            "dependencies:\n  foo: npm:baz@^5.0.0\n  qux: ^1.0.0\n",
+            "dependencies:\n  foo: npm:baz@^1.0.0\n  qux: ^1.0.0\n",
+        ):
+            assert (
+                auto_mode._parse_pnpm_workspace_content(alias_new)[1]
+                is False
+            )
+            classes = classify(alias_old, alias_new)
+            assert "major_updates" in classes, classes
+            assert "unclassified" not in classes, classes
+            reverse = classify(alias_new, alias_old)
+            assert "major_updates" in reverse, reverse
+
+    def test_round44_a_lock_escaped_keys_and_peer_markers(self):
+        def lock9(body):
+            return "lockfileVersion: '9.0'\n" + body
+
+        old_pkg = lock9("packages:\n  foo@1.0.0: {}\n")
+        new_pkg = lock9('packages:\n  "f\\u006fo@2.0.0": {}\n')
+        assert auto_mode._parse_pnpm_content(old_pkg)[1] is False
+        assert auto_mode._parse_pnpm_content(new_pkg)[1] is False
+        classes = self._classify("pnpm-lock.yaml", old_pkg, new_pkg)
+        assert "major_updates" in classes, classes
+        assert "unclassified" not in classes, classes
+
+        old_snap = lock9(
+            "snapshots:\n  foo@1.0.0:\n    dependencies:\n      bar: 1.0.0\n"
+        )
+        new_snap = lock9(
+            'snapshots:\n  "f\\u006fo@2.0.0":\n'
+            "    dependencies:\n      bar: 1.0.0\n"
+        )
+        assert auto_mode._parse_pnpm_content(old_snap)[1] is False
+        assert auto_mode._parse_pnpm_content(new_snap)[1] is False
+        classes = self._classify("pnpm-lock.yaml", old_snap, new_snap)
+        assert "major_updates" in classes, classes
+        assert "unclassified" not in classes, classes
+
+        old_imp = lock9(
+            "importers:\n  .:\n    dependencies:\n      foo:\n"
+            "        specifier: ^1.0.0\n        version: 1.0.0\n"
+        )
+        new_imp = lock9(
+            'importers:\n  .:\n    dependencies:\n      "f\\u006fo":\n'
+            "        specifier: ^2.0.0\n        version: 2.0.0\n"
+        )
+        assert auto_mode._parse_pnpm_content(old_imp)[1] is False
+        assert auto_mode._parse_pnpm_content(new_imp)[1] is False
+        classes = self._classify("pnpm-lock.yaml", old_imp, new_imp)
+        assert "major_updates" in classes, classes
+        assert "unclassified" not in classes, classes
+        assert auto_mode._strip_pnpm_quotes('"f\\u006fo@2.0.0"') == "foo@2.0.0"
+
+        assert (
+            auto_mode._pnpm_peer_identity("1.0.0(react@__peer__)")
+            == "(react@%5F%5Fpeer%5F%5F)"
+        )
+        marker_info = auto_mode._pnpm_package_header_info(
+            "foo@1.0.0(react@__peer__)"
+        )
+        assert marker_info[4] == "pnpm-peer:(react@%5F%5Fpeer%5F%5F)"
+        assert auto_mode._pnpm_key_peer_parts(
+            "foo@1.0.0(react@__peer__)"
+        ) == [("react", "__peer__")]
+        assert auto_mode._pnpm_key_peer_parts(
+            "foo@1.0.0_react@__peer__"
+        ) == [("react", "__peer__")]
+
+        def v6(keys):
+            return "lockfileVersion: '6.0'\npackages:\n" + "".join(
+                f"  {key}: {{}}\n" for key in keys
+            )
+
+        for old_keys, new_keys in (
+            (
+                ["foo@1.0.0(react@__peer__)"],
+                ["foo@1.0.0(vue@__peer__)"],
+            ),
+            (["foo@1.0.0"], ["foo@1.0.0(react@__peer__)"]),
+            (["foo@1.0.0(react@__peer__)"], ["foo@1.0.0"]),
+            (
+                ["foo@1.0.0_react@__peer__"],
+                ["foo@1.0.0_vue@__peer__"],
+            ),
+            (["foo@1.0.0"], ["foo@1.0.0_react@__peer__"]),
+        ):
+            old, new = v6(old_keys), v6(new_keys)
+            assert auto_mode._parse_pnpm_content(old)[1] is False
+            assert auto_mode._parse_pnpm_content(new)[1] is False
+            for left, right in ((old, new), (new, old)):
+                classes = self._classify(
+                    "pnpm-lock.yaml", left, right
+                )
+                assert "major_updates" in classes, classes
+                assert "unclassified" not in classes, classes
+
+
+class TestRound44FMutationGaps:
+    def _classify(self, path, old, new):
+        return auto_mode.classify_boundary(
+            _content_facts(path, old, new), _policy()
+        )
+
+    def test_round44_f_plain_quote_and_malformed_resolution_edges(self):
+        assert auto_mode._pnpm_split_inline_list("a'b, c") == [
+            "a'b",
+            " c",
+        ]
+        assert auto_mode._pnpm_split_inline_list('"a, b"') == ['"a, b"']
+        assert auto_mode._pnpm_split_inline_list('"a') is None
+        assert auto_mode._pnpm_split_inline_list("'a") is None
+        assert auto_mode._pnpm_split_inline_list('"a" x') is None
+        assert auto_mode._pnpm_flow_map_entry_split("a'b: 1") == (
+            "a'b",
+            " 1",
+        )
+        assert auto_mode._pnpm_flow_map_entry_split('"a:b": 1') == (
+            '"a:b"',
+            " 1",
+        )
+        assert auto_mode._pnpm_flow_map_entry_split('a: "b') is None
+        assert auto_mode._pnpm_flow_map_entry_split("a: 'b") is None
+        for text in (
+            "{integrity: a'b, integrity: c}",
+            '{integrity: a"b, integrity: c}',
+            "{a'b: 1, c: 1, c: 2}",
+            '{a"b: 1, c: 1, c: 2}',
+            "{'a'': 1, 'a'': 2}",
+            "{'a: 1, 'a': 2}",
+            '{"a: 1, "a: 2}',
+        ):
+            assert (
+                auto_mode._pnpm_flow_map_duplicate_keys(text) is True
+            ), text
+        for clean in (
+            "{integrity: a'b, tarball: c}",
+            '{"integrity": "a\'b", tarball: c}',
+            "{c: 1}",
+            '{"a:b": 1, "a:c": 2}',
+        ):
+            assert (
+                auto_mode._pnpm_flow_map_duplicate_keys(clean) is False
+            ), clean
+
+        def lock(body):
+            return (
+                "lockfileVersion: '9.0'\npackages:\n"
+                f"  foo@1.0.0:\n{body}"
+            )
+
+        quoted_res = lock('    resolution: {integrity: "a\'b, integrity: c"}\n')
+        plain_res = lock("    resolution: {integrity: x}\n")
+        clean_res = lock('    resolution: {integrity: "a\'b"}\n')
+        bad_resolution = lock(
+            "    resolution: {integrity: a'b, integrity: c}\n"
+        )
+        assert auto_mode._parse_pnpm_content(quoted_res)[1] is False
+        assert auto_mode._parse_pnpm_content(clean_res)[1] is False
+        assert auto_mode._parse_pnpm_content(bad_resolution)[1] is True
+        for left, right in (
+            (plain_res, bad_resolution),
+            (bad_resolution, plain_res),
+            (quoted_res, bad_resolution),
+            (bad_resolution, quoted_res),
+        ):
+            classes = self._classify("pnpm-lock.yaml", left, right)
+            assert "unclassified" in classes, classes
+
+        for field in (
+            "peerDependenciesMeta",
+            "engines",
+            "os",
+            "cpu",
+            "libc",
+        ):
+            old = lock(f"    {field}: {{c: 1}}\n")
+            for bad_value in (
+                f"    {field}: {{a'b: 1, c: 1, c: 2}}\n",
+                f'    {field}: {{a"b: 1, c: 1, c: 2}}\n',
+            ):
+                new = lock(bad_value)
+                assert auto_mode._parse_pnpm_content(old)[1] is False
+                assert auto_mode._parse_pnpm_content(new)[1] is True
+                for left, right in ((old, new), (new, old)):
+                    classes = self._classify(
+                        "pnpm-lock.yaml", left, right
+                    )
+                    assert "unclassified" in classes, (
+                        field,
+                        classes,
+                    )
+
+        for malformed in (
+            "nonsenseA",
+            "[A]",
+            "{}",
+            "{ }",
+            "{: A}",
+            "{integrity}",
+            '{integrity: "a',
+            "{integrity: 'a",
+            "{integrity: {b: c}}",
+            "{integrity: [b, c]}",
+            "{tarball: {a: b}}",
+            "{directory: [x]}",
+            "{integrity: a} {tarball: b}",
+            "{integrity: a}}",
+            "{{integrity: a}}",
+            "{, integrity: a}",
+            "{'a'': 1, 'a'': 2}",
+            "{'a: 1, 'a': 2}",
+            '{"a: 1, "a: 2}',
+        ):
+            doc = lock(f"    resolution: {malformed}\n")
+            assert auto_mode._parse_pnpm_content(doc)[1] is True, malformed
+            for left, right in ((plain_res, doc), (doc, plain_res)):
+                classes = self._classify("pnpm-lock.yaml", left, right)
+                assert "unclassified" in classes, (
+                    malformed,
+                    classes,
+                )
+        for good in (
+            "{integrity: A}",
+            "{integrity: A, }",
+            '{integrity: "A"}',
+            '{integrity: "a\'b", tarball: c}',
+            "{directory: ../pkg, type: directory}",
+        ):
+            assert (
+                auto_mode._parse_pnpm_content(
+                    lock(f"    resolution: {good}\n")
+                )[1]
+                is False
+            ), good
+            assert auto_mode._pnpm_resolution_source(good) is not None
+        for block_body, expected_bad in (
+            ("    resolution:\n      integrity: x\n", False),
+            (
+                "    resolution:\n      tarball: https://e/a.tgz\n",
+                False,
+            ),
+            ("    resolution:\n      directory: ../pkg\n", False),
+            (
+                "    resolution:\n      integrity: x\n"
+                "      tarball: https://e/a.tgz\n",
+                False,
+            ),
+            ("    resolution:\n", True),
+            ("    resolution:\n      bad: x\n", True),
+            ("    resolution:\n      integrity: {a: b}\n", True),
+            ("    resolution:\n      integrity: [a, b]\n", True),
+            (
+                "    resolution:\n      integrity: x\n"
+                "      integrity: y\n",
+                True,
+            ),
+            ("    resolution:\n      integrity: x\n      tarball:\n", True),
+        ):
+            assert (
+                auto_mode._parse_pnpm_content(lock(block_body))[1]
+                is expected_bad
+            ), block_body
+
+    def test_round44_f_yaml_escape_workspace_and_lock_edges(self):
+        def workspace(old, new):
+            return self._classify("pnpm-workspace.yaml", old, new)
+
+        for old, new in (
+            (
+                "dependencies:\n  foo: ^1.0.0\n  qux: ^1.0.0\n",
+                '"dependencie\\u0073":\n  foo: ^2.0.0\n  qux: ^2.0.0\n',
+            ),
+            (
+                "devDependencies:\n  foo: ^1.0.0\n",
+                '"devDependencie\\u0073":\n  foo: ^2.0.0\n',
+            ),
+            (
+                "optionalDependencies:\n  foo: ^1.0.0\n",
+                '"optionalDependencie\\u0073":\n  foo: ^2.0.0\n',
+            ),
+        ):
+            assert (
+                auto_mode._parse_pnpm_workspace_content(new)[1] is False
+            ), new
+            classes = workspace(old, new)
+            assert "major_updates" in classes, classes
+            assert "unclassified" not in classes, classes
+
+        for old, new in (
+            (
+                "dependencies:\n  foo: ^1.0.0\n  bar: ^1.0.0\n",
+                'dependencies:\n  foo: ^1.0.0\n  "\\u0062ar": ^2.0.0\n',
+            ),
+            (
+                "dependencies:\n  foo: ^1.0.0\n",
+                'dependencies:\n  foo: "\\u005e2.0.0"\n',
+            ),
+            (
+                "catalog:\n  foo: ^1.0.0\n",
+                '"catalog":\n  "\\u0066oo": ^2.0.0\n',
+            ),
+            (
+                "catalogs:\n  default:\n    foo: ^1.0.0\n",
+                'catalogs:\n  "\\u0064efault":\n    foo: ^2.0.0\n',
+            ),
+            (
+                "overrides:\n  foo: ^1.0.0\n",
+                'overrides:\n  "\\u0066oo": ^2.0.0\n',
+            ),
+        ):
+            assert (
+                auto_mode._parse_pnpm_workspace_content(new)[1] is False
+            ), new
+            classes = workspace(old, new)
+            assert "major_updates" in classes, (new, classes)
+            assert "unclassified" not in classes, (new, classes)
+
+        same_old = "dependencies:\n  foo: ^1.0.0\n"
+        same_new = '"dependencie\\u0073":\n  foo: ^1.0.0\n'
+        assert workspace(same_old, same_new) == []
+        assert workspace(same_new, same_old) == []
+        escaped_unknown = '"\\u0066oo": bar\n'
+        assert (
+            auto_mode._parse_pnpm_workspace_content(escaped_unknown)[1]
+            is True
+        )
+        for left, right in (
+            ("packages:\n  - 'packages/*'\n", escaped_unknown),
+            (escaped_unknown, "packages:\n  - 'packages/*'\n"),
+        ):
+            classes = workspace(left, right)
+            assert "unclassified" in classes, classes
+        assert (
+            auto_mode._parse_pnpm_workspace_content("foo: bar\n")[1]
+            is False
+        )
+
+        def lock9(body):
+            return "lockfileVersion: '9.0'\n" + body
+
+        old_pkg = lock9("packages:\n  foo@1.0.0: {}\n")
+        new_pkg = lock9('packages:\n  "f\\u006fo@2.0.0": {}\n')
+        assert auto_mode._parse_pnpm_content(old_pkg)[1] is False
+        assert auto_mode._parse_pnpm_content(new_pkg)[1] is False
+        classes = self._classify("pnpm-lock.yaml", old_pkg, new_pkg)
+        assert "major_updates" in classes, classes
+        assert "unclassified" not in classes, classes
+        same_pkg = lock9('packages:\n  "f\\u006fo@1.0.0": {}\n')
+        assert self._classify("pnpm-lock.yaml", old_pkg, same_pkg) == []
+        unquoted_escaped = lock9("packages:\n  foo@\\u0032.0.0: {}\n")
+        assert auto_mode._parse_pnpm_content(unquoted_escaped)[1] is True
+        for left, right in (
+            (old_pkg, unquoted_escaped),
+            (unquoted_escaped, old_pkg),
+        ):
+            classes = self._classify("pnpm-lock.yaml", left, right)
+            assert "unclassified" in classes, classes
+        bad_escape = lock9('packages:\n  "foo@\\uZZZZ": {}\n')
+        assert auto_mode._parse_pnpm_content(bad_escape)[1] is True
+        for left, right in ((old_pkg, bad_escape), (bad_escape, old_pkg)):
+            classes = self._classify("pnpm-lock.yaml", left, right)
+            assert "unclassified" in classes, classes
+
+        old_snap = lock9(
+            "snapshots:\n  foo@1.0.0:\n    dependencies:\n      bar: 1.0.0\n"
+        )
+        new_snap = lock9(
+            'snapshots:\n  "f\\u006fo@2.0.0":\n'
+            "    dependencies:\n      bar: 1.0.0\n"
+        )
+        assert auto_mode._parse_pnpm_content(old_snap)[1] is False
+        assert auto_mode._parse_pnpm_content(new_snap)[1] is False
+        classes = self._classify("pnpm-lock.yaml", old_snap, new_snap)
+        assert "major_updates" in classes, classes
+        assert "unclassified" not in classes, classes
+
+        old_imp = lock9(
+            "importers:\n  .:\n    dependencies:\n      foo:\n"
+            "        specifier: ^1.0.0\n        version: 1.0.0\n"
+        )
+        new_imp = lock9(
+            'importers:\n  .:\n    dependencies:\n      "f\\u006fo":\n'
+            "        specifier: ^2.0.0\n        version: 2.0.0\n"
+        )
+        assert auto_mode._parse_pnpm_content(old_imp)[1] is False
+        assert auto_mode._parse_pnpm_content(new_imp)[1] is False
+        classes = self._classify("pnpm-lock.yaml", old_imp, new_imp)
+        assert "major_updates" in classes, classes
+        assert "unclassified" not in classes, classes
+        escaped_same_ver = lock9(
+            "importers:\n  .:\n    dependencies:\n      foo:\n"
+            '        specifier: ^1.0.0\n        version: "\\u0031.0.0"\n'
+        )
+        assert (
+            auto_mode._parse_pnpm_content(escaped_same_ver)[1] is False
+        )
+        assert (
+            self._classify("pnpm-lock.yaml", old_imp, escaped_same_ver)
+            == []
+        )
+        escaped_huge_ver = lock9(
+            "importers:\n  .:\n    dependencies:\n      foo:\n"
+            '        specifier: ^1.0.0\n        version: "\\u0032.0.0"\n'
+        )
+        classes = self._classify(
+            "pnpm-lock.yaml", old_imp, escaped_huge_ver
+        )
+        assert "major_updates" in classes, classes
+        assert (
+            auto_mode._strip_pnpm_quotes('"f\\u006fo@2.0.0"')
+            == "foo@2.0.0"
+        )
+
+    def test_round44_f_marker_peer_and_alias_edges(self):
+        assert (
+            auto_mode._pnpm_peer_identity("1.0.0(react@__peer__)")
+            == "(react@%5F%5Fpeer%5F%5F)"
+        )
+        assert (
+            auto_mode._pnpm_peer_identity("1.0.0_react@__peer__")
+            == "(react@%5F%5Fpeer%5F%5F)"
+        )
+        info = auto_mode._pnpm_package_header_info(
+            "foo@1.0.0(react@__peer__)"
+        )
+        assert info[4] == "pnpm-peer:(react@%5F%5Fpeer%5F%5F)"
+        assert (
+            auto_mode._pnpm_package_header_info(
+                "foo@1.0.0_react@__peer__"
+            )[4]
+            == info[4]
+        )
+        assert auto_mode._pnpm_key_peer_parts(
+            "foo@1.0.0(react@__peer__)"
+        ) == [("react", "__peer__")]
+        assert auto_mode._pnpm_key_peer_parts(
+            "foo@1.0.0_react@__peer__"
+        ) == [("react", "__peer__")]
+
+        for lock_version in ("6.0", "9.0"):
+            def build(keys):
+                return (
+                    f"lockfileVersion: '{lock_version}'\npackages:\n"
+                    + "".join(f"  {key}: {{}}\n" for key in keys)
+                )
+
+            for old_keys, new_keys in (
+                (
+                    ["foo@1.0.0(react@__peer__)"],
+                    ["foo@1.0.0(vue@__peer__)"],
+                ),
+                (["foo@1.0.0"], ["foo@1.0.0(react@__peer__)"]),
+                (["foo@1.0.0(react@__peer__)"], ["foo@1.0.0"]),
+                (
+                    ["foo@1.0.0_react@__peer__"],
+                    ["foo@1.0.0_vue@__peer__"],
+                ),
+                (["foo@1.0.0"], ["foo@1.0.0_react@__peer__"]),
+            ):
+                old, new = build(old_keys), build(new_keys)
+                assert auto_mode._parse_pnpm_content(old)[1] is False
+                assert auto_mode._parse_pnpm_content(new)[1] is False
+                for left, right in ((old, new), (new, old)):
+                    classes = self._classify(
+                        "pnpm-lock.yaml", left, right
+                    )
+                    assert "major_updates" in classes, (
+                        lock_version,
+                        classes,
+                    )
+                    assert "unclassified" not in classes, classes
+
+        def workspace(old, new):
+            return self._classify("pnpm-workspace.yaml", old, new)
+
+        alias_old = (
+            "dependencies:\n  foo: npm:bar@^1.0.0\n  qux: ^1.0.0\n"
+        )
+        for alias_new in (
+            "dependencies:\n  foo: npm:baz@^5.0.0\n  qux: ^1.0.0\n",
+            "dependencies:\n  foo: npm:baz@^1.0.0\n  qux: ^1.0.0\n",
+        ):
+            assert (
+                auto_mode._parse_pnpm_workspace_content(alias_new)[1]
+                is False
+            )
+            classes = workspace(alias_old, alias_new)
+            assert "major_updates" in classes, classes
+            assert "unclassified" not in classes, classes
+            reverse = workspace(alias_new, alias_old)
+            assert "major_updates" in reverse, reverse
+        bumped = (
+            "dependencies:\n  foo: npm:bar@^2.0.0\n  qux: ^1.0.0\n"
+        )
+        assert auto_mode._parse_pnpm_workspace_content(bumped)[1] is False
+        classes = workspace(alias_old, bumped)
+        assert "major_updates" in classes, classes
+        assert "unclassified" not in classes, classes
+        assert workspace(bumped, alias_old) == []
+        unchanged = (
+            "dependencies:\n  foo: npm:bar@^1.0.0\n  qux: ^1.0.0\n"
+        )
+        assert workspace(alias_old, unchanged) == []
+        assert workspace(unchanged, alias_old) == []
+
+    def test_round44_f_digit_guards_and_go_mod_edges(self):
+        huge = "1" * 4301
+        assert (
+            auto_mode._adjust_exclusive_upper_bounds("<" + huge)
+            == "<" + huge
+        )
+        assert auto_mode._adjust_exclusive_upper_bounds(
+            "<" + "1" * 4300
+        ) == "<" + "1" * 4299 + "0.0.0"
+        assert (
+            auto_mode._adjust_exclusive_upper_bounds("<2.0.0")
+            == "<1.0.0"
+        )
+        assert (
+            auto_mode._adjust_exclusive_upper_bounds("<1.0.0")
+            == "<0.0.0"
+        )
+        old_go = "module a\n\ngo 1.22\n\nrequire foo v1.2.3\n"
+        new_go = "module a\n\ngo 1.22\n\nrequire foo v" + huge + "\n"
+        old_sum = "foo v1.2.3 h1:abc=\n"
+        new_sum = "foo v" + huge + " h1:abc=\n"
+        for path, kind, old, new in (
+            ("go.mod", "go_mod", old_go, new_go),
+            ("go.sum", "go_sum", old_sum, new_sum),
+        ):
+            assert (
+                auto_mode._parse_manifest_content(old, kind, path)[1]
+                is False
+            )
+            assert (
+                auto_mode._parse_manifest_content(new, kind, path)[1]
+                is True
+            )
+            for left, right in ((old, new), (new, old)):
+                classes = self._classify(path, left, right)
+                assert "unclassified" in classes, (path, classes)
+        old_replace = old_go + "replace foo => bar v1.2.3\n"
+        new_replace = old_go + "replace foo => bar v" + huge + "\n"
+        assert (
+            auto_mode._parse_manifest_content(
+                old_replace, "go_mod", "go.mod"
+            )[1]
+            is False
+        )
+        assert (
+            auto_mode._parse_manifest_content(
+                new_replace, "go_mod", "go.mod"
+            )[1]
+            is True
+        )
+        for left, right in (
+            (old_replace, new_replace),
+            (new_replace, old_replace),
+        ):
+            classes = self._classify("go.mod", left, right)
+            assert "unclassified" in classes, classes
+        ok_go = "module a\n\ngo 1.22\n\nrequire foo v" + "1" * 4300 + "\n"
+        assert (
+            auto_mode._parse_manifest_content(ok_go, "go_mod", "go.mod")[1]
+            is False
+        )
+
+    def test_round44_d_nested_resolution_collections_rejected(self):
+        def lock(body):
+            return (
+                "lockfileVersion: '9.0'\npackages:\n  foo@1.0.0:\n"
+                f"    {body}\n"
+            )
+
+        clean = lock("resolution: {integrity: a}\n    os: [linux]")
+        assert auto_mode._parse_pnpm_content(clean)[1] is False
+        for body in (
+            "resolution: {foo: [{a: 1, b: 2}]}",
+            "resolution: {foo: [[{a: 1, b: 2}]]}",
+            "resolution: {foo: {a: 1}}",
+            "resolution: {foo: [bar]}",
+            "resolution: {integrity: [{a: 1}]}",
+            "resolution: {tarball: [[{a: 1}]]}",
+            "resolution: {directory: {a: 1}}",
+        ):
+            nested = lock(body)
+            assert auto_mode._parse_pnpm_content(nested)[1] is True, body
+            assert self._classify(
+                "pnpm-lock.yaml", nested, nested
+            ) == ["unclassified"], body
+            for left, right in ((clean, nested), (nested, clean)):
+                classes = self._classify("pnpm-lock.yaml", left, right)
+                assert "unclassified" in classes, (body, classes)
+        for flow in (
+            "{foo: [{a: 1, b: 2}]}",
+            "{foo: [[{a: 1, b: 2}]]}",
+            "{foo: {a: 1}}",
+            "{integrity: [a]}",
+        ):
+            assert auto_mode._pnpm_resolution_source(flow) is None, flow
+        assert auto_mode._pnpm_flow_map_duplicate_keys(
+            "{foo: [{a: 1, b: 2}]}"
+        ) is False
+        assert auto_mode._pnpm_flow_map_duplicate_keys(
+            "{foo: [[{a: 1, b: 2}]]}"
+        ) is False
+
+    def test_round44_d_invalid_lock_escapes_fail_closed(self):
+        def lock9(body):
+            return "lockfileVersion: '9.0'\n" + body
+
+        def lock6(body):
+            return "lockfileVersion: 6.0\n" + body
+
+        good_pkg6 = lock6("packages:\n  foo@1.0.0: {}\n")
+        bad_pkg6 = lock6('packages:\n  "f\\qoo@2.0.0": {}\n')
+        good_pkg9 = lock9("packages:\n  foo@1.0.0: {}\n")
+        bad_pkg9 = lock9('packages:\n  "f\\qoo@2.0.0": {}\n')
+        good_imp_plain = lock9(
+            "importers:\n  .:\n    dependencies:\n      foo: ^1.0.0\n"
+        )
+        bad_imp_plain = lock9(
+            "importers:\n  .:\n    dependencies:\n"
+            '      "f\\qoo": ^2.0.0\n'
+        )
+        good_imp = lock9(
+            "importers:\n  .:\n    dependencies:\n"
+            "      foo:\n"
+            "        specifier: ^1.0.0\n"
+            "        version: 1.0.0\n"
+        )
+        bad_imp_key = lock9(
+            "importers:\n  .:\n    dependencies:\n"
+            '      "f\\qoo":\n'
+            "        specifier: ^2.0.0\n"
+            "        version: 2.0.0\n"
+        )
+        bad_imp_id = lock9(
+            'importers:\n  "f\\qoo":\n'
+            "    dependencies:\n      foo:\n"
+            "        specifier: ^2.0.0\n"
+            "        version: 2.0.0\n"
+        )
+        bad_imp_value = lock9(
+            "importers:\n  .:\n    dependencies:\n"
+            "      foo:\n"
+            "        specifier: ^1.0.0\n"
+            '        version: "1.0.0\\q"\n'
+        )
+        good_snap = lock9(
+            "snapshots:\n  foo@1.0.0:\n"
+            "    dependencies:\n      bar: 1.0.0\n"
+        )
+        bad_snap = lock9(
+            'snapshots:\n  "f\\qoo@2.0.0":\n'
+            "    dependencies:\n      bar: 1.0.0\n"
+        )
+        bad_dep_key = lock9(
+            "snapshots:\n  foo@1.0.0:\n    dependencies:\n"
+            '      "f\\qoo": 2.0.0\n'
+        )
+        good_cat = lock9("catalogs:\n  default:\n    foo: ^1.0.0\n")
+        bad_cat_entry = lock9(
+            'catalogs:\n  default:\n    "f\\qoo": ^2.0.0\n'
+        )
+        bad_cat_group = lock9(
+            'catalogs:\n  "f\\qoo":\n    foo: ^2.0.0\n'
+        )
+        for name, old, bad in (
+            ("v6-package", good_pkg6, bad_pkg6),
+            ("v9-package", good_pkg9, bad_pkg9),
+            ("importer-dep-plain", good_imp_plain, bad_imp_plain),
+            ("importer-dep-block", good_imp, bad_imp_key),
+            ("importer-identity", good_imp, bad_imp_id),
+            ("importer-version", good_imp, bad_imp_value),
+            ("snapshot-identity", good_snap, bad_snap),
+            ("snapshot-dep-key", good_snap, bad_dep_key),
+            ("catalog-entry", good_cat, bad_cat_entry),
+            ("catalog-group", good_cat, bad_cat_group),
+        ):
+            assert auto_mode._parse_pnpm_content(bad)[1] is True, name
+            assert self._classify(
+                "pnpm-lock.yaml", bad, bad
+            ) == ["unclassified"], name
+            for left, right in ((old, bad), (bad, old)):
+                classes = self._classify("pnpm-lock.yaml", left, right)
+                assert "unclassified" in classes, (name, classes)
+
+        valid_escaped = lock9(
+            'packages:\n  "f\\u006fo@2.0.0": {}\n'
+        )
+        assert auto_mode._parse_pnpm_content(valid_escaped)[1] is False
+        assert self._classify(
+            "pnpm-lock.yaml", good_pkg9, valid_escaped
+        ) == ["major_updates"]
+        assert self._classify(
+            "pnpm-lock.yaml", valid_escaped, good_pkg9
+        ) == []
+        unescaped = lock9("packages:\n  foo@2.0.0: {}\n")
+        assert auto_mode._parse_pnpm_content(unescaped)[1] is False
+        assert self._classify(
+            "pnpm-lock.yaml", good_pkg9, unescaped
+        ) == ["major_updates"]
+        assert self._classify(
+            "pnpm-lock.yaml", unescaped, good_pkg9
+        ) == []
+        commented = lock9('# "f\\qoo"\npackages:\n  foo@1.0.0: {}\n')
+        assert auto_mode._parse_pnpm_content(commented)[1] is False
+        assert self._classify(
+            "pnpm-lock.yaml", good_pkg9, commented
+        ) == []
+        assert self._classify(
+            "pnpm-lock.yaml", commented, good_pkg9
+        ) == []
