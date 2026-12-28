@@ -51,6 +51,7 @@ Agent(
   team_name="{team_name}",
   subagent_type="pact-{teammate-type}",
   description="Spawn {teammate-name} specialist",
+  run_in_background: false,  # pass when the live Agent schema has this parameter, otherwise leave it out
   prompt="YOUR PACT ROLE: teammate ({teammate-name}).\n\nYou are joining team {team_name}. Send messages for your lead to `{lead_address}`. As your FIRST action, Invoke Skill(\"PACT:pact-team-registration\") to record your identity. If the Task tools are deferred, load them with ToolSearch \"select:TaskCreate,TaskUpdate,TaskList,TaskGet,SendMessage\". Then check `TaskList` for tasks assigned to you."
 )
 ```
@@ -526,6 +527,7 @@ Agent(
   team_name="{team_name}",
   subagent_type="pact-preparer",
   description="Spawn preparer specialist",
+  run_in_background: false,  # pass when the live Agent schema has this parameter, otherwise leave it out
   prompt="YOUR PACT ROLE: teammate (preparer).\n\nYou are joining team {team_name}. Send messages for your lead to `{lead_address}`. As your FIRST action, Invoke Skill(\"PACT:pact-team-registration\") to record your identity. If the Task tools are deferred, load them with ToolSearch \"select:TaskCreate,TaskUpdate,TaskList,TaskGet,SendMessage\". Then check `TaskList` for tasks assigned to you."
 )
 ```
@@ -652,6 +654,7 @@ Agent(
   team_name="{team_name}",
   subagent_type="pact-architect",
   description="Spawn architect specialist",
+  run_in_background: false,  # pass when the live Agent schema has this parameter, otherwise leave it out
   prompt="YOUR PACT ROLE: teammate (architect).\n\nYou are joining team {team_name}. Send messages for your lead to `{lead_address}`. As your FIRST action, Invoke Skill(\"PACT:pact-team-registration\") to record your identity. If the Task tools are deferred, load them with ToolSearch \"select:TaskCreate,TaskUpdate,TaskList,TaskGet,SendMessage\". Then check `TaskList` for tasks assigned to you."
 )
 ```
@@ -804,7 +807,11 @@ JSON
 {"session_dir":"{session_dir}","exact":{"type":"agent_dispatch","task_id":"{taskId}","agent":"{coder-name}","phase":"CODE"}}
 JSON
    ```
-6. Spawn each coder with the canonical dispatch form:
+6. An idle teammate counts as running. Unless you skip the auditor, first do steps 1 and 2 of **Dispatch auditor** below, and then one of these:
+   - An auditor is still running: send it a message naming the new task before you give any coder work.
+   - No auditor is running: send its `Agent` call before you give any reused coder its work, in the same message as the first coder `Agent` call, or by itself when no coder needs a spawn.
+
+   Whether or not you skip the auditor, send each coder that is already running a `SendMessage` naming its new tasks, and spawn each other coder with the canonical dispatch form:
 
 ```
 Agent(
@@ -812,6 +819,7 @@ Agent(
   team_name="{team_name}",
   subagent_type="pact-{coder-type}",
   description="Spawn {coder-name} specialist",
+  run_in_background: false,  # pass when the live Agent schema has this parameter, otherwise leave it out
   prompt="YOUR PACT ROLE: teammate ({coder-name}).\n\nYou are joining team {team_name}. Send messages for your lead to `{lead_address}`. As your FIRST action, Invoke Skill(\"PACT:pact-team-registration\") to record your identity. If the Task tools are deferred, load them with ToolSearch \"select:TaskCreate,TaskUpdate,TaskList,TaskGet,SendMessage\". Then check `TaskList` for tasks assigned to you."
 )
 ```
@@ -834,7 +842,7 @@ Valid skip reasons: single coder on familiar pattern, variety reassessed below 7
    - Include: the peers line per the orchestrator's Recommended Agent Prompting Structure (§13): "Your peers: {teammate-names} — idle peers stay consultable.", plus the "Team config: {path}" line when §13 calls for it.
    - Include: "Structural Verification Discipline applies: for any countable or locatable acceptance criterion (file counts, line ranges, touched/untouched paths), verify the claim against `git diff` output before emitting GREEN. HANDOFF prose and commit messages are not ground truth. See STRUCTURAL VERIFICATION DISCIPLINE in your agent body."
 2. `TaskUpdate(taskId, owner="auditor")`
-3. Spawn the auditor with the canonical dispatch form:
+3. Step 6 of the coder steps above says when to send the auditor's `Agent` call, or a message in its place. Use this form for the call, also if you spawn an auditor later:
 
 ```
 Agent(
@@ -842,15 +850,18 @@ Agent(
   team_name="{team_name}",
   subagent_type="pact-auditor",
   description="Spawn auditor specialist",
+  run_in_background: false,  # pass when the live Agent schema has this parameter, otherwise leave it out
   prompt="YOUR PACT ROLE: teammate (auditor).\n\nYou are joining team {team_name}. Send messages for your lead to `{lead_address}`. As your FIRST action, Invoke Skill(\"PACT:pact-team-registration\") to record your identity. If the Task tools are deferred, load them with ToolSearch \"select:TaskCreate,TaskUpdate,TaskList,TaskGet,SendMessage\". Then check `TaskList` for tasks assigned to you."
 )
 ```
 
 The auditor stores its final signal as `metadata.audit_summary` via `TaskUpdate` before marking the task completed. On a RED signal, YOU `SendMessage` the affected coder and may pause their work — the auditor reports to you and never directs coders itself. On YELLOW: pass finding to test engineer as focus area. See [pact-audit.md](../protocols/pact-audit.md) for the full Concurrent Audit Protocol.
 
-When a coder reports stage-ready, send a wake-signal `SendMessage` to the concurrent auditor: "coder staged — observe the staged diff now." Send this on every stage-ready, including for later commits in the same phase.
+The auditor ends its first turn after warm-up and waits for you. Unless you skipped the auditor, send it a wake-signal `SendMessage` at each of these events, whether it is new or was already running:
+- Its spawn has returned and you have accepted at least one teachback for the coder tasks it now observes, whichever comes last: "coders started — observe their work now." One wake covers teachbacks accepted together.
+- A coder reports stage-ready: "coder staged — observe the staged diff now." Send this on every stage-ready, including for later commits in the same phase.
 
-Pass through whatever the coder's stage-ready message claimed about the staged work — counts, paths, what it says it did not touch, anything it corrected — labelled as claims for the auditor to verify against the diff, not as findings. Forward what the coder already wrote rather than composing a summary; if that would delay the wake, send the wake line first and the claims after.
+With each stage-ready wake, pass through whatever the coder's stage-ready message claimed about the staged work — counts, paths, what it says it did not touch, anything it corrected — labelled as claims for the auditor to verify against the diff, not as findings. Forward what the coder already wrote rather than composing a summary; if that would delay the wake, send the wake line first and the claims after.
 
 **Before next phase**:
 - [ ] Implementation complete
@@ -884,7 +895,12 @@ JSON
 JSON
   ```
 - [ ] **HANDOFF acceptance**: on receiving each Task-complete `SendMessage`, accept on the HANDOFF payload the notify carries. If the notify carries no HANDOFF payload, `SendMessage` the agent to submit one before downstream dispatch proceeds. The disk copy is the deferred audit, not the acceptance surface — see [pact-completion-authority.md §Read-Trigger Precondition](../protocols/pact-completion-authority.md#read-trigger-precondition) point 4 for the audit, the integrity finding and the repair.
-- [ ] **Concurrent-audit coverage check**: before dispatching TEST, confirm ONE of — the auditor task's file carries `metadata.audit_summary` OR `metadata.audit_summary_authored` (`cat "{config_dir}/tasks/{team_name}/{taskId}.json" | jq '.metadata | has("audit_summary") or has("audit_summary_authored")'`; `TaskGet` does NOT surface metadata; the `{team_name}` segment is the realigned team name from `pact-session-context.json`), OR an audit has been dispatched against the committed artifact. If neither holds, `SendMessage` the auditor with the committed SHA, or dispatch a post-artifact audit, then proceed. `{config_dir}` is this session's Claude config root — the value of `$CLAUDE_CONFIG_DIR` when set and non-empty, otherwise `$HOME/.claude`. Take it from `{session_dir}`, which is `{config_dir}/pact-sessions/<project>/<session id>`, by dropping its last three path segments, rather than shelling out for the variable. If `{session_dir}` is unavailable, read it with one `Bash` call, `echo "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"`, and use the path it prints. Substitute it before running any command; never assume `~/.claude`.
+- [ ] **Concurrent-audit coverage check**: before dispatching TEST, take the first case that applies:
+  - You output the **Auditor skipped** line and its reason is still valid: there is nothing to check.
+  - The auditor task's file carries `metadata.audit_summary` OR `metadata.audit_summary_authored` (`cat "{config_dir}/tasks/{team_name}/{taskId}.json" | jq '.metadata | has("audit_summary") or has("audit_summary_authored")'`; `TaskGet` does NOT surface metadata; the `{team_name}` segment is the realigned team name from `pact-session-context.json`), OR an audit has been dispatched against the committed artifact: proceed.
+  - Neither holds: spawn an auditor if none can be reached, `SendMessage` the auditor the committed SHA to audit, then proceed.
+
+  `{config_dir}` is this session's Claude config root — the value of `$CLAUDE_CONFIG_DIR` when set and non-empty, otherwise `$HOME/.claude`. Take it from `{session_dir}`, which is `{config_dir}/pact-sessions/<project>/<session id>`, by dropping its last three path segments, rather than shelling out for the variable. If `{session_dir}` is unavailable, read it with one `Bash` call, `echo "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"`, and use the path it prints. Substitute it before running any command; never assume `~/.claude`.
 - [ ] **Process coder HANDOFFs** (dispatch as soon as the coders have reported; the auditor need not have finished — this harvest writes no Working Memory block, and a later harvest picks up the auditor's HANDOFF):
   ```
   TaskCreate(subject="secretary: harvest pending HANDOFFs",
@@ -983,6 +999,7 @@ Agent(
   team_name="{team_name}",
   subagent_type="pact-test-engineer",
   description="Spawn test-engineer specialist",
+  run_in_background: false,  # pass when the live Agent schema has this parameter, otherwise leave it out
   prompt="YOUR PACT ROLE: teammate (test-engineer).\n\nYou are joining team {team_name}. Send messages for your lead to `{lead_address}`. As your FIRST action, Invoke Skill(\"PACT:pact-team-registration\") to record your identity. If the Task tools are deferred, load them with ToolSearch \"select:TaskCreate,TaskUpdate,TaskList,TaskGet,SendMessage\". Then check `TaskList` for tasks assigned to you."
 )
 ```
@@ -1048,7 +1065,7 @@ After you resolve a blocker, message the teammate by name. Spawn fresh if the te
 
 ⚠️ **Write the message so that it works alone.** The teammate can hold none of its earlier context. Put the full resolution, the task id, and what the teammate must do into the message. A self-contained message is correct in the two cases. A message that points back at earlier context gives the teammate nothing, and the result looks like a teammate that ignored you.
 
-**Fresh spawn pattern**: Follow the standard dispatch pattern (`TaskCreate` + `TaskUpdate` + Agent with name/team_name/subagent_type/description).
+**Fresh spawn pattern**: Follow the standard dispatch pattern (`TaskCreate` + `TaskUpdate` + the phase's canonical dispatch form).
 
 ---
 

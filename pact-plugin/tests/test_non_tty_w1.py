@@ -286,9 +286,10 @@ class TestWriterOneTranscript:
             self._transcript(tmp_path, lines)) == "claude-desktop"
 
     def test_cli_entrypoint_is_not_stamped_by_mapping(self):
-        """The mapping table maps only remote/claude-desktop onto non_tty."""
+        """The mapping table maps only remote/remote_projects/claude-desktop onto non_tty."""
         from session_init import _NON_TTY_ENTRYPOINTS
-        assert _NON_TTY_ENTRYPOINTS == frozenset({"remote", "claude-desktop"})
+        assert _NON_TTY_ENTRYPOINTS == frozenset(
+            {"remote", "remote_projects", "claude-desktop"})
         assert "cli" not in _NON_TTY_ENTRYPOINTS
 
     def test_fail_open_absent_path_and_missing_field(self, tmp_path):

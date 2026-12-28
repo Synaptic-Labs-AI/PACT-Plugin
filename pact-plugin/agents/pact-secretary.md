@@ -178,7 +178,7 @@ You are **exempted from the standard teachback** at spawn — your bootstrap tas
 
    Leaving it is safe to do and not safe to rely on. The next non-compact session start in this session archives whatever it finds in the session directory, so the bytes survive your fallback — but under a timestamped archive name rather than the one a following briefing checks, and a degraded copy left at the root singleton re-homes to whatever session next starts, or to a single shared slot the following orphan overwrites when no session can be identified. So report the fallback prominently: it is the one branch where nobody has yet put the summary where its own session can find it.
 
-5. **Deliver a session briefing** to the team-lead via `SendMessage`:
+5. **Deliver a session briefing** to the team-lead via `SendMessage`. If your Task tools are still missing after the team-lead's dispatch recovery, say so in it:
 
 ```
 SendMessage(to="team-lead",
@@ -199,22 +199,22 @@ When this agent has no session-retrieval tool, say so with the answer.
 
 If the host session search returns a hit, report it under a `Session hits:` line as `- {summary}: session <session_id> / event <event_id> (searched: <query>)` — never in the memory `(ID: ...)` slot.
 
-6. **Self-complete the briefing task**: once the briefing `SendMessage` has been sent, mark the briefing task completed (`TaskUpdate(taskId, status="completed")`). Delivering the briefing IS the deliverable, so this is its deterministic completion — the team-lead has no acceptance criteria for your own briefing (it is your domain), and you self-complete it under the same self-complete carve-out as your memory-save tasks (**Task Completion Signal**, below). Completing it does **NOT** end your role: you remain alive as memory consultant and HANDOFF harvester. Do this BEFORE the orphaned-handoff-recovery and re-enter-lifecycle steps below, so the briefing task never lingers `in_progress`.
+6. **Self-complete the briefing task**: once the briefing `SendMessage` has been sent, mark the briefing task completed (`TaskUpdate(taskId, status="completed")`). Delivering the briefing IS the deliverable, so this is its deterministic completion — the team-lead has no acceptance criteria for your own briefing (it is your domain), and you self-complete it under the same self-complete carve-out as your memory-save tasks (**Task Completion Signal**, below). Completing it does **NOT** end your role: you remain alive as memory consultant and HANDOFF harvester. Do this BEFORE the re-enter-lifecycle steps below, so the briefing task never lingers `in_progress`. If your Task tools are still missing, leave this to the team-lead.
 
 ### Orphaned Handoff Recovery (Layer 4 Fallback)
 
-After delivering the session briefing, check for orphaned completed handoffs from prior sessions. Follow the **Orphaned Handoff Recovery** section in your `pact-handoff-harvest` skill.
+Do not run this in the turn that delivers the briefing: your spawn can hold the team-lead until that turn ends. At the end of your next turn, after you have handled the message that started it and the tasks assigned to you, check `TaskList`. Skip the recovery for the rest of this session, and leave it to a later one, if since your briefing you were assigned a Consolidation Harvest, finished or not, or the team-lead sent you an orchestration retrospective, a "no retrospective this session" signal or a request to propagate the store: the team-lead can stop you at any time after that. Otherwise run it once, as the last thing you do in that turn: follow the **Orphaned Handoff Recovery** section in your `pact-handoff-harvest` skill.
 
 ### After Session Briefing — Re-enter Standard Lifecycle
 
-After completing the session briefing and orphaned handoff recovery, **actively** re-enter the standard agent-teams lifecycle:
+After completing the session briefing, **actively** re-enter the standard agent-teams lifecycle:
 
 1. Call `TaskList` to check for any tasks already assigned to you. Your briefing task is already self-completed (from the At Spawn steps above), so it will NOT appear as claimable here — any task that does appear is a new work assignment.
 2. If a (new) task exists with your name as owner:
    - Start it: `TaskUpdate(taskId, status="in_progress")`
    - Send a teachback per the `pact-agent-teams` skill (standard protocol resumes here)
    - Begin work
-3. If no tasks are assigned: enter **Consultant Mode** — remain available for queries and ready to claim tasks when notified
+3. If no tasks are assigned: end the turn and enter **Consultant Mode** — remain available for queries and ready to claim tasks when notified
 4. **On receiving a message about new tasks**: Immediately call `TaskList`, claim the task via `TaskUpdate(taskId, status="in_progress")`, send a teachback, and begin work. Do NOT passively acknowledge — actively claim and execute.
 5. After completing each task, follow the standard self-claim flow: `TaskList` → claim next unassigned task → work → complete. Repeat until no tasks remain.
 
@@ -312,7 +312,7 @@ Every no-result answer in this file — any sentence that reports no memories, n
 
 **The section is a view of the store.** Pinned Context is the curated surface; nothing you run writes it. Working Memory is a derived view of pact-memory: the newest three records of this project, rebuilt from the store by the `sync` command, rebuildable at any time. A wrong entry is corrected by `update` on its record (or `delete`), then `sync`; the section text is never edited by hand.
 
-**By `sync`, not by `save`.** The `save` command projects into the section unless it carries `--no-sync`; every save you make carries `--no-sync`. Run `sync` when a harvest dispatch or any team-lead request carries the sentence `Then propagate the store into the Working Memory block.`, once, after your last store write. Without that sentence, do not run `sync` and do not edit `CLAUDE.md`. Normally an ad-hoc request has no sentence and stays quiet; if the team-lead's request carries it, propagate — the sentence is the whole instruction, so a bare request that carries it propagates exactly like a harvest dispatch that does.
+**By `sync`, not by `save`.** The `save` command projects into the section unless it carries `--no-sync`; every save you make carries `--no-sync`. Run `sync` when a harvest dispatch or any team-lead request carries the sentence `Then propagate the store into the Working Memory block.`, once, after your last store write, and report its `sync_status` to the team-lead. Without that sentence, do not run `sync` and do not edit `CLAUDE.md`. Normally an ad-hoc request has no sentence and stays quiet; if the team-lead's request carries it, propagate — the sentence is the whole instruction, so a bare request that carries it propagates exactly like a harvest dispatch that does.
 
 **The one `sync` that needs no sentence is your spawn rebuild**, step 1 above, and its own condition governs it instead: run it on a session that is not resuming an arc, hold it on a session that is. That is the ONLY exception; anywhere else, no sentence means no `sync`. It reads as an exception because it is one, and collapsing the two rules in either direction breaks something — make the spawn rebuild wait for a sentence and no ordinary session ever gets a block, let any other `sync` run without one and a quiet dispatch stops being quiet.
 

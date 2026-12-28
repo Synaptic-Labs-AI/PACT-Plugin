@@ -80,17 +80,18 @@ def _run_main(tmp_path, monkeypatch, pact_context, transcript_path,
 
 
 class TestWriterOneWiringThroughMain:
+    @pytest.mark.parametrize("entrypoint", ["remote", "remote_projects"])
     def test_remote_transcript_persists_stamp_and_journals_entrypoint(
-            self, tmp_path, monkeypatch, pact_context):
+            self, tmp_path, monkeypatch, pact_context, entrypoint):
         persisted, events = _run_main(
             tmp_path, monkeypatch, pact_context,
-            _transcript(tmp_path, "remote"))
+            _transcript(tmp_path, entrypoint))
         assert persisted["harness"] == "non_tty", (
             "a remote entrypoint on the transcript MUST stamp the persisted "
             "context through the main() wiring"
         )
         start = next(e for e in events if e.get("type") == "session_start")
-        assert start.get("entrypoint") == "remote", (
+        assert start.get("entrypoint") == entrypoint, (
             "the raw entrypoint rides the session_start event as the "
             "post-mortem launcher diagnostic"
         )

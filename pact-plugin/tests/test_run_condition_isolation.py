@@ -7,6 +7,7 @@ Used by: the suite; the settings under test live in tests/conftest.py.
 """
 import os
 import re
+import signal
 import subprocess
 import uuid
 from pathlib import Path
@@ -77,6 +78,28 @@ class TestTheMergeGuardGitCachesAreClearedAroundEveryTest:
             "_reset_merge_guard_git_caches clear BEFORE the test is missing")
         # Fill both again; the class fixture checks they are cleared afterwards.
         assert all(_fill_merge_guard_caches(tmp_path))
+
+
+@pytest.fixture(scope="class")
+def _sigterm_handler_checked_around_the_test():
+    """Class scope tears this down after the function-scoped autouse restore."""
+    before = signal.getsignal(signal.SIGTERM)
+    yield
+    after = signal.getsignal(signal.SIGTERM)
+    signal.signal(signal.SIGTERM, before)
+    assert after is before, (
+        "the SIGTERM handler the test installed survived its teardown: the "
+        "_restore_sigterm_handler restore is missing")
+
+
+@pytest.mark.usefixtures("_sigterm_handler_checked_around_the_test")
+class TestTheSigtermHandlerIsRestoredAfterEveryTest:
+    def test_a_handler_a_test_installs_does_not_outlive_it(self):
+        def handler(_signum, _frame):
+            """Never called: only its installation matters."""
+
+        signal.signal(signal.SIGTERM, handler)
+        assert signal.getsignal(signal.SIGTERM) is handler
 
 
 def test_git_ignores_the_machine_system_config(tmp_path, monkeypatch):

@@ -71,25 +71,27 @@ PINS = [
     (RECOVERY, "adding to the task's description the line `pact-recovery: "
                "<session id>-<UTC time as YYYYMMDDTHHMMSS>`, where the session id "
                "is the last part of `{session_dir}`.", 1),
-    (RECOVERY, "If the spawn is refused, run `grep -rlF --include='*.json' "
+    (RECOVERY, "If it is refused, run `grep -rlF --include='*.json' "
                "'<that line>' {config_dir}/tasks/`. Each match is a task file, and "
                "its parent directory is a team. When nothing matches, or the matches "
                "sit in more than one directory, report that to the user and stop.", 1),
     (RECOVERY, "Otherwise run the realign command in step 2 with the name of the "
                "one matching directory; on a nonzero exit, report its reason to the "
-               "user and stop. Otherwise spawn the secretary, then continue from step "
-               "3 unless the command reported nothing to carry across.", 1),
+               "user and stop. Otherwise spawn the secretary. Then, if the command "
+               "reported nothing to carry across, the recovery is done; if not, "
+               "continue from step 3.", 1),
     (PROTOCOLS, "adding to the task's description the line `pact-recovery: "
                 "<session id>-<UTC time as YYYYMMDDTHHMMSS>`, where the session id "
                 "is the last part of `{session_dir}`.", 1),
-    (PROTOCOLS, "If the spawn is refused, run `grep -rlF --include='*.json' "
+    (PROTOCOLS, "If it is refused, run `grep -rlF --include='*.json' "
                 "'<that line>' {config_dir}/tasks/`. Each match is a task file, and "
                 "its parent directory is a team. When nothing matches, or the matches "
                 "sit in more than one directory, report that to the user and stop.", 1),
     (PROTOCOLS, "Otherwise run the realign command in step 2 with the name of the "
                 "one matching directory; on a nonzero exit, report its reason to the "
-                "user and stop. Otherwise spawn the secretary, then continue from step "
-                "3 unless the command reported nothing to carry across.", 1),
+                "user and stop. Otherwise spawn the secretary. Then, if the command "
+                "reported nothing to carry across, the recovery is done; if not, "
+                "continue from step 3.", 1),
     # Only the lead runs the realign command.
     (RECOVERY, "Only the lead runs this command; a teammate never does.", 1),
     (PROTOCOLS, "Only the lead runs this command; a teammate never does.", 1),
@@ -103,10 +105,10 @@ PINS = [
     # A realign from a team that never existed leaves nothing to carry.
     (RECOVERY, "If it reports nothing to carry across, the recovery is done.", 1),
     (PROTOCOLS, "If it reports nothing to carry across, the recovery is done.", 1),
-    (RECOVERY, "If a realign notice follows, continue from step 3; otherwise "
-               "the recovery is done.", 1),
-    (PROTOCOLS, "If a realign notice follows, continue from step 3; otherwise "
-                "the recovery is done.", 1),
+    (RECOVERY, "If this first spawn succeeds and a realign notice follows, continue "
+               "from step 3; if it succeeds and none follows, the recovery is done.", 1),
+    (PROTOCOLS, "If this first spawn succeeds and a realign notice follows, continue "
+                "from step 3; if it succeeds and none follows, the recovery is done.", 1),
     # Carry-across.
     (RECOVERY, "re-create in `{team_name}` with `TaskCreate` each one whose "
                "work is still in flight", 1),
