@@ -2339,7 +2339,6 @@ class TestStructuralPins:
             "lease_is_live",
             "parked_unanswered",
             "cap_counts",
-            "changed_paths_from_diff",
             "apply_check_paths",
             "render_digest",
         ):

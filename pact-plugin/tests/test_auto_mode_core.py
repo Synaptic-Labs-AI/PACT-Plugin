@@ -3304,8 +3304,8 @@ class TestDiffParsing:
             + "c" * 40
             + " A\0new.txt\0"
         )
-        assert auto_mode.changed_paths_from_diff(raw) == ["src/a.py", "new.txt"]
         files = auto_mode.parse_raw_diff(raw)
+        assert [entry["path"] for entry in files] == ["src/a.py", "new.txt"]
         assert files[0]["status"] == "M"
         assert files[1]["old_mode"] == "000000"
 
@@ -32438,3 +32438,838 @@ class TestRound53RemediationB:
             classes = self._classify("pnpm-lock.yaml", left, right)
             assert "major_updates" in classes, classes
             assert "unclassified" not in classes, classes
+
+
+class TestRound54Remediation:
+    def _classify(self, path, old, new):
+        return auto_mode.classify_boundary(
+            _content_facts(path, old, new), _policy()
+        )
+
+    def _lock9(self, body):
+        return "lockfileVersion: '9.0'\n" + body
+
+    def test_round54_a_bom_workspace_and_yarn_match_plain_utf8(self):
+        base = "packages:\n- 'packages/*'\ndependencies:\n  foo: ^1.0.0\n"
+        bom_block = "\ufeffdependencies:\n  foo: ^2.0.0\n"
+        plain_block = "dependencies:\n  foo: ^2.0.0\n"
+        assert auto_mode._parse_pnpm_workspace_content(
+            bom_block
+        ) == auto_mode._parse_pnpm_workspace_content(plain_block)
+        assert self._classify(
+            "pnpm-workspace.yaml", base, bom_block
+        ) == self._classify("pnpm-workspace.yaml", base, plain_block)
+        assert "major_updates" in self._classify(
+            "pnpm-workspace.yaml", base, bom_block
+        )
+        assert self._classify(
+            "pnpm-workspace.yaml", bom_block, base
+        ) == []
+        bom_catalog = "\ufeffcatalog:\n  foo: ^2.0.0\n"
+        assert auto_mode._parse_pnpm_workspace_content(
+            bom_catalog
+        ) == auto_mode._parse_pnpm_workspace_content(
+            "catalog:\n  foo: ^2.0.0\n"
+        )
+        assert "major_updates" in self._classify(
+            "pnpm-workspace.yaml", base, bom_catalog
+        )
+        for bom_text, plain_text in (
+            ("\ufeff{catalog: {foo: ^2.0.0}}\n", "{catalog: {foo: ^2.0.0}}\n"),
+            (
+                "\ufeff{dependencies: {foo: ^2.0.0}}\n",
+                "{dependencies: {foo: ^2.0.0}}\n",
+            ),
+            (
+                "\ufeff- dependencies:\n    foo: ^2.0.0\n",
+                "- dependencies:\n    foo: ^2.0.0\n",
+            ),
+        ):
+            assert auto_mode._parse_pnpm_workspace_content(
+                bom_text
+            ) == auto_mode._parse_pnpm_workspace_content(plain_text)
+            assert auto_mode._parse_pnpm_workspace_content(bom_text)[1] is True
+            assert self._classify(
+                "pnpm-workspace.yaml", bom_text, bom_text
+            ) == ["unclassified"]
+            assert self._classify(
+                "pnpm-workspace.yaml", base, bom_text
+            ) == ["unclassified"]
+
+        yarn_old = 'foo@^1.0.0:\n  version "1.0.0"\n'
+        yarn_new = 'foo@^2.0.0:\n  version "2.0.0"\n'
+        bom_yarn_old = "\ufeff" + yarn_old
+        bom_yarn_new = "\ufeff" + yarn_new
+        assert auto_mode._parse_yarn_content(
+            bom_yarn_old
+        ) == auto_mode._parse_yarn_content(yarn_old)
+        assert auto_mode._parse_yarn_content(
+            bom_yarn_new
+        ) == auto_mode._parse_yarn_content(yarn_new)
+        classes = self._classify("yarn.lock", yarn_old, bom_yarn_new)
+        assert "major_updates" in classes
+        assert "unclassified" not in classes
+        assert self._classify("yarn.lock", bom_yarn_new, bom_yarn_new) == []
+        assert auto_mode._parse_manifest_content(
+            '\ufeff{"dependencies":{"foo":"^2.0.0"}}', "npm"
+        ) == auto_mode._parse_manifest_content(
+            '{"dependencies":{"foo":"^2.0.0"}}', "npm"
+        )
+        assert (
+            auto_mode._parse_pnpm_workspace_content(
+                "\ufeff\ufeff{dependencies: {foo: ^2.0.0}}\n"
+            )[1]
+            is True
+        )
+        assert (
+            auto_mode._parse_pnpm_workspace_content(
+                "---\n\ufeff{dependencies: {foo: ^2.0.0}}\n"
+            )[1]
+            is True
+        )
+        assert (
+            auto_mode._parse_yarn_content(
+                '\ufeff\ufefffoo@^2.0.0:\n  version "2.0.0"\n'
+            )[1]
+            is True
+        )
+
+    def test_round54_a_workspace_merge_and_anchor_fail_closed(self):
+        clean = "dependencies:\n  foo: ^1.0.0\n"
+        bad_docs = {
+            "merge": (
+                "base: &b\n"
+                "  dependencies:\n"
+                "    foo: ^2.0.0\n"
+                "<<: *b\n"
+            ),
+            "anchor": "base: &b\n  dependencies:\n    foo: ^1.0.0\n",
+            "nested_anchor": (
+                "unrelated:\n"
+                "  nested: &b\n"
+                "    dependencies:\n"
+                "      foo: ^2.0.0\n"
+            ),
+            "alias": "base: *b\n",
+            "tag": "base: !tag\n",
+            "merge_only": "<<: *b\n",
+            "flow_alias": "base: {dependencies: *b}\n",
+        }
+        for label, text in bad_docs.items():
+            assert auto_mode._parse_pnpm_workspace_content(text)[1] is True, label
+            assert self._classify(
+                "pnpm-workspace.yaml", text, text
+            ) == ["unclassified"], label
+            for left, right in ((clean, text), (text, clean)):
+                classes = self._classify("pnpm-workspace.yaml", left, right)
+                assert "unclassified" in classes, (label, classes)
+        for text in (
+            "foo: bar\n",
+            'foo: "a & b"\n',
+            "packages:\n  - 'packages/*'\n",
+            "onlyBuiltDependencies:\n- esbuild\n",
+        ):
+            assert auto_mode._parse_pnpm_workspace_content(text)[1] is False, text
+            assert self._classify("pnpm-workspace.yaml", text, text) == [], text
+
+    def test_round54_s2_git_ref_option_terminators(self, monkeypatch):
+        calls = []
+
+        class Result:
+            def __init__(self, returncode=1, stdout=b""):
+                self.returncode = returncode
+                self.stdout = stdout
+                self.stderr = b""
+
+        monkeypatch.setattr(auto_mode, "_has_commit", lambda repo, sha: False)
+
+        def fake_git(repo, args, **kwargs):
+            calls.append(list(args))
+            if args[0] == "rev-parse":
+                return Result(0, "a" * 40 + "\n" if kwargs.get("text") else b"")
+            if args[0] == "show":
+                return Result(0, b"policy")
+            return Result(1)
+
+        monkeypatch.setattr(auto_mode, "_git", fake_git)
+        with pytest.raises(auto_mode.FactError):
+            auto_mode._ensure_commit_local(
+                Path("."), "a" * 40, "--upload-pack=echo"
+            )
+        assert [
+            "fetch",
+            "--no-tags",
+            "origin",
+            "--",
+            "--upload-pack=echo",
+        ] in calls
+
+        class Ctx:
+            repo = Path(".")
+
+        calls.clear()
+        with pytest.raises(auto_mode.FactError):
+            auto_mode._load_policy_ref(Ctx(), "--upload-pack=echo")
+        assert calls == []
+
+        monkeypatch.setattr(
+            auto_mode, "_parse_and_validate_policy", lambda *a, **k: {"ok": True}
+        )
+        calls.clear()
+        assert auto_mode._load_policy_ref(Ctx(), "main") == {"ok": True}
+        flat = [arg for call in calls for arg in call]
+        assert "--end-of-options" in flat
+        assert all(
+            "--upload-pack=echo" not in call for call in calls
+        )
+
+    def test_round54_n4_requirements_inline_options(self):
+        accepted = (
+            ("flask==2.0.1 --hash=sha256:abc", [("flask", "2.0.1")]),
+            (
+                "flask==2.0.1 --hash=sha256:abc --hash=sha256:def",
+                [("flask", "2.0.1")],
+            ),
+            (
+                "flask==2.0.1 --global-option=--build-option",
+                [("flask", "2.0.1")],
+            ),
+            (
+                "flask==2.0.1 --install-option --prefix=/x",
+                [("flask", "2.0.1")],
+            ),
+            (
+                "flask==2.0.1 ; python_version >= '3.8' --hash=sha256:abc",
+                [("flask", "2.0.1")],
+            ),
+        )
+        for line, expected in accepted:
+            assert auto_mode._parse_manifest_line(line, "requirements") == (
+                expected,
+                True,
+            ), line
+            assert auto_mode._parse_requirement_item(line) == (expected, True), line
+        for line in (
+            "flask==2.0.1 --hash=",
+            "flask==2.0.1 --unknown=1",
+            "flask==2.0.1 --hash sha256:abc",
+            "flask==2.0.1 --hash=sha256:abc garbage",
+            "flask==2.0.1 --global-option",
+        ):
+            assert auto_mode._parse_manifest_line(line, "requirements") == (
+                [],
+                False,
+            ), line
+            assert auto_mode._parse_requirement_item(line) == ([], False), line
+        pairs, bad = auto_mode._parse_manifest_content(
+            "flask==2.0.1 --hash=sha256:abc\n", "requirements"
+        )
+        assert bad is False and pairs["flask"] == ["2.0.1"]
+        wrapped_pairs, wrapped_bad = auto_mode._parse_manifest_content(
+            "flask==2.0.1 \\\n    --hash=sha256:abc\n", "requirements"
+        )
+        assert wrapped_bad is False and wrapped_pairs["flask"] == ["2.0.1"]
+        classes = self._classify(
+            "requirements.txt",
+            "flask==2.0.0 --hash=sha256:a\n",
+            "flask==3.0.0 --hash=sha256:b\n",
+        )
+        assert "major_updates" in classes
+        assert "unclassified" not in classes
+        assert (
+            self._classify(
+                "requirements.txt",
+                "flask==2.0.1 --hash=sha256:a\n",
+                "flask==2.0.1 --hash=sha256:b\n",
+            )
+            == []
+        )
+        malformed = self._classify(
+            "requirements.txt",
+            "flask==2.0.1 --hash=sha256:abc\n",
+            "flask==2.0.1 --hash=\n",
+        )
+        assert "unclassified" in malformed
+
+    def test_round54_f54_2_block_meta_child_balance(self):
+        prefix = "packages:\n  foo@1.0.0:\n    dependenciesMeta:\n      bar:\n        injected: "
+        good = self._lock9(prefix + "true\n")
+        for value in ("[x", "{a: [x"):
+            text = self._lock9(prefix + value + "\n")
+            assert auto_mode._parse_pnpm_content(text)[1] is True, value
+            assert self._classify(
+                "pnpm-lock.yaml", text, text
+            ) == ["unclassified"], value
+            for left, right in ((good, text), (text, good)):
+                classes = self._classify("pnpm-lock.yaml", left, right)
+                assert "unclassified" in classes, (value, classes)
+        valid_list = self._lock9(prefix + "[x]\n")
+        assert auto_mode._parse_pnpm_content(valid_list)[1] is False
+        assert self._classify("pnpm-lock.yaml", valid_list, valid_list) == []
+        snapshot_bad = self._lock9(
+            "snapshots:\n  foo@1.0.0:\n    dependenciesMeta:\n"
+            "      bar:\n        injected: [x\n"
+        )
+        assert auto_mode._parse_pnpm_content(snapshot_bad)[1] is True
+        assert self._classify(
+            "pnpm-lock.yaml", snapshot_bad, snapshot_bad
+        ) == ["unclassified"]
+
+
+class TestRound54RemediationB:
+    def _classify(self, path, old, new):
+        return auto_mode.classify_boundary(
+            _content_facts(path, old, new), _policy()
+        )
+
+    def _lock9(self, body):
+        return "lockfileVersion: '9.0'\n" + body
+
+    def test_round54_b_bom_workspace_yarn_semantic_controls(self):
+        clean_block = (
+            "packages:\n"
+            "- 'packages/*'\n"
+            "dependencies:\n"
+            "  foo: ^1.0.0\n"
+        )
+        bom_block = "\ufeff" + clean_block
+        assert auto_mode._parse_pnpm_workspace_content(
+            bom_block
+        ) == auto_mode._parse_pnpm_workspace_content(clean_block)
+        pairs, bad = auto_mode._parse_pnpm_workspace_content(bom_block)
+        assert bad is False and pairs == {"foo": ["1.0.0"]}
+        bump = bom_block.replace("^1.0.0", "^1.0.1")
+        for left, right in ((bom_block, bump), (bump, bom_block)):
+            assert self._classify("pnpm-workspace.yaml", left, right) == []
+        major = bom_block.replace("^1.0.0", "^2.0.0")
+        for left in (bom_block, clean_block):
+            classes = self._classify("pnpm-workspace.yaml", left, major)
+            assert "major_updates" in classes, classes
+            assert "unclassified" not in classes, classes
+
+        indented = (
+            "\ufeffpackages:\n"
+            "  - 'packages/*'\n"
+            "dependencies:\n"
+            "  foo: ^1.0.0\n"
+        )
+        indented_plain = indented[1:]
+        assert auto_mode._parse_pnpm_workspace_content(
+            indented
+        ) == auto_mode._parse_pnpm_workspace_content(indented_plain)
+        assert auto_mode._parse_pnpm_workspace_content(indented)[1] is False
+        assert (
+            self._classify(
+                "pnpm-workspace.yaml",
+                indented,
+                indented.replace("^1.0.0", "^1.0.1"),
+            )
+            == []
+        )
+
+        catalog = "\ufeffcatalog:\n  foo: ^1.0.0\n"
+        assert auto_mode._parse_pnpm_workspace_content(
+            catalog
+        ) == auto_mode._parse_pnpm_workspace_content(catalog[1:])
+        assert auto_mode._parse_pnpm_workspace_content(catalog)[1] is False
+        classes = self._classify(
+            "pnpm-workspace.yaml",
+            catalog,
+            catalog.replace("^1.0.0", "^2.0.0"),
+        )
+        assert classes == ["major_updates"], classes
+
+        for bom_text, plain_text in (
+            (
+                "\ufeff{dependencies: {foo: ^2.0.0}}\n",
+                "{dependencies: {foo: ^2.0.0}}\n",
+            ),
+            (
+                "\ufeff{catalog: {foo: ^2.0.0}}\n",
+                "{catalog: {foo: ^2.0.0}}\n",
+            ),
+            (
+                "\ufeff- dependencies:\n    foo: ^2.0.0\n",
+                "- dependencies:\n    foo: ^2.0.0\n",
+            ),
+        ):
+            assert auto_mode._parse_pnpm_workspace_content(
+                bom_text
+            ) == auto_mode._parse_pnpm_workspace_content(plain_text)
+            assert auto_mode._parse_pnpm_workspace_content(bom_text)[1] is True
+            assert self._classify(
+                "pnpm-workspace.yaml", bom_text, bom_text
+            ) == ["unclassified"]
+            for left, right in (
+                (clean_block, bom_text),
+                (bom_text, clean_block),
+            ):
+                assert "unclassified" in self._classify(
+                    "pnpm-workspace.yaml", left, right
+                )
+
+        assert (
+            auto_mode._parse_pnpm_workspace_content(
+                "\ufeff\ufeffdependencies:\n  foo: ^1.0.0\n"
+            )[1]
+            is True
+        )
+        assert (
+            auto_mode._parse_pnpm_workspace_content(
+                "---\n\ufeffdependencies:\n  foo: ^1.0.0\n"
+            )[1]
+            is True
+        )
+
+        berry = (
+            '"foo@npm:1.0.0":\n'
+            "  version: 1.0.0\n"
+            '  resolution: "foo@npm:1.0.0"\n'
+            "  checksum: 10/abc\n"
+            '"bar@npm:2.0.0":\n'
+            "  version: 2.0.0\n"
+            '  resolution: "bar@npm:2.0.0"\n'
+            "  checksum: 10/def\n"
+        )
+        bom_berry = "\ufeff" + berry
+        assert auto_mode._parse_yarn_content(
+            bom_berry
+        ) == auto_mode._parse_yarn_content(berry)
+        pairs, bad = auto_mode._parse_yarn_content(bom_berry)
+        assert bad is False
+        assert pairs == {"foo": ["1.0.0"], "bar": ["2.0.0"]}
+        assert self._classify("yarn.lock", bom_berry, bom_berry) == []
+        clean_bump = bom_berry.replace("1.0.0", "1.0.1").replace(
+            "2.0.0", "2.0.1"
+        )
+        for left, right in (
+            (bom_berry, clean_bump),
+            (clean_bump, bom_berry),
+        ):
+            assert self._classify("yarn.lock", left, right) == []
+        major_berry = bom_berry.replace("1.0.0", "3.0.0").replace(
+            "2.0.0", "4.0.0"
+        )
+        classes = self._classify("yarn.lock", bom_berry, major_berry)
+        assert "major_updates" in classes, classes
+        assert "unclassified" not in classes, classes
+
+        v1 = (
+            'foo@^1.0.0:\n'
+            '  version "1.0.0"\n'
+            '  resolved "https://r.example/foo-1.0.0.tgz"\n'
+            "  dependencies:\n"
+            '    bar "^1.0.0"\n'
+        )
+        bom_v1 = "\ufeff" + v1
+        assert auto_mode._parse_yarn_content(
+            bom_v1
+        ) == auto_mode._parse_yarn_content(v1)
+        assert auto_mode._parse_yarn_content(bom_v1)[1] is False
+        assert self._classify("yarn.lock", v1, bom_v1) == []
+        assert (
+            auto_mode._parse_yarn_content(
+                '\ufeff\ufefffoo@^2.0.0:\n  version "2.0.0"\n'
+            )[1]
+            is True
+        )
+        assert (
+            auto_mode._parse_yarn_content(
+                'foo@^1.0.0:\n  version "1.0.0"\n'
+                '\ufeffbar@^2.0.0:\n  version "2.0.0"\n'
+            )[1]
+            is True
+        )
+
+    def test_round54_b_workspace_anchor_merge_nested_controls(self):
+        clean = "dependencies:\n  foo: ^1.0.0\n"
+        for text in (
+            "workspaceExtras:\n  note: R&D\n  path: packages/*\n",
+            'workspaceExtras:\n  quoted: "a & b *c !d"\n',
+            "workspaceExtras:\n  - 'packages/*'\n",
+            "workspaceExtras:\n  ratio: a*b!c&d\n",
+            "onlyBuiltDependencies:\n- esbuild\n",
+        ):
+            assert auto_mode._parse_pnpm_workspace_content(text)[1] is False, text
+            assert self._classify("pnpm-workspace.yaml", text, text) == [], text
+
+        bad_docs = {
+            "merge": (
+                "base: &b\n"
+                "  dependencies:\n"
+                "    foo: ^2.0.0\n"
+                "<<: *b\n"
+            ),
+            "merge-only": "<<: *b\n",
+            "merge-flow-value": "<<: {foo: ^2.0.0}\n",
+            "merge-quoted-alias": '<<: "*b"\n',
+            "nested-merge": "workspaceExtras:\n  <<: *b\n",
+            "nested-merge-flow-value": (
+                "workspaceExtras:\n  <<: {foo: ^2.0.0}\n"
+            ),
+            "sequence-merge": "workspaceExtras:\n  - <<: *b\n",
+            "sequence-merge-flow-value": (
+                "workspaceExtras:\n  - <<: {foo: ^2.0.0}\n"
+            ),
+            "bom-merge": "\ufeff<<: *b\n",
+            "value-anchor": "custom: &anchor value\n",
+            "value-alias": "custom: *alias\n",
+            "value-tag": "custom: !tag value\n",
+            "value-verbatim-tag": "custom: !<tag:yaml.org,2002:str> value\n",
+            "flow-alias": "custom: {dependencies: *b}\n",
+            "flow-list-alias": "custom: [a, *b]\n",
+            "inline-anchor": "custom: {a: &x 1}\n",
+            "mid-value-anchor": "custom: foo &bar\n",
+            "nested-anchor": "custom:\n  nested: &n\n    leaf: value\n",
+            "nested-alias": "custom:\n  nested:\n    leaf: *n\n",
+            "nested-tag": "custom:\n  nested:\n    leaf: !tag value\n",
+            "sequence-anchor": "custom:\n  - &a value\n",
+            "sequence-alias": "custom:\n  - *a\n",
+            "sequence-tag": "custom:\n  - !tag value\n",
+        }
+        for label, text in bad_docs.items():
+            assert auto_mode._parse_pnpm_workspace_content(text)[1] is True, label
+            assert self._classify(
+                "pnpm-workspace.yaml", text, text
+            ) == ["unclassified"], label
+            for left, right in ((clean, text), (text, clean)):
+                classes = self._classify("pnpm-workspace.yaml", left, right)
+                assert "unclassified" in classes, (label, classes)
+
+    def test_round54_b_git_ref_fetch_and_policy_ref_argv(self, monkeypatch):
+        calls = []
+
+        class Result:
+            def __init__(self, returncode=1, stdout=b""):
+                self.returncode = returncode
+                self.stdout = stdout
+                self.stderr = b""
+
+        class Ctx:
+            repo = Path(".")
+
+        # _ensure_commit_local success path: the ref fetch is option-terminated.
+        has_commit_seq = [False, False, True]
+
+        def fake_has_commit(repo, sha):
+            return has_commit_seq.pop(0) if has_commit_seq else False
+
+        def fake_git(repo, args, **kwargs):
+            calls.append(list(args))
+            if args[0] == "fetch" and "--" in args:
+                return Result(0)
+            if args[0] == "fetch":
+                return Result(1)
+            if args == ["rev-parse", "FETCH_HEAD"]:
+                return Result(0, "a" * 40 + "\n")
+            raise AssertionError(args)
+
+        monkeypatch.setattr(auto_mode, "_has_commit", fake_has_commit)
+        monkeypatch.setattr(auto_mode, "_git", fake_git)
+        auto_mode._ensure_commit_local(Path("."), "a" * 40, "--upload-pack=echo")
+        assert calls == [
+            ["fetch", "--no-tags", "origin", "a" * 40],
+            ["fetch", "--no-tags", "origin", "--", "--upload-pack=echo"],
+            ["rev-parse", "FETCH_HEAD"],
+        ], calls
+
+        # _ensure_commit_local failure path still option-terminates and fails closed.
+        calls.clear()
+        monkeypatch.setattr(auto_mode, "_has_commit", lambda repo, sha: False)
+        monkeypatch.setattr(
+            auto_mode, "_git", lambda repo, args, **kwargs: (
+                calls.append(list(args)) or Result(1)
+            )
+        )
+        with pytest.raises(auto_mode.FactError) as excinfo:
+            auto_mode._ensure_commit_local(Path("."), "b" * 40, "main")
+        assert excinfo.value.code == "ref_unreadable"
+        assert calls == [
+            ["fetch", "--no-tags", "origin", "b" * 40],
+            ["fetch", "--no-tags", "origin", "--", "main"],
+        ], calls
+
+        # _load_policy_ref rejects empty or leading-dash refs before git runs.
+        calls.clear()
+
+        def recording_git(repo, args, **kwargs):
+            calls.append(list(args))
+            raise AssertionError(args)
+
+        monkeypatch.setattr(auto_mode, "_git", recording_git)
+        for bad_ref in ("", "   ", "-", "--upload-pack=echo", " -x"):
+            with pytest.raises(auto_mode.FactError) as excinfo:
+                auto_mode._load_policy_ref(Ctx(), bad_ref)
+            assert excinfo.value.code == "policy_unreadable"
+        assert calls == []
+
+        # _load_policy_ref valid ref uses --end-of-options on each git call.
+        calls.clear()
+
+        def policy_git(repo, args, **kwargs):
+            calls.append(list(args))
+            if args[0] == "rev-parse":
+                return Result(
+                    0,
+                    "a" * 40 + "\n" if kwargs.get("text") else b"",
+                )
+            if args[0] == "show":
+                return Result(0, b"schema_version = 1\n")
+            raise AssertionError(args)
+
+        observed = {}
+
+        def fake_parse(text, sha, tip, source):
+            observed.update(
+                text=text, sha=sha, tip=tip, source=source
+            )
+            return {"effective": {"ok": True}, "policy_sha": sha}
+
+        monkeypatch.setattr(auto_mode, "_git", policy_git)
+        monkeypatch.setattr(
+            auto_mode, "_parse_and_validate_policy", fake_parse
+        )
+        result = auto_mode._load_policy_ref(Ctx(), "main")
+        assert result["effective"] == {"ok": True}
+        expected_policy = f"main:{auto_mode.PINNED_POLICY_PATH}"
+        assert calls == [
+            ["rev-parse", "--verify", "--end-of-options", "main^{commit}"],
+            ["rev-parse", "--verify", "--end-of-options", expected_policy],
+            ["show", "--end-of-options", expected_policy],
+        ], calls
+        assert observed["source"] == "ref:main"
+        assert observed["sha"] == "a" * 40
+        assert observed["tip"] == "a" * 40
+
+    def test_round54_b_pip_compile_inline_options_bounds_and_classify(self):
+        accepted = (
+            "flask==2.0.1 --hash=sha256:abc",
+            "flask==2.0.1 --hash=sha256:abc --hash=sha256:def",
+            "flask==2.0.1 --global-option=--build-option",
+            "flask==2.0.1 --global-option --no-binary",
+            "flask==2.0.1 --install-option=--prefix=/x",
+            "flask==2.0.1 --install-option --prefix=/x",
+            "flask==2.0.1 --hash=sha256:abc ; python_version >= '3.8'",
+        )
+        for line in accepted:
+            pairs, ok = auto_mode._parse_manifest_line(line, "requirements")
+            assert ok is True and pairs == [("flask", "2.0.1")], line
+            assert auto_mode._parse_requirement_item(line) == (
+                [("flask", "2.0.1")],
+                True,
+            ), line
+        url_line = "foo @ https://example.com/foo.whl --hash=sha256:abc"
+        assert auto_mode._parse_manifest_line(url_line, "requirements") == (
+            [("foo", None)],
+            True,
+        )
+        assert auto_mode._parse_requirement_item(url_line) == (
+            [("foo", None)],
+            True,
+        )
+
+        malformed = (
+            "flask==2.0.1 --hash",
+            "flask==2.0.1 --hash=",
+            "flask==2.0.1 --hash sha256:abc",
+            "flask==2.0.1 --hash=sha256:abc --hash",
+            "flask==2.0.1 --hash=sha256:abc extra",
+            "flask==2.0.1 --global-option",
+            "flask==2.0.1 --global-option=",
+            "flask==2.0.1 --install-option",
+            "flask==2.0.1 --install-option=",
+            "flask==2.0.1 --no-binary=:all:",
+        )
+        for line in malformed:
+            assert auto_mode._parse_manifest_line(line, "requirements") == (
+                [],
+                False,
+            ), line
+            assert auto_mode._parse_requirement_item(line) == ([], False), line
+
+        pairs, bad = auto_mode._parse_manifest_content(
+            "flask==2.0.1 --hash=sha256:abc\n"
+            "werkzeug==3.0.1 --hash=sha256:def\n",
+            "requirements",
+        )
+        assert bad is False
+        assert pairs["flask"] == ["2.0.1"]
+        assert pairs["werkzeug"] == ["3.0.1"]
+
+        old_inline = "flask==2.0.1 --hash=sha256:aaa\n"
+        patch_inline = "flask==2.0.2 --hash=sha256:bbb\n"
+        major_inline = "flask==3.0.0 --hash=sha256:ccc\n"
+        for left, right in (
+            (old_inline, patch_inline),
+            (patch_inline, old_inline),
+        ):
+            assert self._classify("requirements.txt", left, right) == []
+        for left, right in (
+            (old_inline, old_inline.replace("aaa", "zzz")),
+            (old_inline.replace("aaa", "zzz"), old_inline),
+        ):
+            assert self._classify("requirements.txt", left, right) == []
+        classes = self._classify("requirements.txt", old_inline, major_inline)
+        assert "major_updates" in classes, classes
+        assert "unclassified" not in classes, classes
+
+        classes = self._classify(
+            "requirements.txt",
+            old_inline,
+            "flask==2.0.1 --hash=\n",
+        )
+        assert "unclassified" in classes, classes
+        classes = self._classify(
+            "requirements.txt",
+            "flask==2.0.1 --hash=\n",
+            old_inline,
+        )
+        assert "unclassified" in classes, classes
+
+        wrapped_old = "flask==2.0.1 \\\n    --hash=sha256:aaa\n"
+        wrapped_patch = "flask==2.0.2 \\\n    --hash=sha256:aaa\n"
+        wrapped_major = "flask==3.0.0 \\\n    --hash=sha256:aaa\n"
+        wrapped_hash_change = "flask==2.0.1 \\\n    --hash=sha256:bbb\n"
+        pairs, bad = auto_mode._parse_manifest_content(
+            wrapped_old, "requirements"
+        )
+        assert bad is False and pairs["flask"] == ["2.0.1"]
+        for left, right in (
+            (wrapped_old, wrapped_patch),
+            (wrapped_patch, wrapped_old),
+        ):
+            assert self._classify("requirements.txt", left, right) == []
+        for left, right in (
+            (wrapped_old, wrapped_hash_change),
+            (wrapped_hash_change, wrapped_old),
+        ):
+            classes = self._classify("requirements.txt", left, right)
+            assert "major_updates" in classes, classes
+            assert "unclassified" not in classes, classes
+        classes = self._classify("requirements.txt", wrapped_old, wrapped_major)
+        assert "major_updates" in classes, classes
+        assert "unclassified" not in classes, classes
+        malformed_wrapped = "flask==2.0.1 \\\n    --hash=\n"
+        assert auto_mode._parse_manifest_content(
+            malformed_wrapped, "requirements"
+        )[1] is True
+        classes = self._classify(
+            "requirements.txt", wrapped_old, malformed_wrapped
+        )
+        assert "unclassified" in classes, classes
+
+    def test_round54_b_block_meta_child_balance_and_flow_controls(self):
+        def meta_block(section, field, value):
+            return self._lock9(
+                f"{section}:\n"
+                "  foo@1.0.0:\n"
+                f"    {field}:\n"
+                "      bar:\n"
+                f"        injected: {value}\n"
+            )
+
+        for section in ("packages", "snapshots"):
+            for field in ("dependenciesMeta", "peerDependenciesMeta"):
+                good = meta_block(section, field, "true")
+                assert auto_mode._parse_pnpm_content(good)[1] is False
+                assert self._classify("pnpm-lock.yaml", good, good) == []
+                for value in ("[x", "{a: [x", "[x}}"):
+                    bad = meta_block(section, field, value)
+                    assert auto_mode._parse_pnpm_content(bad)[1] is True, (
+                        section,
+                        field,
+                        value,
+                    )
+                    assert self._classify(
+                        "pnpm-lock.yaml", bad, bad
+                    ) == ["unclassified"], (section, field, value)
+                    for left, right in ((good, bad), (bad, good)):
+                        classes = self._classify(
+                            "pnpm-lock.yaml", left, right
+                        )
+                        assert "unclassified" in classes, (
+                            section,
+                            field,
+                            value,
+                            classes,
+                        )
+                for value in ("[x]", "{a: [x]}"):
+                    valid = meta_block(section, field, value)
+                    assert auto_mode._parse_pnpm_content(valid)[1] is False, (
+                        section,
+                        field,
+                        value,
+                    )
+                    assert self._classify(
+                        "pnpm-lock.yaml", valid, valid
+                    ) == [], (section, field, value)
+
+        for field in ("dependenciesMeta", "peerDependenciesMeta"):
+            old = self._lock9(
+                "packages:\n"
+                "  foo@1.0.0:\n"
+                f"    {field}: {{bar: {{injected: true}}}}\n"
+            )
+            new = old.replace("injected: true", "injected: false")
+            assert self._classify("pnpm-lock.yaml", old, old) == []
+            for left, right in ((old, new), (new, old)):
+                classes = self._classify("pnpm-lock.yaml", left, right)
+                assert "major_updates" in classes, (field, classes)
+                assert "unclassified" not in classes, (field, classes)
+            malformed_flow = self._lock9(
+                "packages:\n"
+                "  foo@1.0.0:\n"
+                f"    {field}: {{bar: {{injected: [x}}}}\n"
+            )
+            assert auto_mode._parse_pnpm_content(malformed_flow)[1] is True
+            assert self._classify(
+                "pnpm-lock.yaml", malformed_flow, malformed_flow
+            ) == ["unclassified"]
+
+        block_old = self._lock9(
+            "snapshots:\n"
+            "  foo@1.0.0:\n"
+            "    peerDependenciesMeta:\n"
+            "      react:\n"
+            "        optional: false\n"
+        )
+        block_new = block_old.replace("optional: false", "optional: true")
+        assert self._classify("pnpm-lock.yaml", block_old, block_old) == []
+        for left, right in (
+            (block_old, block_new),
+            (block_new, block_old),
+        ):
+            classes = self._classify("pnpm-lock.yaml", left, right)
+            assert "major_updates" in classes, classes
+            assert "unclassified" not in classes, classes
+
+    def test_round54_b_dead_helpers_absent_and_unreferenced(self):
+        import re
+
+        helpers = (
+            "_matches_any",
+            "merge_ready_item_keys",
+            "job_reviewed_base",
+            "changed_paths_from_diff",
+            "_catalog_tables_have_major",
+            "_npm_link_targets",
+        )
+        script_text = Path(auto_mode.__file__).read_text(encoding="utf-8")
+        test_files = sorted(Path(__file__).parent.glob("test_*.py"))
+        for name in helpers:
+            assert not hasattr(auto_mode, name), name
+            token = re.compile(
+                r"(?<![A-Za-z0-9_])" + re.escape(name) + r"(?![A-Za-z0-9_])"
+            )
+            assert token.search(script_text) is None, name
+            reference = re.compile(
+                r"(?:auto_mode\.|from\s+auto_mode\s+import[^\n]*\b)"
+                + re.escape(name)
+                + r"\b"
+            )
+            hits = [
+                path.name
+                for path in test_files
+                if reference.search(path.read_text(encoding="utf-8"))
+            ]
+            assert hits == [], (name, hits)

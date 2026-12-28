@@ -820,10 +820,6 @@ def _path_has_control_chars(path: str) -> bool:
     return any(ord(char) < 0x20 or ord(char) == 0x7F for char in path)
 
 
-def _matches_any(globs, path: str) -> bool:
-    return any(glob_match(pattern, path) for pattern in globs)
-
-
 def _boundary_matches_any(globs, path: str) -> bool:
     return any(
         glob_match(pattern, path, case_insensitive=True) for pattern in globs
@@ -1229,15 +1225,26 @@ def _load_policy_live(ctx: "Context") -> dict:
 
 
 def _load_policy_ref(ctx: "Context", ref: str) -> dict:
+    if (
+        not isinstance(ref, str)
+        or not ref.strip()
+        or ref.lstrip().startswith("-")
+    ):
+        raise FactError("policy_unreadable", f"invalid policy ref {ref!r}")
     tip_proc = _git(
         ctx.repo,
-        ["rev-parse", "--verify", f"{ref}^{{commit}}"],
+        ["rev-parse", "--verify", "--end-of-options", f"{ref}^{{commit}}"],
         code="policy_unreadable",
         text=True,
     )
     sha_proc = _git(
         ctx.repo,
-        ["rev-parse", "--verify", f"{ref}:{PINNED_POLICY_PATH}"],
+        [
+            "rev-parse",
+            "--verify",
+            "--end-of-options",
+            f"{ref}:{PINNED_POLICY_PATH}",
+        ],
         code="policy_unreadable",
         text=True,
     )
@@ -1245,7 +1252,7 @@ def _load_policy_ref(ctx: "Context", ref: str) -> dict:
         raise FactError("policy_unreadable", f"policy or commit not found at ref {ref!r}")
     show = _git(
         ctx.repo,
-        ["show", f"{ref}:{PINNED_POLICY_PATH}"],
+        ["show", "--end-of-options", f"{ref}:{PINNED_POLICY_PATH}"],
         code="policy_unreadable",
     )
     if show.returncode != 0:
@@ -1547,10 +1554,6 @@ def merge_ready_prs_by_item(ledger: list[dict]) -> dict[str, list[int]]:
     return out
 
 
-def merge_ready_item_keys(ledger: list[dict]) -> set[str]:
-    return set(merge_ready_prs_by_item(ledger))
-
-
 def _valid_job_base(job: dict) -> str | None:
     base = job.get("base_sha")
     if isinstance(base, str):
@@ -1619,11 +1622,6 @@ def _resolve_pr_base(ledger: list[dict], pr: int):
     if base is not None:
         return base, None
     return None, "missing_recorded_base"
-
-
-def job_reviewed_base(ledger: list[dict], pr: int) -> str | None:
-    base, _reason = _resolve_pr_base(ledger, pr)
-    return base
 
 
 def unfinished_jobs(ledger: list[dict]) -> list[dict]:
@@ -3119,10 +3117,6 @@ def parse_numstat(text: str) -> dict[str, dict]:
     return out
 
 
-def changed_paths_from_diff(raw_diff_text: str) -> list[str]:
-    return [entry["path"] for entry in parse_raw_diff(raw_diff_text)]
-
-
 _C_ESCAPES = {
     "a": 7,
     "b": 8,
@@ -4135,6 +4129,41 @@ def _strip_requirement_comment(text: str) -> str:
     return re.sub(r"(?:^|\s)#.*$", "", text).strip()
 
 
+_REQUIREMENT_TRAILING_OPTION_RE = re.compile(
+    r"(?<!\S)--(?:hash|global-option|install-option)(?=\s|=|$)"
+)
+
+
+def _split_requirement_trailing_options(text: str):
+    """(requirement_text, ok) after validating trailing per-requirement options."""
+    match = _REQUIREMENT_TRAILING_OPTION_RE.search(text)
+    if match is None:
+        return text, True
+    head = text[: match.start()].rstrip()
+    if not head:
+        return text, True
+    tokens = text[match.start() :].split()
+    index = 0
+    while index < len(tokens):
+        token = tokens[index]
+        if token.startswith("--hash="):
+            if not token[len("--hash=") :]:
+                return text, False
+        elif token.startswith(
+            ("--global-option=", "--install-option=")
+        ):
+            if not token.split("=", 1)[1]:
+                return text, False
+        elif token in ("--global-option", "--install-option"):
+            if index + 1 >= len(tokens) or not tokens[index + 1]:
+                return text, False
+            index += 1
+        else:
+            return text, False
+        index += 1
+    return head, True
+
+
 def _strip_requirement_parens(spec: str) -> str:
     text = spec.strip()
     if len(text) < 2 or text[0] != "(" or text[-1] != ")":
@@ -4471,6 +4500,9 @@ def _parse_manifest_line(line: str, kind: str):
         if re.match(r"^-{1,2}[A-Za-z]", text):
             return [], True
         return [], False
+    text, inline_options_ok = _split_requirement_trailing_options(text)
+    if not inline_options_ok:
+        return [], False
     match = _REQ_URL_RE.match(text)
     if match:
         name = _python_dist_name(match.group(1))
@@ -4510,6 +4542,9 @@ def _is_effective_line(line: str) -> bool:
 def _manifest_pairs_for_lines(lines, kind: str):
     if kind not in _LINE_MANIFEST_KINDS:
         return {}, True
+    lines = list(lines)
+    if lines and isinstance(lines[0], str):
+        lines[0] = _strip_manifest_bom(lines[0])
     pairs: dict[str, list[str | None]] = (
         _DependencyPairs()
         if kind in ("requirements", "go_sum", "go_mod")
@@ -4623,6 +4658,13 @@ def _manifest_pairs_for_lines(lines, kind: str):
 
 
 _MAX_MANIFEST_BLOB_BYTES = 2 * 1024 * 1024
+
+
+def _strip_manifest_bom(text: str) -> str:
+    """Drop one leading UTF-8 BOM so a BOM-prefixed manifest parses as plain UTF-8."""
+    return text[1:] if text.startswith("\ufeff") else text
+
+
 _NPM_DEP_SECTIONS = (
     "dependencies",
     "devDependencies",
@@ -5429,13 +5471,6 @@ def _catalog_tables_comparison(old_value, new_value):
     if major:
         return True, False
     return False, unparseable
-
-
-def _catalog_tables_have_major(old_value, new_value) -> bool:
-    major, _unparseable = _catalog_tables_comparison(
-        old_value, new_value
-    )
-    return major
 
 
 def _specifier_versions_have_major(old_specifiers, new_specifiers) -> bool:
@@ -6887,6 +6922,9 @@ def _parse_requirement_item(item: str):
         if re.match(r"^-{1,2}[A-Za-z]", text):
             return [], True
         return [], False
+    text, inline_options_ok = _split_requirement_trailing_options(text)
+    if not inline_options_ok:
+        return [], False
     match = _REQ_URL_RE.match(text)
     if match:
         name = _python_dist_name(match.group(1))
@@ -6939,6 +6977,7 @@ def _npm_dollar_reference(spec) -> bool:
 
 
 def _parse_npm_content(text: str):
+    text = _strip_manifest_bom(text)
     try:
         doc = json.loads(text)
     except (json.JSONDecodeError, RecursionError, ValueError):
@@ -7325,10 +7364,6 @@ def _npm_link_entries(table: dict) -> dict[str, str]:
     return entries
 
 
-def _npm_link_targets(table: dict) -> set[str]:
-    return {target for target in _npm_link_entries(table).values() if target}
-
-
 def _npm_versioned_paths(table: dict) -> set[str]:
     paths: set[str] = set()
     for path, entry in table.items():
@@ -7361,6 +7396,7 @@ def _npm_lock_prior_context(text):
 
 
 def _parse_npm_lock_content(text: str, *, prior=None):
+    text = _strip_manifest_bom(text)
     try:
         doc = json.loads(text)
     except (json.JSONDecodeError, RecursionError, ValueError):
@@ -7694,6 +7730,7 @@ def _parse_npm_lock_content(text: str, *, prior=None):
 
 
 def _parse_cargo_content(text: str):
+    text = _strip_manifest_bom(text)
     try:
         doc = tomllib.loads(text)
     except (tomllib.TOMLDecodeError, ValueError, RecursionError):
@@ -7838,6 +7875,7 @@ def _parse_cargo_content(text: str):
 
 
 def _parse_cargo_lock_content(text: str):
+    text = _strip_manifest_bom(text)
     try:
         doc = tomllib.loads(text)
     except (tomllib.TOMLDecodeError, ValueError, RecursionError):
@@ -7959,8 +7997,9 @@ def _yarn_berry_source(value: str) -> str | None:
 
 
 def _parse_yarn_content(text: str):
+    text = _strip_manifest_bom(text)
     pairs = _DependencyPairs()
-    bad = False
+    bad = "\ufeff" in text
     state = {
         "name": None,
         "version": None,
@@ -9585,6 +9624,7 @@ def _pnpm_resolution_source(value: str) -> str | None:
 
 
 def _parse_pnpm_content(text: str):
+    text = _strip_manifest_bom(text)
     pairs = _DependencyPairs()
     bad = not _pnpm_lock_double_quoted_escapes_ok(text)
     section = None
@@ -10846,6 +10886,8 @@ def _parse_pnpm_content(text: str):
                         or child_key in package_meta_children_seen
                     ):
                         bad = True
+                    elif not _pnpm_resolution_balance_ok(value.strip()):
+                        bad = True
                     else:
                         package_meta_children_seen.add(child_key)
                         owner = current[0] if current and current[0] else ""
@@ -11140,6 +11182,45 @@ def _yaml_key_escape_bearing(content: str) -> bool:
     return "\\" in text.partition(":")[0]
 
 
+def _yaml_value_escape_bearing(content: str) -> bool:
+    """True when value text outside quotes carries a YAML anchor/alias/tag token."""
+    text = content.strip()
+    if not text:
+        return False
+    quote = None
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if quote == "'":
+            if char == "'":
+                if index + 1 < len(text) and text[index + 1] == "'":
+                    index += 2
+                    continue
+                quote = None
+            index += 1
+            continue
+        if quote == '"':
+            if char == "\\":
+                index += 2
+                continue
+            if char == '"':
+                quote = None
+            index += 1
+            continue
+        if char in ("'", '"'):
+            quote = char
+            index += 1
+            continue
+        if char in ("&", "*", "!"):
+            if index == 0:
+                return True
+            prev = text[index - 1]
+            if prev.isspace() or prev in "[{,:(" or prev == "-":
+                return True
+        index += 1
+    return False
+
+
 def _yaml_scalar_value(text: str):
     value = text.strip()
     if not value:
@@ -11225,8 +11306,9 @@ def _yaml_root_sequence_mapping_item(stripped: str) -> bool:
 
 
 def _parse_pnpm_workspace_content(text: str):
+    text = _strip_manifest_bom(text)
     entries = []
-    bad = not _pnpm_lock_double_quoted_escapes_ok(text)
+    bad = "\ufeff" in text or not _pnpm_lock_double_quoted_escapes_ok(text)
     for raw_line in text.splitlines():
         line, unterminated = _yaml_comment_stripped(raw_line)
         if unterminated:
@@ -11239,6 +11321,12 @@ def _parse_pnpm_workspace_content(text: str):
             bad = True
             continue
         if not leading and _yaml_root_sequence_mapping_item(stripped):
+            bad = True
+        pre_probe = (
+            stripped[1:].strip() if stripped.startswith("-") else stripped
+        )
+        pre_key, _pre_rest = _yaml_split_key_value(pre_probe)
+        if pre_key is not None and pre_key.strip() == "<<":
             bad = True
         entries.append((len(leading), stripped))
     pairs = _DependencyPairs()
@@ -11500,8 +11588,25 @@ def _parse_pnpm_workspace_content(text: str):
             section not in _PNPM_WORKSPACE_DEP_SECTIONS
             and section not in _PNPM_WORKSPACE_RESOLUTION_SECTIONS
         ):
-            if _yaml_key_escape_bearing(content) or "\\" in key:
+            if (
+                _yaml_key_escape_bearing(content)
+                or _yaml_value_escape_bearing(content)
+                or "\\" in key
+                or key.strip() == "<<"
+            ):
                 nonlocal_bad[0] = True
+            for inner_index in range(block_start, block_end):
+                _inner_indent, inner_content = entries[inner_index]
+                inner_key, _inner_rest = _yaml_split_key_value(inner_content)
+                if (
+                    _yaml_key_escape_bearing(inner_content)
+                    or _yaml_value_escape_bearing(inner_content)
+                    or (
+                        inner_key is not None
+                        and inner_key.strip() == "<<"
+                    )
+                ):
+                    nonlocal_bad[0] = True
             continue
         if rest:
             if rest == "{}" and block_start == block_end:
@@ -11696,6 +11801,7 @@ def _pyproject_index_table_identity(value):
 
 
 def _parse_toml_content(text: str):
+    text = _strip_manifest_bom(text)
     try:
         doc = tomllib.loads(text)
     except (tomllib.TOMLDecodeError, ValueError, RecursionError):
@@ -12038,6 +12144,7 @@ def _lock_artifact_url_identity(url) -> str | None:
 
 
 def _parse_poetry_lock_content(text: str, *, uv: bool = False):
+    text = _strip_manifest_bom(text)
     try:
         doc = tomllib.loads(text)
     except (tomllib.TOMLDecodeError, ValueError, RecursionError):
@@ -12261,6 +12368,7 @@ def _pipfile_source_table_identity(doc):
 
 
 def _parse_pipfile_lock_content(text: str):
+    text = _strip_manifest_bom(text)
     try:
         doc = json.loads(text)
     except (json.JSONDecodeError, RecursionError, ValueError):
@@ -12338,6 +12446,7 @@ def _parse_pipfile_lock_content(text: str):
 
 
 def _parse_pipfile_content(text: str):
+    text = _strip_manifest_bom(text)
     try:
         doc = tomllib.loads(text)
     except (tomllib.TOMLDecodeError, ValueError, RecursionError):
@@ -12426,7 +12535,9 @@ def _parse_manifest_content(text: str, kind: str, path: str | None = None, *, np
     if kind == "toml":
         return _parse_toml_content(text)
     if kind in _LINE_MANIFEST_KINDS:
-        return _manifest_pairs_for_lines(text.splitlines(), kind)
+        return _manifest_pairs_for_lines(
+            _strip_manifest_bom(text).splitlines(), kind
+        )
     return {}, True
 
 
@@ -12441,7 +12552,7 @@ def _analyse_manifest_content_pair(
     npm_prior = None
     if kind == "npm_lock":
         npm_prior = (
-            _npm_lock_prior_context(old_text)
+            _npm_lock_prior_context(_strip_manifest_bom(old_text))
             if isinstance(old_text, str)
             else ({}, set(), {}, set())
         )
@@ -12819,7 +12930,12 @@ def _ensure_commit_local(repo: Path, sha: str, ref_name: str | None = None) -> N
     if _has_commit(repo, sha):
         return
     if ref_name:
-        fetch = _git(repo, ["fetch", "--no-tags", "origin", ref_name], code="ref_unreadable", timeout=120)
+        fetch = _git(
+            repo,
+            ["fetch", "--no-tags", "origin", "--", ref_name],
+            code="ref_unreadable",
+            timeout=120,
+        )
         if fetch.returncode == 0:
             head = _git(repo, ["rev-parse", "FETCH_HEAD"], code="ref_unreadable", text=True)
             if head.returncode == 0 and head.stdout.strip() == sha and _has_commit(repo, sha):

@@ -81,11 +81,12 @@ STEP6_STATE_SPECIFIC_SENTENCE = (
     "`IN_PROGRESS`: `Overwrite anyway` / `Cancel`); otherwise, apply the reuse rule:"
 )
 STEP6_PLAN_LITERALS = (
-    "record the existing plan file's path with the same `job` call plus "
-    '`--stage planned --plan-path "<path>"` before parking',
+    "record the existing plan file's path first with the same `job` call plus "
+    '`--stage planned --plan-path "<path>"` when one can be recorded',
     STEP6_STATE_SPECIFIC_SENTENCE,
     "an unanswered parked item is skipped by `select` until the owner answers, and the answered run applies that answer first (or reuses the recorded plan when the answer matches no option)",
-    "park at row 1 only when no plan path can be recorded",
+    "park at row 1 at this checkpoint",
+    "park without recording only when no plan path can be found",
 )
 ROUND17_ROW5_LITERALS = (
     '**"comPACT (Recommended)"** only when variety is Low (4\u20136) and the work is a single domain',
@@ -114,7 +115,7 @@ ROW_SPECS = {
             "overwrite/rename/cancel",
         ),
         "answer": (
-            "**Park** only when no `plan_path` is available and none can be recorded",
+            "**Park** at this checkpoint when no owner answer decides the question: record the existing plan file's path first when one can be recorded, and park without recording only when no plan path can be found",
             "resumed job",
             "recorded plan path",
             "skips this question",
@@ -946,8 +947,8 @@ class TestRound3CommandPins:
         text = COMMAND.read_text(encoding="utf-8")
         assert _step6_duplicate_violations(text) == []
         literal = (
-            "record the existing plan file's path with the same `job` call plus "
-            '`--stage planned --plan-path "<path>"` before parking'
+            "record the existing plan file's path first with the same `job` call plus "
+            '`--stage planned --plan-path "<path>"` when one can be recorded'
         )
         assert literal in _numbered_step(text, 6)
         mutated = text.replace(literal, "", 1)
@@ -1096,8 +1097,8 @@ def _placeholder_rule_violations(text: str) -> list[str]:
 def _step6_duplicate_violations(text: str) -> list[str]:
     block = _numbered_step(text, 6).rstrip()
     problems: list[str] = []
-    if not block.endswith("park at row 1 only when no plan path can be recorded."):
-        problems.append("step 6 does not end at the row-1 sentence")
+    if not block.endswith("park without recording only when no plan path can be found."):
+        problems.append("step 6 does not end at the row-1 parking sentence")
     if block.count('--stage planned --plan-path "<path>"') != 2:
         problems.append("step 6 --plan-path count is not 2")
     if "Record the plan path with the same" in block:
@@ -1220,8 +1221,8 @@ class TestRound4CommandPins:
     def test_appending_duplicate_step6_sentence_reds_the_pin(self):
         text = COMMAND.read_text(encoding="utf-8")
         mutated = text.replace(
-            "park at row 1 only when no plan path can be recorded.\n",
-            "park at row 1 only when no plan path can be recorded. "
+            "park without recording only when no plan path can be found.\n",
+            "park without recording only when no plan path can be found. "
             "Record the plan path with the same `job` call plus "
             '`--stage planned --plan-path "<path>"`.\n',
             1,
