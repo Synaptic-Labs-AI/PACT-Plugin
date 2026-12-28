@@ -237,6 +237,15 @@ MAJOR_UPDATE_BASENAMES = frozenset(
     }
 )
 
+_RELEASE_PATHS_CASEFOLDED = frozenset(path.casefold() for path in RELEASE_PATHS)
+_MAJOR_UPDATE_EXACT_PATHS_CASEFOLDED = frozenset(
+    path.casefold() for path in MAJOR_UPDATE_EXACT_PATHS
+)
+_MAJOR_UPDATE_BASENAMES_CASEFOLDED = frozenset(
+    name.casefold() for name in MAJOR_UPDATE_BASENAMES
+)
+_PINNED_POLICY_PATH_CASEFOLDED = PINNED_POLICY_PATH.casefold()
+
 TEST_PATH_GLOBS = (
     "**/test_*.py",
     "**/*_test.py",
@@ -763,8 +772,11 @@ def _glob_regex_source(pattern: str) -> str:
     return "".join(regex_parts)
 
 
-def _glob_match_one(pattern: str, path: str) -> bool:
-    return re.match(_glob_regex_source(pattern), path, re.DOTALL) is not None
+def _glob_match_one(
+    pattern: str, path: str, *, case_insensitive: bool = False
+) -> bool:
+    flags = re.DOTALL | (re.IGNORECASE if case_insensitive else 0)
+    return re.match(_glob_regex_source(pattern), path, flags) is not None
 
 
 def _validate_glob_pattern(pattern: str) -> str | None:
@@ -789,8 +801,11 @@ def _validate_glob_list(globs, label: str) -> str | None:
     return None
 
 
-def glob_match(pattern: str, path: str) -> bool:
-    return any(_glob_match_one(expanded, path) for expanded in _brace_expand(pattern))
+def glob_match(pattern: str, path: str, *, case_insensitive: bool = False) -> bool:
+    return any(
+        _glob_match_one(expanded, path, case_insensitive=case_insensitive)
+        for expanded in _brace_expand(pattern)
+    )
 
 
 def _path_has_control_chars(path: str) -> bool:
@@ -802,8 +817,18 @@ def _matches_any(globs, path: str) -> bool:
     return any(glob_match(pattern, path) for pattern in globs)
 
 
+def _boundary_matches_any(globs, path: str) -> bool:
+    return any(
+        glob_match(pattern, path, case_insensitive=True) for pattern in globs
+    )
+
+
 def _is_test_path(path: str) -> bool:
-    return _matches_any(TEST_PATH_GLOBS, path)
+    return _boundary_matches_any(TEST_PATH_GLOBS, path)
+
+
+def _is_release_path(path: str) -> bool:
+    return path.casefold() in _RELEASE_PATHS_CASEFOLDED
 
 
 def _is_stack_dependency_path(path: str) -> bool:
@@ -837,8 +862,10 @@ def _is_stack_dependency_path(path: str) -> bool:
     )
 
 
-def _is_bench_task_fixture(path: str) -> bool:
+def _is_bench_task_fixture(path: str, *, case_insensitive: bool = False) -> bool:
     segments = path.split("/")
+    if case_insensitive:
+        segments = [segment.casefold() for segment in segments]
     return (
         len(segments) >= 5
         and segments[0] == "bench"
@@ -849,7 +876,11 @@ def _is_bench_task_fixture(path: str) -> bool:
     )
 
 
-def _is_requirements_manifest_basename(name: str) -> bool:
+def _is_requirements_manifest_basename(
+    name: str, *, case_insensitive: bool = False
+) -> bool:
+    if case_insensitive:
+        name = name.casefold()
     return (
         fnmatch.fnmatchcase(name, "*requirements*.txt")
         or fnmatch.fnmatchcase(name, "*requirements*.in")
@@ -858,30 +889,34 @@ def _is_requirements_manifest_basename(name: str) -> bool:
     )
 
 
-def _is_requirements_directory_manifest(path: str) -> bool:
+def _is_requirements_directory_manifest(
+    path: str, *, case_insensitive: bool = False
+) -> bool:
     if not isinstance(path, str):
         return False
     segments = path.split("/")
+    if case_insensitive:
+        segments = [segment.casefold() for segment in segments]
     if len(segments) < 2 or "requirements" not in segments[:-1]:
         return False
-    name = segments[-1]
+    name = path.rsplit("/", 1)[-1]
     if not name or not name.lower().endswith((".txt", ".in")):
         return False
     return bool(name[:-4].strip())
 
 
 def _is_major_update_manifest_basename(name: str) -> bool:
-    if _is_requirements_manifest_basename(name):
+    if _is_requirements_manifest_basename(name, case_insensitive=True):
         return True
-    return name in MAJOR_UPDATE_BASENAMES
+    return name.casefold() in _MAJOR_UPDATE_BASENAMES_CASEFOLDED
 
 
 def _is_major_update_manifest(path: str) -> bool:
-    if _is_bench_task_fixture(path):
+    if _is_bench_task_fixture(path, case_insensitive=True):
         return False
-    if path in MAJOR_UPDATE_EXACT_PATHS:
+    if path.casefold() in _MAJOR_UPDATE_EXACT_PATHS_CASEFOLDED:
         return True
-    if _is_requirements_directory_manifest(path):
+    if _is_requirements_directory_manifest(path, case_insensitive=True):
         return True
     name = path.rsplit("/", 1)[-1]
     return _is_major_update_manifest_basename(name)
@@ -3423,7 +3458,7 @@ def _version_from_spec(spec: str, *, pep440: bool = False):
 
 
 def _manifest_kind(path: str) -> str:
-    base = path.rsplit("/", 1)[-1]
+    base = path.rsplit("/", 1)[-1].casefold()
     if base == "go.mod":
         return "go_mod"
     if base == "go.sum":
@@ -3432,9 +3467,9 @@ def _manifest_kind(path: str) -> str:
         return "npm"
     if base in ("package-lock.json", "npm-shrinkwrap.json"):
         return "npm_lock"
-    if base == "Cargo.toml":
+    if base == "cargo.toml":
         return "cargo"
-    if base == "Cargo.lock":
+    if base == "cargo.lock":
         return "cargo_lock"
     if base == "yarn.lock":
         return "yarn"
@@ -3444,9 +3479,9 @@ def _manifest_kind(path: str) -> str:
         return "poetry_lock"
     if base == "uv.lock":
         return "uv_lock"
-    if base == "Pipfile.lock":
+    if base == "pipfile.lock":
         return "pipfile_lock"
-    if base == "Pipfile":
+    if base == "pipfile":
         return "pipfile"
     if base.endswith(".txt") or base.endswith(".in"):
         return "requirements"
@@ -4546,6 +4581,30 @@ def _version_bump_sources_match(
     return False
 
 
+def _catalog_nested_entry_identity(entry):
+    if not isinstance(entry, dict) or set(entry) != {"specifier", "version"}:
+        return None
+    specifier = entry.get("specifier")
+    version = entry.get("version")
+    if not isinstance(specifier, str) or not isinstance(version, str):
+        return None
+    ok_spec, spec_version, spec_sources = _pnpm_value_identity(specifier)
+    ok_version, resolved_version, version_sources = _pnpm_value_identity(
+        version
+    )
+    if not ok_spec or not ok_version:
+        return None
+    resolved = (
+        resolved_version if resolved_version is not None else spec_version
+    )
+    versions = {
+        value
+        for value in (spec_version, resolved_version)
+        if isinstance(value, str) and value
+    }
+    return resolved, [*spec_sources, *version_sources], versions
+
+
 def _catalog_tables_have_major(old_value, new_value) -> bool:
     if old_value is None and new_value is None:
         return False
@@ -4578,6 +4637,30 @@ def _catalog_tables_have_major(old_value, new_value) -> bool:
             new_spec = new_packages[package]
             if old_spec == new_spec:
                 continue
+            if isinstance(old_spec, dict) or isinstance(new_spec, dict):
+                old_identity = _catalog_nested_entry_identity(old_spec)
+                new_identity = _catalog_nested_entry_identity(new_spec)
+                if old_identity is None or new_identity is None:
+                    return True
+                old_version, old_sources, old_versions = old_identity
+                new_version, new_sources, new_versions = new_identity
+                if old_version is not None and new_version is not None:
+                    if _versions_have_major_increase(
+                        [old_version], [new_version]
+                    ):
+                        return True
+                    old_normalized = {
+                        _normalize_source_version_tokens(source, old_versions)
+                        for source in old_sources
+                    }
+                    new_normalized = {
+                        _normalize_source_version_tokens(source, new_versions)
+                        for source in new_sources
+                    }
+                    if old_normalized != new_normalized:
+                        return True
+                    continue
+                return True
             if not isinstance(old_spec, str) or not isinstance(new_spec, str):
                 return True
             old_ok, old_version, old_sources = _pnpm_value_identity(
@@ -4999,6 +5082,20 @@ def _pnpm_peer_bump_edges_match(old_key, new_key, old_map, new_map) -> bool:
     return True
 
 
+_PNPM_PEER_BUMP_GROUP_LIMIT = 128
+_PNPM_PEER_BUMP_ATTEMPT_LIMIT = 20000
+
+
+def _pnpm_peer_bump_key_identity(key):
+    name, version, header, malformed = _pnpm_package_header(key)
+    if not header or malformed or name is None or version is None:
+        return None
+    peers = dict(_pnpm_key_peer_parts(key))
+    if not peers:
+        return None
+    return (name, version, tuple(sorted(peers)))
+
+
 def _edge_key_sets_explained_by_peer_bump(
     old_edges, new_edges, old_keys, new_keys
 ) -> bool:
@@ -5006,27 +5103,63 @@ def _edge_key_sets_explained_by_peer_bump(
     new_only = sorted(new_keys - old_keys)
     if not old_only or len(old_only) != len(new_only):
         return False
-    used = [False] * len(new_only)
-
-    def match(index):
-        if index == len(old_only):
-            return True
-        for pos, new_key in enumerate(new_only):
-            if used[pos]:
-                continue
-            if _pnpm_peer_bump_edges_match(
-                old_only[index],
-                new_key,
-                old_edges[old_only[index]],
-                new_edges[new_key],
-            ):
-                used[pos] = True
-                if match(index + 1):
-                    return True
-                used[pos] = False
+    old_groups: dict[tuple, list[str]] = {}
+    new_groups: dict[tuple, list[str]] = {}
+    for key in old_only:
+        identity = _pnpm_peer_bump_key_identity(key)
+        if identity is None:
+            return False
+        old_groups.setdefault(identity, []).append(key)
+    for key in new_only:
+        identity = _pnpm_peer_bump_key_identity(key)
+        if identity is None:
+            return False
+        new_groups.setdefault(identity, []).append(key)
+    if set(old_groups) != set(new_groups):
         return False
+    attempts = 0
+    for identity in sorted(old_groups):
+        group_old = old_groups[identity]
+        group_new = new_groups[identity]
+        if len(group_old) != len(group_new):
+            return False
+        if len(group_old) > _PNPM_PEER_BUMP_GROUP_LIMIT:
+            return False
+        adjacency: list[list[int]] = []
+        for old_key in group_old:
+            old_map = old_edges[old_key]
+            neighbors = []
+            for index, new_key in enumerate(group_new):
+                attempts += 1
+                if attempts > _PNPM_PEER_BUMP_ATTEMPT_LIMIT:
+                    return False
+                if _pnpm_peer_bump_edges_match(
+                    old_key, new_key, old_map, new_edges[new_key]
+                ):
+                    neighbors.append(index)
+            if not neighbors:
+                return False
+            adjacency.append(neighbors)
 
-    return match(0)
+        matched_new = [-1] * len(group_new)
+
+        def augment(old_index, seen):
+            for new_index in adjacency[old_index]:
+                if seen[new_index]:
+                    continue
+                seen[new_index] = True
+                if matched_new[new_index] == -1 or augment(
+                    matched_new[new_index], seen
+                ):
+                    matched_new[new_index] = old_index
+                    return True
+            return False
+
+        for old_index in range(len(group_old)):
+            seen = [False] * len(group_new)
+            if not augment(old_index, seen):
+                return False
+    return True
 
 
 def _dependency_effective_descriptor(
@@ -5866,6 +5999,38 @@ def _npm_dep_alias_maps(table: dict) -> dict[str, dict[str, str]]:
     return maps
 
 
+def _npm_dep_alias_index(
+    alias_maps: dict[str, dict[str, str]]
+) -> dict[str, dict[str, set[str]]]:
+    index: dict[str, dict[str, set[str]]] = {}
+    for map_key, alias_map in alias_maps.items():
+        for alias_name, target in alias_map.items():
+            index.setdefault(alias_name, {}).setdefault(target, set()).add(
+                map_key
+            )
+    return index
+
+
+def _npm_alias_evidence(
+    alias_index,
+    path_key: str,
+    path_name: str,
+    entry_name: str,
+    *,
+    allow_root: bool,
+) -> bool:
+    map_keys = alias_index.get(path_name, {}).get(entry_name)
+    if not map_keys:
+        return False
+    for declaring_key in map_keys:
+        if declaring_key == path_key:
+            continue
+        if not allow_root and declaring_key == "":
+            continue
+        return True
+    return False
+
+
 def _npm_link_entries(table: dict) -> dict[str, str]:
     entries: dict[str, str] = {}
     for path, entry in table.items():
@@ -5961,6 +6126,7 @@ def _parse_npm_lock_content(text: str, *, prior=None):
             _npm_lock_package_name(path) for path in current_versioned_paths
         }
         current_alias_maps = _npm_dep_alias_maps(table)
+        current_alias_index = _npm_dep_alias_index(current_alias_maps)
         if prior is None:
             prior_alias_maps = current_alias_maps
             prior_link_targets = current_link_targets
@@ -5976,6 +6142,7 @@ def _parse_npm_lock_content(text: str, *, prior=None):
                 prior_link_entries,
                 prior_versioned_paths,
             ) = prior
+        prior_alias_index = _npm_dep_alias_index(prior_alias_maps)
         prior_versioned_names = {
             _npm_lock_package_name(path) for path in prior_versioned_paths
         }
@@ -6033,13 +6200,19 @@ def _parse_npm_lock_content(text: str, *, prior=None):
                 if entry_name_norm == path_name:
                     name = path_name
                 else:
-                    parent_path = _npm_parent_path(path_key)
-                    map_key = parent_path if parent_path else ""
-                    current_alias = current_alias_maps.get(map_key, {})
-                    prior_alias = prior_alias_maps.get(map_key, {})
-                    if (
-                        current_alias.get(path_name) == entry_name_norm
-                        and prior_alias.get(path_name) == entry_name_norm
+                    allow_root = _npm_parent_path(path_key) == ""
+                    if _npm_alias_evidence(
+                        current_alias_index,
+                        path_key,
+                        path_name,
+                        entry_name_norm,
+                        allow_root=allow_root,
+                    ) and _npm_alias_evidence(
+                        prior_alias_index,
+                        path_key,
+                        path_name,
+                        entry_name_norm,
+                        allow_root=allow_root,
                     ):
                         name = entry_name_norm
                     else:
@@ -7221,6 +7394,9 @@ def _parse_pnpm_content(text: str):
     top_meta_indent = None
     catalog_indent = None
     catalog_group = None
+    catalog_entry_indent = None
+    catalog_entry_key = None
+    catalog_entry_fields = None
     catalogs_table = {}
     patched_table = {}
     overrides_table = {}
@@ -7298,6 +7474,40 @@ def _parse_pnpm_content(text: str):
                 }
         patched_entry = None
 
+    def finish_catalog_entry():
+        nonlocal catalog_entry_indent, catalog_entry_key
+        nonlocal catalog_entry_fields, bad
+        if catalog_entry_key is None:
+            return
+        key = catalog_entry_key
+        fields = catalog_entry_fields or {}
+        catalog_entry_indent = None
+        catalog_entry_key = None
+        catalog_entry_fields = None
+        if set(fields) != {"specifier", "version"}:
+            bad = True
+            return
+        specifier = _strip_pnpm_quotes(fields["specifier"])
+        version = _strip_pnpm_quotes(fields["version"])
+        if not specifier or not version:
+            bad = True
+            return
+        ok_spec, spec_version = _version_from_spec(specifier)
+        ok_version, resolved_version = _version_from_spec(version)
+        if not ok_spec or not ok_version:
+            bad = True
+            return
+        resolved = (
+            resolved_version
+            if resolved_version is not None
+            else spec_version
+        )
+        pairs.setdefault(key, []).append(resolved)
+        catalogs_table.setdefault(catalog_group, {})[key] = {
+            "specifier": _pnpm_catalog_spec(specifier),
+            "version": _pnpm_catalog_spec(version),
+        }
+
     for raw_line in text.splitlines():
         stripped = raw_line.strip()
         if not stripped or stripped.startswith("#"):
@@ -7311,6 +7521,7 @@ def _parse_pnpm_content(text: str):
             finish_importer()
             finish_top_dep()
             finish_patched()
+            finish_catalog_entry()
             package_indent = None
             importer_indent = None
             deps_section_indent = None
@@ -7769,11 +7980,56 @@ def _parse_pnpm_content(text: str):
                 name = _strip_pnpm_quotes(stripped[:-1]).strip()
                 if not name:
                     bad = True
+                elif (
+                    catalog_entry_indent is not None
+                    and indent == catalog_entry_indent
+                ):
+                    finish_catalog_entry()
+                    catalog_entry_indent = indent
+                    catalog_entry_key = name.lower()
+                    catalog_entry_fields = {}
                 elif catalog_indent is None or indent == catalog_indent:
+                    finish_catalog_entry()
                     catalog_indent = indent
                     catalog_group = name
+                elif (
+                    indent == catalog_indent + 2
+                    and catalog_group is not None
+                ):
+                    finish_catalog_entry()
+                    catalog_entry_indent = indent
+                    catalog_entry_key = name.lower()
+                    catalog_entry_fields = {}
                 else:
                     bad = True
+                continue
+            if (
+                catalog_entry_indent is not None
+                and indent == catalog_entry_indent + 2
+            ):
+                if not _pnpm_map_entry_ok(stripped):
+                    bad = True
+                    continue
+                match = _KEY_VALUE_RE.match(stripped)
+                if match is None:
+                    bad = True
+                    continue
+                field_key = (
+                    _strip_pnpm_quotes(match.group(1)).strip().lower()
+                )
+                field_value = _strip_pnpm_quotes(match.group(3))
+                if field_key not in ("specifier", "version") or not field_value:
+                    bad = True
+                    continue
+                if catalog_entry_fields is None:
+                    catalog_entry_fields = {}
+                if field_key in catalog_entry_fields:
+                    bad = True
+                    continue
+                catalog_entry_fields[field_key] = field_value
+                continue
+            if catalog_entry_indent is not None:
+                bad = True
                 continue
             if (
                 catalog_indent is None
@@ -8006,6 +8262,7 @@ def _parse_pnpm_content(text: str):
     finish_importer()
     finish_top_dep()
     finish_patched()
+    finish_catalog_entry()
     for name, version, source in top_level_deps:
         existing = pairs.setdefault(name, [])
         if version not in existing:
@@ -9031,17 +9288,20 @@ def classify_boundary(diff_facts: dict, policy: dict) -> list[str]:
     if any(_path_has_control_chars(path) for path in paths):
         matched["unclassified"] = True
 
-    if any(_matches_any(PERMISSION_GLOBS, path) for path in paths):
+    if any(_boundary_matches_any(PERMISSION_GLOBS, path) for path in paths):
         matched["permissions"] = True
 
-    if any(_matches_any(DATA_DELETION_PATH_GLOBS, path) for path in paths) or any(
+    if any(
+        _boundary_matches_any(DATA_DELETION_PATH_GLOBS, path)
+        for path in paths
+    ) or any(
         pattern.search(line)
         for pattern in _DATA_DELETION_PATTERNS
         for line in non_test_added_lines
     ):
         matched["data_deletion_or_migration"] = True
 
-    if any(_matches_any(SECRET_PATH_GLOBS, path) for path in paths) or any(
+    if any(_boundary_matches_any(SECRET_PATH_GLOBS, path) for path in paths) or any(
         pattern.search(line)
         for pattern in _SECRET_PATTERNS
         for line in non_test_added_lines
@@ -9053,7 +9313,7 @@ def classify_boundary(diff_facts: dict, policy: dict) -> list[str]:
     ):
         matched["billing"] = True
 
-    if any(path in RELEASE_PATHS for path in paths):
+    if any(_is_release_path(path) for path in paths):
         matched["releases"] = True
 
     major, manifest_unparseable = _analyse_manifests(
@@ -9087,18 +9347,24 @@ def classify_boundary(diff_facts: dict, policy: dict) -> list[str]:
 
     if any(
         (
-            not _is_bench_task_fixture(path)
-            and _matches_any(CI_SCRIPT_JUDGE_GLOBS, path)
+            not _is_bench_task_fixture(path, case_insensitive=True)
+            and _boundary_matches_any(CI_SCRIPT_JUDGE_GLOBS, path)
         )
-        or path == PINNED_POLICY_PATH
+        or path.casefold() == _PINNED_POLICY_PATH_CASEFOLDED
         for path in paths
     ):
         matched["ci_scripts_instructions"] = True
 
-    if any(_matches_any(policy.get("judges") or [], path) for path in paths):
+    if any(
+        _boundary_matches_any(policy.get("judges") or [], path)
+        for path in paths
+    ):
         matched["judges"] = True
 
-    if any(_matches_any(policy.get("boundary_extra_paths") or [], path) for path in paths):
+    if any(
+        _boundary_matches_any(policy.get("boundary_extra_paths") or [], path)
+        for path in paths
+    ):
         matched["policy_extra"] = True
 
     if diff_facts.get("diff_error"):
@@ -9881,6 +10147,10 @@ def cmd_job(ctx: Context, args):
             raise UsageError(
                 "--stage reviewed requires --head with a full 40-hex commit SHA"
             )
+        if args.review_doc is None:
+            raise UsageError(
+                "--stage reviewed requires --review-doc"
+            )
     policy = ctx.policy()
     root = ctx.state_root()
     _require_lease_readonly(root, args.token, utcnow())
@@ -10120,6 +10390,12 @@ def cmd_check(ctx: Context, args):
         raise UsageError("--head and --base must be supplied together")
     if not args.token:
         raise UsageError("--token is required")
+    if args.pr is not None:
+        _require_positive_pr(args.pr)
+    if has_pair and (
+        not _is_sha(str(args.head)) or not _is_sha(str(args.base))
+    ):
+        raise UsageError("--head/--base must be full 40-hex commit SHAs")
     policy = ctx.policy()
     root = ctx.state_root()
     _require_lease_readonly(root, args.token, utcnow())
@@ -10128,7 +10404,6 @@ def cmd_check(ctx: Context, args):
         return _cmd_check_main(ctx, policy, root, args.token)
 
     if args.pr is not None:
-        _require_positive_pr(args.pr)
         info = ctx.repo_info()
         pr_view = _gh_pr_view(
             ctx.repo, args.pr, "headRefOid,baseRefOid,baseRefName", code="gh_unreadable"
@@ -10167,8 +10442,6 @@ def cmd_check(ctx: Context, args):
         subject = f"pr:{args.pr}"
         pr_number = args.pr
     else:
-        if not _is_sha(str(args.head)) or not _is_sha(str(args.base)):
-            raise UsageError("--head/--base must be full 40-hex commit SHAs")
         head_sha = str(args.head).lower()
         base_sha = str(args.base).lower()
         base_ref = None

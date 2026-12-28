@@ -2287,18 +2287,20 @@ ROUND36_STEP5_SAME_JOB_DEFINITION = (
 )
 ROUND36_STEP5_OMITS_FLAGS = (
     "All such calls update the existing job and omit `--opens-pr` and "
-    "`--branch` (the job keeps its recorded `opens_pr: true`); a "
-    "reviewed-stage call (`--stage reviewed`) must omit `--opens-pr`, "
-    "because `--opens-pr` with `--pr` exits 2."
+    "`--branch` (the job keeps its recorded `opens_pr`: true for a new-PR "
+    "job, false for a PR-sourced job); a reviewed-stage call (`--stage "
+    "reviewed`) must omit `--opens-pr`, because `--opens-pr` with `--pr` "
+    "exits 2."
 )
 ROUND36_REVIEWED_RECORD_OMITS = (
     "The reviewed record omits `--opens-pr` and `--branch` (it updates the "
-    "existing job and keeps its recorded `opens_pr: true`)."
+    "existing job and keeps its recorded `opens_pr`: true for a new-PR job, "
+    "false for a PR-sourced job)."
 )
 ROUND36_RESUME_REVIEWED_OMITS = (
     "Every reviewed-stage `job` record in this bullet omits `--opens-pr` and "
     "`--branch` (it updates the existing job and keeps its recorded "
-    "`opens_pr: true`)."
+    "`opens_pr`: true for a new-PR job, false for a PR-sourced job)."
 )
 ROUND36_REVIEWED_RECORD_LINE_MARKERS = (
     "`review --head` exit 1 with `moved_head` or `moved_base` writes no receipt",

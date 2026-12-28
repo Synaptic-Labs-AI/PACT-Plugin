@@ -3246,6 +3246,54 @@ class TestCheckPreflightMatrix:
         assert payload["reasons"] == ["check_failed"]
         assert _git_out(repo, "worktree", "list", "--porcelain").count("worktree ") == 1
 
+    def test_round37_f_check_usage_errors_precede_policy_and_lease(
+        self, tmp_path
+    ):
+        repo, main_sha = _setup_repo(tmp_path)
+        h = Harness(tmp_path, repo, _state(main_sha))
+        h.state_dir.mkdir(parents=True, exist_ok=True)
+        expired_token = "e" * 32
+        expired = {
+            "schema_version": 1,
+            "lease": {
+                "token": expired_token,
+                "run_id": "r" * 12,
+                "holder": "old",
+                "started_at": "2026-12-26T00:00:00Z",
+                "updated_at": "2026-12-26T00:00:00Z",
+                "expires_at": "2026-12-26T00:00:01Z",
+            },
+        }
+        (h.state_dir / "state.json").write_text(
+            json.dumps(expired), encoding="utf-8"
+        )
+        before = _state_snapshot(h.state_dir)
+        for argv in (
+            ("check", "--token", expired_token, "--pr", "0"),
+            (
+                "check",
+                "--token",
+                expired_token,
+                "--head",
+                "not-a-sha",
+                "--base",
+                "b" * 40,
+            ),
+            (
+                "check",
+                "--token",
+                expired_token,
+                "--head",
+                "a" * 40,
+                "--base",
+                "short",
+            ),
+        ):
+            proc, payload = h.run(*argv)
+            assert proc.returncode == 2, (argv, proc.stdout, proc.stderr)
+            assert payload["error"] == "usage", (argv, payload)
+            assert _state_snapshot(h.state_dir) == before, argv
+
 
 class TestReviewPinning:
     def test_check_and_review_pin_live_base_tip_not_stale_base_ref_oid(self, tmp_path):
@@ -3420,6 +3468,47 @@ class TestJobStageUpdateAndParkedRefusal:
         )
         assert proc.returncode == 0, (proc.stdout, proc.stderr)
         assert payload["stage"] == "implemented"
+
+    def test_round37_g_reviewed_stage_requires_review_doc(self, tmp_path):
+        repo, main_sha = _setup_repo(tmp_path)
+        h = Harness(tmp_path, repo, _state(main_sha))
+        token, _ = _begin(h)
+        before = h.ledger_rows()
+        base_args = (
+            "job",
+            "--token",
+            token,
+            "--item",
+            "issue:6",
+            "--motion",
+            "bugs",
+            "--title",
+            "T",
+            "--stage",
+            "reviewed",
+            "--pr",
+            12,
+            "--head",
+            "a" * 40,
+            "--base",
+            "b" * 40,
+        )
+        for extra in ((), ("--review-doc", ""), ("--review-doc", "   ")):
+            proc, payload = h.run(*base_args, *extra)
+            assert proc.returncode == 2, (extra, proc.stdout, proc.stderr)
+            assert payload["error"] == "usage", (extra, payload)
+            assert h.ledger_rows() == before, extra
+        proc, payload = h.run(
+            *base_args,
+            "--review-doc",
+            "/tmp/review-issue-6.md",
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert payload["stage"] == "reviewed"
+        job_rows = [
+            row for row in h.ledger_rows() if row.get("event") == "job"
+        ]
+        assert job_rows[-1]["review_doc"] == "/tmp/review-issue-6.md"
 
 
 class TestAlertsSecuritySourceCli:

@@ -19307,6 +19307,277 @@ foo@1.1.1:
         )
         assert "unclassified" in classes, classes
 
+    def test_round37_c_pnpm_catalogs_real_shape(self):
+        def lock(specifier="^1.0.0", version="1.0.0"):
+            return (
+                "lockfileVersion: '9.0'\n"
+                "catalogs:\n"
+                "  default:\n"
+                "    foo:\n"
+                f"      specifier: {specifier}\n"
+                f"      version: {version}\n"
+            )
+
+        base = lock()
+        pairs, bad = auto_mode._parse_pnpm_content(base)
+        assert bad is False
+        assert pairs["foo"] == ["1.0.0"]
+        assert json.loads(pairs.source_tables["catalogs"]) == {
+            "default": {
+                "foo": {"specifier": "^1.0.0", "version": "1.0.0"}
+            }
+        }
+        assert (
+            self._classify(
+                self._content_facts("pnpm-lock.yaml", base, base)
+            )
+            == []
+        )
+        for old_args, new_args in (
+            (("^1.0.0", "1.0.0"), ("^1.1.0", "1.1.0")),
+            (("^1.0.0", "1.0.0"), ("^1.0.0", "1.0.1")),
+            (("npm:bar@^1.0.0", "1.0.0"), ("npm:bar@^1.0.0", "1.0.1")),
+        ):
+            old = lock(*old_args)
+            new = lock(*new_args)
+            for left, right in ((old, new), (new, old)):
+                assert (
+                    self._classify(
+                        self._content_facts(
+                            "pnpm-lock.yaml", left, right
+                        )
+                    )
+                    == []
+                ), (old_args, new_args)
+        for old_args, new_args in (
+            (
+                ("npm:bar@^1.0.0", "1.0.0"),
+                ("npm:baz@^1.0.0", "1.0.0"),
+            ),
+            (
+                ("patch:pkg@1.0.0#../a.patch", "1.0.0"),
+                ("patch:pkg@1.0.0#../b.patch", "1.0.0"),
+            ),
+        ):
+            old = lock(*old_args)
+            new = lock(*new_args)
+            for left, right in ((old, new), (new, old)):
+                classes = self._classify(
+                    self._content_facts("pnpm-lock.yaml", left, right)
+                )
+                assert "major_updates" in classes, (old_args, new_args, classes)
+                assert "unclassified" not in classes, (
+                    old_args,
+                    new_args,
+                    classes,
+                )
+        malformed = (
+            "lockfileVersion: '9.0'\ncatalogs:\n  default:\n    foo:\n"
+            "      specifier: ^1.0.0\n",
+            "lockfileVersion: '9.0'\ncatalogs:\n  default:\n    foo:\n"
+            "      version: 1.0.0\n",
+            "lockfileVersion: '9.0'\ncatalogs:\n  default:\n    foo:\n"
+            "      specifier: ^1.0.0\n      version: 1.0.0\n"
+            "      extra: x\n",
+            "lockfileVersion: '9.0'\ncatalogs:\n  default:\n    foo:\n"
+            "      specifier: ^1.0.0\n      version: {a: b}\n",
+        )
+        for bad_lock in malformed:
+            _, bad = auto_mode._parse_pnpm_content(bad_lock)
+            assert bad is True, bad_lock
+            classes = self._classify(
+                self._content_facts("pnpm-lock.yaml", base, bad_lock)
+            )
+            assert "unclassified" in classes, (bad_lock, classes)
+
+    def test_round37_d_npm_hoisted_transitive_aliases(self):
+        def lock(
+            version="4.2.3",
+            *,
+            declare=True,
+            root_declare=False,
+            nested=False,
+            self_declare=False,
+        ):
+            if nested:
+                packages = {
+                    "": {
+                        "dependencies": (
+                            {"alias": "npm:real@^1.0.0"}
+                            if root_declare
+                            else {}
+                        )
+                    },
+                    "node_modules/parent": {"version": "1.0.0"},
+                    "node_modules/parent/node_modules/alias": {
+                        "name": "real",
+                        "version": version,
+                    },
+                }
+                return json.dumps(
+                    {"lockfileVersion": 3, "packages": packages}
+                )
+            packages = {
+                "": {
+                    "dependencies": (
+                        {
+                            "string-width-cjs": "npm:string-width@^4.2.0"
+                        }
+                        if root_declare
+                        else {}
+                    )
+                },
+                "node_modules/@isaacs/cliui": {
+                    "version": "8.0.2",
+                    **(
+                        {
+                            "dependencies": {
+                                "string-width-cjs": (
+                                    "npm:string-width@^4.2.0"
+                                )
+                            }
+                        }
+                        if declare
+                        else {}
+                    ),
+                },
+                "node_modules/string-width-cjs": {
+                    "name": "string-width",
+                    "version": version,
+                    **(
+                        {
+                            "dependencies": {
+                                "string-width-cjs": (
+                                    "npm:string-width@^4.2.0"
+                                )
+                            }
+                        }
+                        if self_declare
+                        else {}
+                    ),
+                },
+            }
+            return json.dumps({"lockfileVersion": 3, "packages": packages})
+
+        old = lock("4.2.3")
+        new = lock("4.2.4")
+        pairs, bad = auto_mode._parse_npm_lock_content(old)
+        assert bad is False
+        assert pairs["string-width"] == ["4.2.3"]
+        for left, right in ((old, old), (old, new), (new, old)):
+            assert (
+                self._classify(
+                    self._content_facts("package-lock.json", left, right)
+                )
+                == []
+            )
+        forged_old = lock("4.2.3", declare=False)
+        forged_new = lock("4.2.4", declare=False)
+        assert auto_mode._parse_npm_lock_content(forged_new)[1] is True
+        for left, right in (
+            (forged_old, forged_old),
+            (forged_old, forged_new),
+        ):
+            classes = self._classify(
+                self._content_facts("package-lock.json", left, right)
+            )
+            assert "unclassified" in classes, (left, right, classes)
+        root_fallback_old = lock("1.0.0", root_declare=True, nested=True)
+        root_fallback_new = lock("1.0.0", root_declare=True, nested=True)
+        assert auto_mode._parse_npm_lock_content(root_fallback_old)[1] is True
+        assert (
+            "unclassified"
+            in self._classify(
+                self._content_facts(
+                    "package-lock.json",
+                    root_fallback_old,
+                    root_fallback_new,
+                )
+            )
+        )
+        self_old = lock("4.2.3", declare=False, self_declare=True)
+        self_new = lock("4.2.4", declare=False, self_declare=True)
+        assert auto_mode._parse_npm_lock_content(self_old)[1] is True
+        classes = self._classify(
+            self._content_facts("package-lock.json", self_old, self_new)
+        )
+        assert "unclassified" in classes, classes
+
+    def test_round37_e_peer_bump_matching_bounded(self):
+        n = 9
+        old_keys = [
+            f"foo@1.0.0(react@{index}.0.0)"
+            for index in range(1, n + 1)
+        ]
+        new_keys = [
+            f"foo@1.0.0(react@{index}.0.0)"
+            for index in range(10, 10 + n)
+        ]
+        old_edges = {
+            key: {"react": key.split("(react@", 1)[1][:-1]}
+            for key in old_keys
+        }
+        new_edges = {
+            key: {"react": key.split("(react@", 1)[1][:-1]}
+            for key in new_keys
+        }
+        started = time.monotonic()
+        assert auto_mode._edge_key_sets_explained_by_peer_bump(
+            old_edges, new_edges, set(old_keys), set(new_keys)
+        ) is True
+        incompatible = dict(new_edges)
+        bad_key = new_keys[-1]
+        incompatible[bad_key] = {
+            "react": bad_key.split("(react@", 1)[1][:-1],
+            "extra": "1.0.0",
+        }
+        assert auto_mode._edge_key_sets_explained_by_peer_bump(
+            old_edges, incompatible, set(old_keys), set(new_keys)
+        ) is False
+        elapsed = time.monotonic() - started
+        assert elapsed < 2.0, elapsed
+
+    def test_round37_h_boundary_path_matching_is_case_insensitive(self):
+        def classify_path(path, old="x\n", new="x\n", **policy_overrides):
+            facts = self._content_facts(path, old, new)
+            return auto_mode.classify_boundary(
+                facts, _policy(**policy_overrides)
+            )
+
+        assert "releases" in classify_path("changelog.md")
+        assert "ci_scripts_instructions" in classify_path(
+            "Pact-Plugin/Scripts/auto_mode.py"
+        )
+        assert "secrets" in classify_path("Secrets/Key.PEM")
+        assert "data_deletion_or_migration" in classify_path(
+            "Migrations/Add.sql"
+        )
+        assert "permissions" in classify_path(
+            ".CLAUDE/SETTINGS.LOCAL.JSON"
+        )
+        assert "judges" in classify_path(
+            "Pact-Plugin/Commands/Auto-Mode.md",
+            judges=["pact-plugin/commands/**"],
+        )
+        assert "policy_extra" in classify_path(
+            "Docs/Guide.md", boundary_extra_paths=["docs/**"]
+        )
+        assert "ci_scripts_instructions" in classify_path(
+            ".Pact/Auto-Mode.Toml"
+        )
+        assert auto_mode._is_test_path("Tests/Foo.py") is True
+        major = classify_path(
+            "PACKAGE.JSON",
+            '{"dependencies":{"foo":"1.0.0"}}',
+            '{"dependencies":{"foo":"2.0.0"}}',
+        )
+        assert "major_updates" in major, major
+        assert "unclassified" not in major, major
+        checks = [{"name": "src", "paths": ["src/**"], "run": "true"}]
+        assert auto_mode.apply_check_paths(checks, ["src/app.py"])
+        assert auto_mode.apply_check_paths(checks, ["SRC/app.py"]) == []
+        assert auto_mode.glob_match("src/**", "SRC/app.py") is False
+
 
 class TestCollectDiffFactsFailClosed:
     class _Proc:
@@ -19921,3 +20192,98 @@ class TestRound36KMutationGaps:
                 _content_facts("pnpm-lock.yaml", left, right), _policy()
             )
             assert "unclassified" in classes, classes
+
+
+class TestRound37BMutationGaps:
+    def test_round37_b_edge_patch_tail_guard(self):
+        def lock(react_version, edge):
+            return (
+                "lockfileVersion: '9.0'\n"
+                "packages:\n"
+                f"  react@{react_version}: {{}}\n"
+                f"  react-dom@18.2.0(react@{react_version}): {{}}\n"
+                "snapshots:\n"
+                f"  react@{react_version}: {{}}\n"
+                f"  react-dom@18.2.0(react@{react_version}):\n"
+                "    dependencies:\n"
+                f"      react: {edge}\n"
+            )
+
+        invalid_old = lock("18.2.0", "18.2.0|evil")
+        invalid_new = lock("18.2.1", "18.2.1|evil")
+        for left, right in (
+            (invalid_old, invalid_new),
+            (invalid_new, invalid_old),
+        ):
+            assert auto_mode._parse_pnpm_content(left)[1] is False
+            assert auto_mode._parse_pnpm_content(right)[1] is False
+            classes = auto_mode.classify_boundary(
+                _content_facts("pnpm-lock.yaml", left, right), _policy()
+            )
+            assert "unclassified" in classes, classes
+            assert "major_updates" not in classes, classes
+
+        valid_old = lock("18.2.0", "18.2.0|patch_hash=abc")
+        valid_new = lock("18.2.1", "18.2.1|patch_hash=abc")
+        for left, right in ((valid_old, valid_new), (valid_new, valid_old)):
+            assert (
+                auto_mode.classify_boundary(
+                    _content_facts("pnpm-lock.yaml", left, right), _policy()
+                )
+                == []
+            )
+
+    def test_round37_b_scoped_peer_name_tilde_plus(self):
+        def importer(value):
+            return (
+                "lockfileVersion: '9.0'\n"
+                "importers:\n  .:\n    dependencies:\n      foo:\n"
+                "        specifier: ^1.0.0\n"
+                f"        version: {value}\n"
+            )
+
+        for old_value, new_value in (
+            (
+                "1.0.0(@scope/foo~bar@18)",
+                "1.0.0(@scope/foo~baz@18)",
+            ),
+            (
+                "1.0.0(@scope/foo+bar@18)",
+                "1.0.0(@scope/foo+baz@18)",
+            ),
+        ):
+            old, new = importer(old_value), importer(new_value)
+            for left, right in ((old, new), (new, old)):
+                classes = auto_mode.classify_boundary(
+                    _content_facts("pnpm-lock.yaml", left, right),
+                    _policy(),
+                )
+                assert "major_updates" in classes, (
+                    old_value,
+                    new_value,
+                    classes,
+                )
+                assert "unclassified" not in classes, (
+                    old_value,
+                    new_value,
+                    classes,
+                )
+        for old_value, new_value in (
+            (
+                "1.0.0(@scope/foo~bar@18)",
+                "1.0.0(@scope/foo~bar@19)",
+            ),
+            (
+                "1.0.0(@scope/foo+bar@18)",
+                "1.0.0(@scope/foo+bar@19)",
+            ),
+        ):
+            old, new = importer(old_value), importer(new_value)
+            for left, right in ((old, new), (new, old)):
+                assert (
+                    auto_mode.classify_boundary(
+                        _content_facts("pnpm-lock.yaml", left, right),
+                        _policy(),
+                    )
+                    == []
+                ), (old_value, new_value)
