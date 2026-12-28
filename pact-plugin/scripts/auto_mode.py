@@ -2106,7 +2106,7 @@ def build_observation(
     }
     pr_states: dict[int, str] = {}
     for item_key, numbers in merge_ready_prs_by_item(ledger).items():
-        if not item_key.startswith("issue:"):
+        if item_key.startswith("pr:"):
             continue
         for number in numbers:
             if number in open_pr_numbers or number in pr_states:
@@ -2429,7 +2429,11 @@ def select_next(
                 for target in (policy.get("climb_targets") or [])
             }
         if item_key.startswith("security:alert:"):
-            return item_key in open_alert_keys
+            return (
+                "security" in policy["motions"]
+                and policy.get("security_source") == "alerts"
+                and item_key in open_alert_keys
+            )
         return True
 
     def pr_origin_parked_answered(number: int) -> bool:
@@ -2537,12 +2541,19 @@ def select_next(
                 return "settled"
             return None
         if item_key in merge_ready_keys:
-            if not item_key.startswith("issue:"):
-                return "settled"
             merge_prs = merge_ready_by_item.get(item_key) or []
-            if not merge_prs or any(
+            if not merge_prs:
+                return "settled"
+            if item_key.startswith("issue:"):
+                if any(
+                    number in pr_by_number
+                    or pr_state_by_number.get(number) in ("OPEN", "MERGED")
+                    for number in merge_prs
+                ):
+                    return "settled"
+            elif any(
                 number in pr_by_number
-                or pr_state_by_number.get(number) in ("OPEN", "MERGED")
+                or pr_state_by_number.get(number) != "CLOSED"
                 for number in merge_prs
             ):
                 return "settled"
@@ -2766,7 +2777,11 @@ def select_next(
                     record_skip(key, motion, reason)
                 if reason:
                     continue
-                if key in all_job_keys and not parked_answered(key, ledger):
+                if (
+                    key in all_job_keys
+                    and not parked_answered(key, ledger)
+                    and key not in merge_ready_keys
+                ):
                     continue
                 return started(
                     {
@@ -2795,7 +2810,11 @@ def select_next(
                 record_skip(key, motion, reason)
             if reason:
                 continue
-            if key in all_job_keys and not parked_answered(key, ledger):
+            if (
+                key in all_job_keys
+                and not parked_answered(key, ledger)
+                and key not in merge_ready_keys
+            ):
                 continue
             return started(
                 {
@@ -3431,12 +3450,26 @@ def _manifest_kind(path: str) -> str:
     return "toml"
 
 
+def _go_replace_module_name(name: str) -> str:
+    """Literal Go module path for replace directives: case and /vN kept."""
+    text = name.strip()
+    if (
+        not text
+        or text.startswith((".", "/"))
+        or text in (".", "..")
+        or any(ch.isspace() for ch in text)
+    ):
+        return ""
+    return text
+
+
 def _parse_go_replace_pairs(body: str):
     """Parse one go.mod replace directive into (entries, ok).
 
-    Each entry is ``(left_key, target)`` keyed by the replaced (left-hand)
-    module and its optional version, with the normalized full right-hand
-    target (``module:<name>@<version>`` or ``path:<normalized path>``).
+    Each entry is ``(left_key, target)`` keyed by the literal replaced
+    (left-hand) module path and its optional version, with the normalized
+    full right-hand target (``module:<literal name>@<version>`` or
+    ``path:<normalized path>``).
     """
     text = re.sub(r"\s+//.*$", "", body.strip()).strip()
     match = re.match(r"^(.+?)\s*=>\s*(.+)$", text)
@@ -3446,12 +3479,8 @@ def _parse_go_replace_pairs(body: str):
     right_tokens = match.group(2).split()
     if not (1 <= len(left_tokens) <= 2) or not (1 <= len(right_tokens) <= 2):
         return [], False
-    left_module = _go_module_identity(left_tokens[0])
-    if (
-        not left_module
-        or left_module.startswith((".", "/"))
-        or any(ch.isspace() for ch in left_module)
-    ):
+    left_module = _go_replace_module_name(left_tokens[0])
+    if not left_module:
         return [], False
     left_version = None
     if len(left_tokens) == 2:
@@ -3468,8 +3497,8 @@ def _parse_go_replace_pairs(body: str):
         if right_name.startswith(("./", "../", "/")) or right_name in (".", ".."):
             target = "path:" + posixpath.normpath(right_name)
         else:
-            module = _go_module_identity(right_name)
-            if not module or any(ch.isspace() for ch in module):
+            module = _go_replace_module_name(right_name)
+            if not module:
                 return [], False
             target = f"module:{module}"
     else:
@@ -3478,8 +3507,8 @@ def _parse_go_replace_pairs(body: str):
         right_version = right_tokens[1].lstrip("vV")
         if not right_version:
             return [], False
-        module = _go_module_identity(right_name)
-        if not module or any(ch.isspace() for ch in module):
+        module = _go_replace_module_name(right_name)
+        if not module:
             return [], False
         target = f"module:{module}@{right_version}"
     return [(left_key, target)], True
@@ -3792,7 +3821,7 @@ def _parse_go_sum_line(stripped: str):
     return [], [], False
 
 
-def _parse_manifest_line(line: str, kind: str, path: str | None = None):
+def _parse_manifest_line(line: str, kind: str):
     """(pairs, ok) for one go.mod/go.sum/requirements line.
 
     ok=False is the fail-closed case: the line is neither an unambiguous
@@ -3962,7 +3991,7 @@ def _manifest_pairs_for_lines(lines, kind: str, path: str | None = None):
         if kind == "go_sum":
             parsed, hashes, ok = _parse_go_sum_line(line.strip())
         else:
-            parsed, ok = _parse_manifest_line(line, kind, path=path)
+            parsed, ok = _parse_manifest_line(line, kind)
             hashes = []
         if not ok:
             unparseable = True
@@ -4605,9 +4634,7 @@ def _requirement_item_source(item) -> str | None:
     ):
         return _canonical_lock_source(text)
     if is_editable:
-        local_path = unquote(
-            text.split("#", 1)[0].split("?", 1)[0]
-        ).strip()
+        local_path = unquote(text).strip()
         if local_path:
             normalized = posixpath.normpath(local_path)
             if normalized and normalized != ".":
@@ -4881,7 +4908,6 @@ def _compare_dependency_maps(old_pairs, new_pairs, *, strict_identity: bool = Fa
                 if (
                     old_non_shared
                     and new_non_shared
-                    and len(old_non_shared) == len(new_non_shared)
                     and None not in old_set
                     and None not in new_set
                 ):
@@ -5557,7 +5583,7 @@ def _npm_versioned_paths(table: dict) -> set[str]:
 
 
 def _npm_lock_prior_context(text):
-    """Alias maps, link entries/targets and versioned paths from old lock."""
+    """Alias maps, link targets/entries and versioned paths from old lock."""
     try:
         doc = json.loads(text)
     except (json.JSONDecodeError, RecursionError, TypeError):
@@ -5597,7 +5623,7 @@ def _parse_npm_lock_content(text: str, *, prior=None):
     else:
         if lock_version == 1 and has_packages:
             bad = True
-        if lock_version == 2 and not has_packages:
+        if lock_version == 2 and not (has_packages and has_dependencies):
             bad = True
         if lock_version >= 3 and doc.get("dependencies"):
             bad = True
@@ -6303,9 +6329,18 @@ _PNPM_SCOPED_PEER_NAME_RE = re.compile(
     r"^@[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$"
 )
 _PNPM_PEER_VERSION_RE = re.compile(
-    r"^[vV]?\d+(?:\.\d+){0,2}(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$"
+    r"^[vV]?(?:\d+(?:\.\d+)*|[A-Za-z][A-Za-z0-9_.-]*)"
+    r"(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$"
 )
 _PNPM_PEER_VERSION_MARKER = "__peer__"
+_PNPM_PEER_VERSION_MARKER_ESCAPED = "%5F%5Fpeer%5F%5F"
+
+
+def _pnpm_escape_peer_marker(text: str) -> str:
+    """Keep literal marker text distinct from normalized peer versions."""
+    return text.replace("%", "%25").replace(
+        _PNPM_PEER_VERSION_MARKER, _PNPM_PEER_VERSION_MARKER_ESCAPED
+    )
 
 
 def _pnpm_peer_suffix_parts(content: str):
@@ -6373,7 +6408,7 @@ def _pnpm_strip_descriptor_peer_suffix(version_text: str) -> str:
 
 def _pnpm_normalize_descriptor_peer_suffix(version_text: str) -> str:
     """Keep peer identity but normalize peer versions for descriptor compare."""
-    text = _strip_pnpm_quotes(version_text)
+    text = _pnpm_escape_peer_marker(_strip_pnpm_quotes(version_text))
     peer_groups = []
     end = len(text)
     while end > 0 and text[end - 1] == ")":
@@ -6424,6 +6459,51 @@ def _pnpm_patch_hash_sources(text: str) -> list[str]:
             for match in _PNPM_PATCH_HASH_RE.findall(text)
         }
     )
+
+
+def _pnpm_peer_identity(version_text: str) -> str:
+    """Normalized trailing peer-suffix identity; '' when there is none."""
+    text = _pnpm_escape_peer_marker(_strip_pnpm_quotes(version_text))
+    if not text:
+        return ""
+    tail_groups = []
+    scan = text
+    while scan.endswith(")"):
+        popped = _pnpm_pop_trailing_parenthetical(scan)
+        if popped is None:
+            break
+        start, inner = popped
+        if _PNPM_PATCH_HASH_RE.fullmatch(inner.strip()):
+            scan = scan[:start]
+            continue
+        parts = _pnpm_peer_suffix_parts(inner)
+        if parts is None:
+            break
+        tail_groups.append(parts[0])
+        scan = scan[:start]
+    suffix = "".join(
+        f"({peer}@{_PNPM_PEER_VERSION_MARKER})"
+        for peer in reversed(tail_groups)
+    )
+    last_underscore = scan.rfind("_")
+    if last_underscore > 0:
+        tail = scan[last_underscore + 1 :]
+        hash_index = scan.find("#")
+        in_fragment = hash_index != -1 and last_underscore > hash_index
+        if "/" not in tail and not in_fragment:
+            parts = _pnpm_peer_suffix_parts(tail)
+            if parts is not None:
+                suffix = (
+                    f"_{parts[0]}@{_PNPM_PEER_VERSION_MARKER}" + suffix
+                )
+    return suffix
+
+
+def _pnpm_peer_source(version_text: str) -> str | None:
+    identity = _pnpm_peer_identity(version_text)
+    if not identity:
+        return None
+    return _canonical_lock_source(f"pnpm-peer:{identity}")
 
 
 def _pnpm_strip_peer_suffix(version_text: str) -> str:
@@ -6679,14 +6759,17 @@ def _pnpm_package_header_info(key: str):
     ok, version = _version_from_spec(version_text)
     if not ok:
         return name, None, True, True, None
+    raw_source_text = (
+        raw_version_text if raw_version_text is not None else version_text
+    )
     descriptor_source = None
     if _pnpm_protocol_version_text(version_text):
         descriptor_version_text = _pnpm_normalize_descriptor_peer_suffix(
-            raw_version_text
-            if raw_version_text is not None
-            else version_text
+            raw_source_text
         )
         descriptor_source = _canonical_lock_source(descriptor_version_text)
+    else:
+        descriptor_source = _pnpm_peer_source(raw_source_text)
     patch_hash_sources = _pnpm_patch_hash_sources(raw)
     if patch_hash_sources:
         if descriptor_source:
@@ -6733,21 +6816,27 @@ def _pnpm_value_identity(value: str):
     if stripped != text and "@" not in stripped and "/" not in stripped:
         ok, version = _version_from_spec(stripped)
         if ok:
-            return True, version, patch_sources
+            sources = []
+            peer_source = _pnpm_peer_source(text)
+            if peer_source:
+                sources.append(peer_source)
+            return True, version, sources + patch_sources
     name, version, is_header, malformed, descriptor = (
         _pnpm_package_header_info(text)
     )
     if is_header:
         if malformed or not name:
             return False, None, []
-        if descriptor:
-            return True, version, [descriptor] + patch_sources
-        if version is not None and _PNPM_ALIAS_NAME_RE.fullmatch(name):
-            return (
-                True,
-                version,
-                [f"pnpm-alias:{name}"] + patch_sources,
-            )
+        alias_match = (
+            version is not None and _PNPM_ALIAS_NAME_RE.fullmatch(name)
+        )
+        if descriptor or alias_match:
+            sources = []
+            if descriptor:
+                sources.append(descriptor)
+            if alias_match:
+                sources.append(f"pnpm-alias:{name}")
+            return True, version, sources + patch_sources
     clean = _pnpm_strip_peer_suffix(text)
     ok, version = _version_from_spec(clean)
     if not ok:
@@ -6802,6 +6891,8 @@ def _parse_pnpm_content(text: str):
     importer_meta_entries = []
     lockfile_major = None
     saw_flat_top_section = False
+    saw_importers = False
+    saw_top_level_dep_sections = False
     saw_snapshots = False
     top_level_seen = False
 
@@ -6896,6 +6987,10 @@ def _parse_pnpm_content(text: str):
                     section = key_norm
                     if key_norm in _PNPM_FLAT_TOP_SECTIONS:
                         saw_flat_top_section = True
+                    if key_norm in _PNPM_TOP_DEP_SECTIONS:
+                        saw_top_level_dep_sections = True
+                    if key_norm == "importers":
+                        saw_importers = True
                     if key_norm == "snapshots":
                         saw_snapshots = True
                     continue
@@ -6913,6 +7008,10 @@ def _parse_pnpm_content(text: str):
                     bad = True
                 if key in _PNPM_FLAT_TOP_SECTIONS:
                     saw_flat_top_section = True
+                if key in _PNPM_TOP_DEP_SECTIONS:
+                    saw_top_level_dep_sections = True
+                if key == "importers":
+                    saw_importers = True
                 if key == "snapshots":
                     saw_snapshots = True
                 if key == "lockfileversion":
@@ -7555,11 +7654,15 @@ def _parse_pnpm_content(text: str):
             existing.append(version)
         if source:
             pairs.record_source(name, version, source)
-    if lockfile_major is not None:
+    if lockfile_major is None or lockfile_major not in (5, 6, 9):
+        bad = True
+    else:
         if lockfile_major >= 9 and saw_flat_top_section:
             bad = True
         if lockfile_major < 9 and saw_snapshots:
             bad = True
+    if saw_importers and saw_top_level_dep_sections:
+        bad = True
     if catalogs_table:
         pairs.source_tables["catalogs"] = json.dumps(
             {
@@ -7975,7 +8078,6 @@ def _parse_toml_content(text: str):
 
 
 _UV_SOURCE_KEYS = frozenset({"registry", "git", "url", "path"})
-_UV_LOCAL_SOURCE_KEYS = frozenset({"editable", "virtual", "directory"})
 _POETRY_KNOWN_SOURCE_TYPES = frozenset({"legacy", "git", "url"})
 _POETRY_LOCAL_SOURCE_TYPES = frozenset({"directory", "file"})
 _POETRY_SOURCE_COMPANION_KEYS = frozenset(
@@ -8014,6 +8116,26 @@ def _classify_lock_source(source) -> tuple[bool, bool]:
                 return False, False
             return False, True
     return False, False
+
+
+def _lock_artifact_url_identity(url) -> str | None:
+    """Normalized artifact URL identity: scheme, host and filename only."""
+    if not isinstance(url, str) or not url.strip():
+        return None
+    try:
+        parsed = urlsplit(url.strip())
+    except ValueError:
+        return None
+    scheme = (parsed.scheme or "").lower()
+    if scheme not in ("http", "https"):
+        return None
+    netloc = (parsed.netloc or "").strip().lower()
+    if not netloc or not parsed.path:
+        return None
+    basename = parsed.path.rsplit("/", 1)[-1]
+    if not basename:
+        return None
+    return f"artifact:{scheme}://{netloc}/{basename}"
 
 
 def _parse_poetry_lock_content(text: str, *, uv: bool = False):
@@ -8101,9 +8223,43 @@ def _parse_poetry_lock_content(text: str, *, uv: bool = False):
                         continue
                     if digest.strip() not in files_hashes:
                         files_hashes.append(digest.strip())
+        artifact_sources = []
+        artifact_entries = []
+        sdist = entry.get("sdist")
+        if sdist is not None:
+            artifact_entries.append(sdist)
+        wheels = entry.get("wheels")
+        if wheels is not None:
+            if not isinstance(wheels, list):
+                bad = True
+            else:
+                artifact_entries.extend(wheels)
+        for item in artifact_entries:
+            if not isinstance(item, dict):
+                bad = True
+                continue
+            digest = item.get("hash")
+            if not isinstance(digest, str) or not digest.strip():
+                bad = True
+            elif digest.strip() not in files_hashes:
+                files_hashes.append(digest.strip())
+            identity = _lock_artifact_url_identity(item.get("url"))
+            if identity is None:
+                bad = True
+            elif identity not in artifact_sources:
+                artifact_sources.append(identity)
+            size = item.get("size")
+            if size is not None and (
+                not isinstance(size, int)
+                or isinstance(size, bool)
+                or size < 0
+            ):
+                bad = True
         if is_local:
             pairs.setdefault(key, []).append(None)
             pairs.record_source(key, None, source_identity)
+            for artifact_source in artifact_sources:
+                pairs.record_source(key, None, artifact_source)
             for digest in files_hashes:
                 pairs.record_hash(key, None, digest)
             continue
@@ -8117,6 +8273,8 @@ def _parse_poetry_lock_content(text: str, *, uv: bool = False):
             continue
         pairs.setdefault(key, []).append(parsed)
         pairs.record_source(key, parsed, source_identity)
+        for artifact_source in artifact_sources:
+            pairs.record_source(key, parsed, artifact_source)
         for digest in files_hashes:
             pairs.record_hash(key, parsed, digest)
     return pairs, bad
@@ -8244,9 +8402,23 @@ def _parse_pipfile_lock_content(text: str):
             source, source_bad = _pipfile_source(spec)
             if source_bad:
                 bad = True
+            hashes = []
+            if "hashes" in spec:
+                raw_hashes = spec.get("hashes")
+                if not isinstance(raw_hashes, list):
+                    bad = True
+                else:
+                    for item in raw_hashes:
+                        if not isinstance(item, str) or not item.strip():
+                            bad = True
+                            continue
+                        if item.strip() not in hashes:
+                            hashes.append(item.strip())
             if "version" not in spec:
                 pairs.setdefault(key, []).append(None)
                 pairs.record_source(key, None, source)
+                for digest in hashes:
+                    pairs.record_hash(key, None, digest)
                 continue
             raw = spec.get("version")
             if not isinstance(raw, str):
@@ -8258,6 +8430,8 @@ def _parse_pipfile_lock_content(text: str):
                 continue
             pairs.setdefault(key, []).append(parsed)
             pairs.record_source(key, parsed, source)
+            for digest in hashes:
+                pairs.record_hash(key, parsed, digest)
     if not found:
         return {}, True
     return pairs, bad
