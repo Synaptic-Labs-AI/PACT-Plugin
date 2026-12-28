@@ -4137,6 +4137,8 @@ _MANIFEST_URL_SOURCE_PREFIXES = (
     "link:",
     "portal:",
     "jsr:",
+    "workspace:",
+    "catalog:",
 )
 
 
@@ -4155,14 +4157,25 @@ def _inline_dep_source(spec):
         return None, False
     fields = {}
     bad = False
-    for key in ("git", "url", "branch", "tag", "rev", "subdirectory"):
+    for key in (
+        "git",
+        "url",
+        "branch",
+        "tag",
+        "rev",
+        "subdirectory",
+        "path",
+        "registry",
+    ):
         if key in spec:
             value = spec[key]
             if not isinstance(value, str) or not value.strip():
                 bad = True
                 continue
             fields[key] = value
-    if "git" not in fields and "url" not in fields:
+    if not any(
+        key in fields for key in ("git", "url", "path", "registry")
+    ):
         return None, bad
     return _canonical_lock_source(fields), bad
 
@@ -4524,6 +4537,29 @@ def _compare_dependency_maps(old_pairs, new_pairs, *, strict_identity: bool = Fa
         ):
             unparseable = True
             break
+    if not unparseable:
+        removed_declared = set(old_declared_targets) - set(new_declared_targets)
+        added_declared = set(new_declared_targets) - set(old_declared_targets)
+        if removed_declared and added_declared:
+            removed_targets = set().union(
+                *(old_declared_targets[key] for key in removed_declared)
+            )
+            added_targets = set().union(
+                *(new_declared_targets[key] for key in added_declared)
+            )
+            if removed_targets.isdisjoint(added_targets):
+                old_alias = any(
+                    target != key
+                    for key in removed_declared
+                    for target in old_declared_targets[key]
+                )
+                new_alias = any(
+                    target != key
+                    for key in added_declared
+                    for target in new_declared_targets[key]
+                )
+                if old_alias or new_alias:
+                    unparseable = True
     new_versionless_only = {
         name for name, values in new_pairs.items() if all(v is None for v in values)
     }
@@ -4728,8 +4764,15 @@ def _parse_npm_content(text: str):
             pairs.declared_targets.setdefault(declared_key, set()).add(
                 real_name
             )
-        elif override_for is not None and override_for in pairs.declared_targets:
-            pairs.declared_targets[override_for].add(real_name)
+        elif override_for is not None:
+            matched_declared = set()
+            if override_for in pairs.declared_targets:
+                matched_declared.add(override_for)
+            for declared_key, targets in pairs.declared_targets.items():
+                if override_for in targets:
+                    matched_declared.add(declared_key)
+            for declared_key in matched_declared:
+                pairs.declared_targets[declared_key].add(real_name)
         source = _manifest_url_source(spec)
         if source:
             pairs.record_source(real_name, version, source)
@@ -4918,7 +4961,7 @@ def _parse_npm_content(text: str):
         if isinstance(table, list):
             if any(not isinstance(item, str) for item in table):
                 bad = True
-        elif table not in (None, False, True):
+        elif not isinstance(table, bool) and table is not None:
             bad = True
     return pairs, bad
 
@@ -5750,10 +5793,43 @@ def _strip_pnpm_quotes(text: str) -> str:
     return value
 
 
+def _pnpm_strip_descriptor_peer_suffix(version_text: str) -> str:
+    """Strip a trailing peer suffix from a protocol/git-host descriptor."""
+    text = _strip_pnpm_quotes(version_text)
+    while True:
+        changed = False
+        while text.endswith(")"):
+            depth = 0
+            start = None
+            for index in range(len(text) - 1, -1, -1):
+                char = text[index]
+                if char == ")":
+                    depth += 1
+                elif char == "(":
+                    depth -= 1
+                    if depth == 0:
+                        start = index
+                        break
+            if start is None or start == 0:
+                break
+            if "@" not in text[start + 1 : -1]:
+                break
+            text = text[:start].strip()
+            changed = True
+        last_underscore = text.rfind("_")
+        if last_underscore > 0:
+            tail = text[last_underscore + 1 :]
+            if "@" in tail and "/" not in tail:
+                text = text[:last_underscore].strip()
+                changed = True
+        if not changed:
+            return text
+
+
 def _pnpm_strip_peer_suffix(version_text: str) -> str:
     text = _strip_pnpm_quotes(version_text)
     if _pnpm_protocol_version_text(text):
-        return text
+        return _pnpm_strip_descriptor_peer_suffix(text)
     marker_positions = [
         position for position in (text.find("("), text.find("_")) if position > 0
     ]
@@ -5926,14 +6002,17 @@ def _pnpm_package_header_info(key: str):
             if "/" in version_text and not _pnpm_protocol_version_text(
                 version_text
             ):
+                git_version_text = _pnpm_strip_descriptor_peer_suffix(
+                    raw_version_text
+                )
                 if (
                     name.lower() in _PNPM_GIT_HOSTS
-                    and raw_version_text.count("/") >= 2
-                    and not any(ch.isspace() for ch in raw_version_text)
+                    and git_version_text.count("/") >= 2
+                    and not any(ch.isspace() for ch in git_version_text)
                 ):
-                    host_repo, _, revision = raw_version_text.rpartition("/")
+                    host_repo, _, revision = git_version_text.rpartition("/")
                     if host_repo and revision:
-                        full_descriptor = f"{name.lower()}/{raw_version_text}"
+                        full_descriptor = f"{name.lower()}/{git_version_text}"
                         return (
                             f"{name.lower()}/{host_repo}".lower(),
                             None,
@@ -6269,6 +6348,8 @@ def _parse_pnpm_content(text: str):
                     dep_entry_indent = None
                 importer_other_indent = None
                 importer_other_name = None
+                if not re.fullmatch(r"\{\s*\}", value):
+                    bad = True
                 continue
             if current_dep is not None and indent > current_dep[1]:
                 if indent != current_dep[1] + 2:
@@ -6525,6 +6606,18 @@ def _parse_pnpm_content(text: str):
                 continue
             if not _pnpm_map_entry_ok(stripped):
                 bad = True
+                continue
+            match = _KEY_VALUE_RE.match(stripped)
+            if match is None:
+                bad = True
+                continue
+            catalog_key = _strip_pnpm_quotes(match.group(1)).strip().lower()
+            catalog_value = _strip_pnpm_quotes(match.group(3))
+            ok, catalog_version = _version_from_spec(catalog_value)
+            if not catalog_key or not ok:
+                bad = True
+                continue
+            pairs.setdefault(catalog_key, []).append(catalog_version)
             continue
 
         if section in _PNPM_SCALAR_SECTIONS:
