@@ -4510,6 +4510,58 @@ class TestPrBaseResolver:
             7,
         ) == (None, "missing_recorded_base")
 
+    def test_open_reviewed_without_valid_base_mixed_edge(self):
+        base_b, base_c = "b" * 40, "c" * 40
+        reviewed_unbased = _job(
+            job_id="j1",
+            item_key="issue:1",
+            pr=7,
+            stage="reviewed",
+            base_sha=None,
+        )
+        reviewed_invalid = _job(
+            job_id="j4",
+            item_key="issue:4",
+            pr=7,
+            stage="reviewed",
+            base_sha="not-a-40-hex-sha",
+        )
+        planned_based = _job(
+            job_id="j2",
+            item_key="issue:2",
+            pr=7,
+            stage="planned",
+            base_sha=base_b,
+        )
+        reviewed_based = _job(
+            job_id="j3",
+            item_key="issue:3",
+            pr=7,
+            stage="reviewed",
+            base_sha=base_c,
+        )
+        for reviewed in (reviewed_unbased, reviewed_invalid):
+            assert auto_mode._resolve_pr_base(
+                [reviewed, planned_based], 7
+            ) == (base_b, None)
+            assert auto_mode._resolve_pr_base(
+                [
+                    reviewed,
+                    planned_based,
+                    _job(
+                        job_id="j5",
+                        item_key="issue:5",
+                        pr=7,
+                        stage="planned",
+                        base_sha=base_c,
+                    ),
+                ],
+                7,
+            ) == (None, "missing_recorded_base")
+        assert auto_mode._resolve_pr_base(
+            [reviewed_based, planned_based], 7
+        ) == (base_c, None)
+
 
 # ---------------------------------------------------------------------------
 # Digest rendering
@@ -7650,7 +7702,6 @@ class TestStructuralManifestAnalysis:
         assert pairs == {"foo": ["1.0.0"], "other": ["1.0.0"]}
         workspace = (
             "lockfileVersion: 5.4\n"
-            "specifiers:\n  foo: ^1.0.0\n"
             "importers:\n"
             "  .:\n"
             "    specifiers:\n      foo: ^1.0.0\n"
@@ -20599,3 +20650,490 @@ class TestRound38DMutationGaps:
         assert auto_mode._edge_key_sets_explained_by_peer_bump(
             old_edges, new_edges, old_keys, new_keys
         ) is True
+
+
+class TestRound39Remediation:
+    def _classify(self, path, old, new):
+        return auto_mode.classify_boundary(
+            _content_facts(path, old, new), _policy()
+        )
+
+    def test_round39_a_duplicate_pnpm_map_keys_fail_closed(self):
+        old_overrides = (
+            "lockfileVersion: '9.0'\noverrides:\n  foo: 1.0.0\n"
+            "packages:\n  foo@1.0.0: {}\n"
+        )
+        dup_overrides = (
+            "lockfileVersion: '9.0'\noverrides:\n"
+            "  foo: 2.0.0\n  foo: 1.0.0\n"
+            "packages:\n  foo@1.0.0: {}\n"
+        )
+        assert auto_mode._parse_pnpm_content(dup_overrides)[1] is True
+        assert auto_mode._parse_pnpm_content(old_overrides)[1] is False
+        classes = self._classify(
+            "pnpm-lock.yaml", old_overrides, dup_overrides
+        )
+        assert "unclassified" in classes, classes
+        clean_overrides = (
+            "lockfileVersion: '9.0'\noverrides:\n  foo: 1.0.0\n"
+            "packages:\n  foo@1.0.0: {}\n"
+        )
+        assert auto_mode._parse_pnpm_content(clean_overrides)[1] is False
+        assert (
+            self._classify("pnpm-lock.yaml", old_overrides, clean_overrides)
+            == []
+        )
+
+        old_cat = (
+            "lockfileVersion: '9.0'\ncatalogs:\n  default:\n    foo: 1.0.0\n"
+        )
+        dup_cat = (
+            "lockfileVersion: '9.0'\ncatalogs:\n  default:\n"
+            "    foo: 2.0.0\n    foo: 1.0.0\n"
+        )
+        assert auto_mode._parse_pnpm_content(dup_cat)[1] is True
+        classes = self._classify("pnpm-lock.yaml", old_cat, dup_cat)
+        assert "unclassified" in classes, classes
+        dup_nested = (
+            "lockfileVersion: '9.0'\ncatalogs:\n  default:\n"
+            "    foo:\n      specifier: ^1.0.0\n      version: 1.0.0\n"
+            "    foo:\n      specifier: ^2.0.0\n      version: 2.0.0\n"
+        )
+        assert auto_mode._parse_pnpm_content(dup_nested)[1] is True
+        dup_group = (
+            "lockfileVersion: '9.0'\ncatalogs:\n"
+            "  default:\n    foo: 1.0.0\n"
+            "  default:\n    bar: 1.0.0\n"
+        )
+        assert auto_mode._parse_pnpm_content(dup_group)[1] is True
+
+        dup_flat_spec = (
+            "lockfileVersion: 5.4\nspecifiers:\n"
+            "  foo: ^1.0.0\n  foo: ^2.0.0\n"
+            "packages:\n  /foo/1.0.0:\n"
+            "    resolution: {integrity: old}\n"
+        )
+        assert auto_mode._parse_pnpm_content(dup_flat_spec)[1] is True
+        dup_importer_spec = (
+            "lockfileVersion: '9.0'\nimporters:\n  .:\n"
+            "    specifiers:\n      foo: ^1.0.0\n      foo: ^2.0.0\n"
+            "    dependencies:\n      foo: 1.0.0\n"
+            "packages:\n  foo@1.0.0: {}\n"
+        )
+        assert auto_mode._parse_pnpm_content(dup_importer_spec)[1] is True
+        dup_importer_dep = (
+            "lockfileVersion: '9.0'\nimporters:\n  .:\n"
+            "    dependencies:\n      foo: 1.0.0\n      foo: 2.0.0\n"
+            "packages:\n  foo@1.0.0: {}\n  foo@2.0.0: {}\n"
+        )
+        assert auto_mode._parse_pnpm_content(dup_importer_dep)[1] is True
+        dup_importer_header = (
+            "lockfileVersion: '9.0'\nimporters:\n  .:\n"
+            "    dependencies:\n"
+            "      foo:\n        version: 1.0.0\n"
+            "      foo:\n        version: 2.0.0\n"
+            "packages:\n  foo@1.0.0: {}\n  foo@2.0.0: {}\n"
+        )
+        assert auto_mode._parse_pnpm_content(dup_importer_header)[1] is True
+        dup_dep_specifier = (
+            "lockfileVersion: '9.0'\nimporters:\n  .:\n"
+            "    dependencies:\n      foo:\n"
+            "        specifier: ^1.0.0\n"
+            "        specifier: ^2.0.0\n"
+            "        version: 1.0.0\n"
+            "packages:\n  foo@1.0.0: {}\n"
+        )
+        assert auto_mode._parse_pnpm_content(dup_dep_specifier)[1] is True
+
+        clean = (
+            "lockfileVersion: '9.0'\n"
+            "importers:\n  .:\n"
+            "    specifiers:\n      foo: ^1.0.0\n      bar: ^1.0.0\n"
+            "    dependencies:\n      foo: 1.0.0\n      bar: 1.0.0\n"
+            "packages:\n  foo@1.0.0: {}\n  bar@1.0.0: {}\n"
+            "overrides:\n  foo: 1.0.0\n  bar: 1.0.0\n"
+            "catalogs:\n  default:\n    foo: 1.0.0\n    bar: 1.0.0\n"
+        )
+        assert auto_mode._parse_pnpm_content(clean)[1] is False
+
+    def test_round39_b_duplicate_workspace_top_level_keys(self):
+        old = "catalog:\n  react: ^1.0.0\n"
+        dup_catalog = (
+            "catalog:\n  react: ^1.0.0\ncatalog:\n  react: ^1.0.0\n"
+        )
+        assert (
+            auto_mode._parse_manifest_content(
+                dup_catalog, "pnpm_workspace", "pnpm-workspace.yaml"
+            )[1]
+            is True
+        )
+        classes = self._classify("pnpm-workspace.yaml", old, dup_catalog)
+        assert "unclassified" in classes, classes
+        dup_deps = (
+            "dependencies:\n  react: ^1.0.0\n"
+            "dependencies:\n  react: ^1.0.0\n"
+        )
+        assert auto_mode._parse_pnpm_workspace_content(dup_deps)[1] is True
+        for malformed in (
+            "packages:\n  - 'packages/*'\npackages:\n  - 'packages/*'\n",
+            "catalog:\n  react: ^1.0.0\nCatalog:\n  react: ^1.0.0\n",
+        ):
+            assert (
+                auto_mode._parse_pnpm_workspace_content(malformed)[1] is True
+            ), malformed
+        clean = (
+            "packages:\n  - 'packages/*'\n"
+            "catalog:\n  react: ^1.0.0\n"
+            "dependencies:\n  react: ^1.0.0\n"
+        )
+        assert auto_mode._parse_pnpm_workspace_content(clean)[1] is False
+        assert self._classify("pnpm-workspace.yaml", clean, clean) == []
+
+    def test_round39_c_workspace_deep_nesting_fails_closed(self):
+        def deep(depth=520, root="dependencies:"):
+            lines = [root]
+            for level in range(depth):
+                lines.append("  " * (level + 1) + f"k{level}:")
+            lines.append("  " * (depth + 1) + "value: 1.0.0")
+            return "\n".join(lines) + "\n"
+
+        for content in (deep(), deep(root="catalog:")):
+            pairs, bad = auto_mode._parse_pnpm_workspace_content(content)
+            assert bad is True, content[:40]
+            classes = auto_mode.classify_boundary(
+                _content_facts(
+                    "pnpm-workspace.yaml",
+                    "dependencies:\n  react: ^1.0.0\n",
+                    content,
+                ),
+                _policy(),
+            )
+            assert "unclassified" in classes, classes
+        seq = "dependencies:\n" + "".join(
+            "  " * (i + 1) + "-\n" for i in range(520)
+        )
+        assert auto_mode._parse_pnpm_workspace_content(seq)[1] is True
+        normal = (
+            "catalogs:\n  default:\n    react: ^1.0.0\n"
+            "packageExtensions:\n  react:\n    peerDependencies:\n"
+            "      react-dom: ^1.0.0\n"
+        )
+        assert auto_mode._parse_pnpm_workspace_content(normal)[1] is False
+
+    def test_round39_d_mixed_importers_and_top_level_specifiers(self):
+        mixed = (
+            "lockfileVersion: 5.4\n"
+            "importers:\n  .:\n    specifiers:\n      foo: ^1.0.0\n"
+            "    dependencies: {}\n"
+            "specifiers:\n  foo: ^1.0.0\n"
+            "packages:\n  /foo/1.0.0:\n    resolution: {integrity: old}\n"
+        )
+        assert auto_mode._parse_pnpm_content(mixed)[1] is True
+        valid_flat = (
+            "lockfileVersion: 5.4\nspecifiers:\n  foo: ^1.0.0\n"
+            "packages:\n  /foo/1.0.0:\n    resolution: {integrity: old}\n"
+        )
+        assert auto_mode._parse_pnpm_content(valid_flat)[1] is False
+        valid_importers = (
+            "lockfileVersion: 5.4\nimporters:\n  .:\n"
+            "    specifiers:\n      foo: ^1.0.0\n    dependencies: {}\n"
+            "packages:\n  /foo/1.0.0:\n    resolution: {integrity: old}\n"
+        )
+        assert auto_mode._parse_pnpm_content(valid_importers)[1] is False
+        classes = self._classify(
+            "pnpm-lock.yaml", valid_importers, mixed
+        )
+        assert "unclassified" in classes, classes
+
+    def test_round39_e_workspace_resolution_sections_compared(self):
+        def ws(body):
+            return "packages:\n  - 'packages/*'\n" + body
+
+        overrides_old = ws("overrides:\n  react: ^1.0.0\n")
+        for body in (
+            "overrides:\n  react: ^2.0.0\n",
+            "overrides:\n  react: npm:other@1.0.0\n",
+            "overrides:\n  react: workspace:*\n",
+        ):
+            new = ws(body)
+            assert auto_mode._parse_pnpm_workspace_content(new)[1] is False
+            for left, right in ((overrides_old, new), (new, overrides_old)):
+                classes = self._classify(
+                    "pnpm-workspace.yaml", left, right
+                )
+                assert "major_updates" in classes, (body, classes)
+                assert "unclassified" not in classes, (body, classes)
+        assert (
+            self._classify(
+                "pnpm-workspace.yaml", overrides_old, overrides_old
+            )
+            == []
+        )
+        reordered = ws("overrides:\n  vue: ^1.0.0\n  react: ^1.0.0\n")
+        ordered = ws("overrides:\n  react: ^1.0.0\n  vue: ^1.0.0\n")
+        assert (
+            self._classify("pnpm-workspace.yaml", ordered, reordered) == []
+        )
+
+        patch_old = ws(
+            "patchedDependencies:\n  react@1.0.0: patches/a.patch\n"
+        )
+        patch_new = ws(
+            "patchedDependencies:\n  react@1.0.0: patches/b.patch\n"
+        )
+        assert auto_mode._parse_pnpm_workspace_content(patch_old)[1] is False
+        for left, right in ((patch_old, patch_new), (patch_new, patch_old)):
+            classes = self._classify("pnpm-workspace.yaml", left, right)
+            assert "major_updates" in classes, classes
+            assert "unclassified" not in classes, classes
+        assert (
+            self._classify("pnpm-workspace.yaml", patch_old, patch_old)
+            == []
+        )
+        patch_block_old = ws(
+            "patchedDependencies:\n  react@1.0.0:\n"
+            "    hash: abc\n    path: patches/a.patch\n"
+        )
+        patch_block_new = ws(
+            "patchedDependencies:\n  react@1.0.0:\n"
+            "    hash: def\n    path: patches/a.patch\n"
+        )
+        assert (
+            auto_mode._parse_pnpm_workspace_content(patch_block_old)[1]
+            is False
+        )
+        classes = self._classify(
+            "pnpm-workspace.yaml", patch_block_old, patch_block_new
+        )
+        assert "major_updates" in classes, classes
+        assert "unclassified" not in classes, classes
+
+        ext_old = ws(
+            "packageExtensions:\n  react:\n    peerDependencies:\n"
+            "      react-dom: ^1.0.0\n    dependencies:\n"
+            "      lodash: ^4.0.0\n"
+        )
+        ext_new = ws(
+            "packageExtensions:\n  react:\n    peerDependencies:\n"
+            "      react-dom: ^1.0.0\n    dependencies:\n"
+            "      lodash: ^5.0.0\n"
+        )
+        assert auto_mode._parse_pnpm_workspace_content(ext_old)[1] is False
+        for left, right in ((ext_old, ext_new), (ext_new, ext_old)):
+            classes = self._classify("pnpm-workspace.yaml", left, right)
+            assert "major_updates" in classes, classes
+            assert "unclassified" not in classes, classes
+        assert (
+            self._classify("pnpm-workspace.yaml", ext_old, ext_old) == []
+        )
+
+    def test_round39_e_workspace_resolution_malformed_shapes(self):
+        for body in (
+            "overrides: {react: 1.0.0}\n",
+            "overrides:\n  - react\n",
+            "overrides:\n  react:\n    nested: 1.0.0\n",
+            "overrides:\n  react:\n",
+            "patchedDependencies:\n  - react@1.0.0\n",
+            "patchedDependencies:\n  react@1.0.0:\n    hash: abc\n",
+            "patchedDependencies:\n  react@1.0.0:\n    bad: x\n",
+            "patchedDependencies:\n  react@1.0.0:\n"
+            "    path: patches/a.patch\n    path: patches/b.patch\n",
+            "packageExtensions:\n  - react\n",
+            "packageExtensions:\n  react: ^1.0.0\n",
+            "packageExtensions:\n  react:\n    scripts:\n      foo: bar\n",
+            "packageExtensions:\n  react:\n    dependencies: ^1.0.0\n",
+            "packageExtensions:\n  react:\n    dependencies:\n"
+            "      foo: '???'\n",
+        ):
+            _, bad = auto_mode._parse_pnpm_workspace_content(body)
+            assert bad is True, body
+            classes = self._classify(
+                "pnpm-workspace.yaml",
+                "packages:\n  - 'packages/*'\n",
+                "packages:\n  - 'packages/*'\n" + body,
+            )
+            assert "unclassified" in classes, (body, classes)
+        unknown_old = "packages:\n  - 'packages/*'\nfoo: bar\n"
+        unknown_new = "packages:\n  - 'packages/*'\nfoo: baz\n"
+        assert auto_mode._parse_pnpm_workspace_content(unknown_old)[1] is False
+        assert (
+            self._classify("pnpm-workspace.yaml", unknown_old, unknown_new)
+            == []
+        )
+
+
+class TestRound39GMutationGaps:
+    def _classify(self, path, old, new):
+        return auto_mode.classify_boundary(
+            _content_facts(path, old, new), _policy()
+        )
+
+    def test_round39_g_b11_workspace_catalog_provenance_pinned(self):
+        catalog = (
+            "packages:\n  - 'packages/*'\ncatalog:\n  react: ^1.0.0\n"
+        )
+        dependencies = (
+            "packages:\n  - 'packages/*'\ndependencies:\n  react: ^1.0.0\n"
+        )
+        pairs, bad = auto_mode._parse_pnpm_workspace_content(catalog)
+        assert bad is False
+        assert pairs.provenance == {
+            "react": {"1.0.0": ["pnpm-workspace-catalog:default"]}
+        }
+        dep_pairs, dep_bad = auto_mode._parse_pnpm_workspace_content(
+            dependencies
+        )
+        assert dep_bad is False
+        assert dep_pairs.provenance == {}
+        assert auto_mode._compare_dependency_maps(pairs, dep_pairs) == (
+            True,
+            False,
+        )
+        assert auto_mode._compare_dependency_maps(dep_pairs, pairs) == (
+            True,
+            False,
+        )
+        assert auto_mode._compare_dependency_maps(pairs, pairs) == (
+            False,
+            False,
+        )
+        for old, new in ((catalog, dependencies), (dependencies, catalog)):
+            classes = self._classify("pnpm-workspace.yaml", old, new)
+            assert "major_updates" in classes, classes
+            assert "unclassified" not in classes, classes
+        assert (
+            self._classify("pnpm-workspace.yaml", catalog, catalog) == []
+        )
+
+    def test_round39_g_b14_importer_specifiers_map_recorded(self):
+        def lock(specifier):
+            return (
+                "lockfileVersion: '9.0'\n"
+                "importers:\n"
+                "  .:\n"
+                "    specifiers:\n"
+                f"      foo: {specifier}\n"
+                "packages:\n"
+                "  foo@1.0.0: {}\n"
+            )
+
+        base = lock("^1.0.0")
+        pairs, bad = auto_mode._parse_pnpm_content(base)
+        assert bad is False
+        assert pairs.specifier_versions == {"foo": ["1.0.0"]}
+        for widening in ("^2.0.0", ">=1.0.0"):
+            classes = self._classify(
+                "pnpm-lock.yaml", base, lock(widening)
+            )
+            assert "major_updates" in classes, (widening, classes)
+            assert "unclassified" not in classes, (widening, classes)
+        assert self._classify("pnpm-lock.yaml", base, lock("^1.1.0")) == []
+        assert self._classify("pnpm-lock.yaml", base, base) == []
+
+    def test_round39_g_b15_top_level_dependency_specifier_recorded(self):
+        def lock(specifier):
+            return (
+                "lockfileVersion: 5.4\n"
+                "dependencies:\n"
+                "  foo:\n"
+                f"    specifier: {specifier}\n"
+                "    version: 1.0.0\n"
+            )
+
+        base = lock("^1.0.0")
+        pairs, bad = auto_mode._parse_pnpm_content(base)
+        assert bad is False
+        assert pairs.specifier_versions == {"foo": ["1.0.0"]}
+        for widening in ("^2.0.0", ">=1.0.0"):
+            classes = self._classify(
+                "pnpm-lock.yaml", base, lock(widening)
+            )
+            assert "major_updates" in classes, (widening, classes)
+            assert "unclassified" not in classes, (widening, classes)
+        assert self._classify("pnpm-lock.yaml", base, lock("^1.1.0")) == []
+        assert self._classify("pnpm-lock.yaml", base, base) == []
+
+    def test_round39_g_duplicate_key_branches_fail_closed(self):
+        for lock_text in (
+            "lockfileVersion: '9.0'\nsettings:\n"
+            "  autoInstallPeers: true\n  autoInstallPeers: false\n"
+            "packages:\n  foo@1.0.0: {}\n",
+            "lockfileVersion: '9.0'\ntime:\n"
+            "  foo@1.0.0: 2020-01-01\n  foo@1.0.0: 2020-01-02\n"
+            "packages:\n  foo@1.0.0: {}\n",
+            "lockfileVersion: '9.0'\nimporters:\n  .:\n"
+            "    dependencies:\n      foo: 1.0.0\n"
+            "    dependencies:\n      bar: 1.0.0\n"
+            "packages:\n  foo@1.0.0: {}\n  bar@1.0.0: {}\n",
+            "lockfileVersion: '9.0'\nimporters:\n  .:\n"
+            "    specifiers:\n      foo: ^1.0.0\n"
+            "    specifiers:\n      bar: ^1.0.0\n"
+            "packages:\n  foo@1.0.0: {}\n",
+            "lockfileVersion: '9.0'\nimporters:\n  .:\n"
+            "    dependencies: {}\n    dependencies: {}\n"
+            "packages:\n  foo@1.0.0: {}\n",
+            "lockfileVersion: '9.0'\nimporters:\n  .:\n"
+            "    specifiers: {}\n    specifiers: {}\n"
+            "packages:\n  foo@1.0.0: {}\n",
+            "lockfileVersion: '9.0'\nimporters:\n  .:\n"
+            "    dependenciesMeta: {}\n    dependenciesMeta: {}\n"
+            "packages:\n  foo@1.0.0: {}\n",
+            "lockfileVersion: '9.0'\nimporters:\n  .:\n"
+            "    dependencies:\n      foo:\n"
+            "        specifier: ^1.0.0\n"
+            "        version: 1.0.0\n"
+            "        version: 2.0.0\n"
+            "packages:\n  foo@1.0.0: {}\n",
+            "lockfileVersion: 5.4\ndependencies:\n  foo:\n"
+            "    specifier: ^1.0.0\n    version: 1.0.0\n"
+            "  foo:\n    specifier: ^1.0.0\n    version: 1.0.0\n",
+            "lockfileVersion: 5.4\ndependencies:\n"
+            "  foo: 1.0.0\n  foo: 1.0.0\n",
+            "lockfileVersion: '9.0'\npatchedDependencies:\n"
+            "  foo@1.0.0:\n    hash: aaa\n    path: patches/a.patch\n"
+            "  foo@1.0.0:\n    hash: bbb\n    path: patches/b.patch\n"
+            "packages:\n  foo@1.0.0: {}\n",
+            "lockfileVersion: '9.0'\npatchedDependencies:\n"
+            "  foo@1.0.0: patches/a.patch\n"
+            "  foo@1.0.0: patches/b.patch\n"
+            "packages:\n  foo@1.0.0: {}\n",
+        ):
+            assert auto_mode._parse_pnpm_content(lock_text)[1] is True, (
+                lock_text
+            )
+        clean = (
+            "lockfileVersion: '9.0'\n"
+            "settings:\n  autoInstallPeers: true\n"
+            "time:\n  foo@1.0.0: 2020-01-01\n"
+            "patchedDependencies:\n  foo@1.0.0:\n"
+            "    hash: aaa\n    path: patches/a.patch\n"
+            "packages:\n  foo@1.0.0: {}\n"
+        )
+        assert auto_mode._parse_pnpm_content(clean)[1] is False
+        for ws_text in (
+            "packages:\n  - 'packages/*'\noverrides:\n"
+            "  react: ^1.0.0\n  react: ^2.0.0\n",
+            "packages:\n  - 'packages/*'\npatchedDependencies:\n"
+            "  react: a.patch\n  react: b.patch\n",
+            "packages:\n  - 'packages/*'\npackageExtensions:\n"
+            "  react:\n    dependencies:\n"
+            "      foo: ^1.0.0\n      foo: ^2.0.0\n",
+        ):
+            assert auto_mode._parse_pnpm_workspace_content(ws_text)[1] is True, (
+                ws_text
+            )
+        clean_ws = (
+            "packages:\n  - 'packages/*'\n"
+            "overrides:\n  react: ^1.0.0\n"
+            "patchedDependencies:\n  react@1.0.0: patches/a.patch\n"
+            "packageExtensions:\n  react:\n    dependencies:\n"
+            "      lodash: ^4.0.0\n"
+        )
+        pairs, bad = auto_mode._parse_pnpm_workspace_content(clean_ws)
+        assert bad is False
+        assert set(pairs.source_tables) == {
+            "overrides",
+            "patchedDependencies",
+            "packageExtensions",
+        }
+        assert self._classify("pnpm-workspace.yaml", clean_ws, clean_ws) == []

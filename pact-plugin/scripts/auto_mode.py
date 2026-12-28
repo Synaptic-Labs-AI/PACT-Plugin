@@ -7514,10 +7514,17 @@ def _parse_pnpm_content(text: str):
     top_level_deps = []
     importer_dep_names = set()
     importer_meta_entries = []
+    importer_child_seen = set()
+    importer_dep_section_seen = set()
+    importer_specifier_seen = set()
+    simple_map_seen = set()
+    catalog_group_seen = set()
+    top_dep_seen = set()
     lockfile_major = None
     saw_flat_top_section = False
     saw_importers = False
     saw_top_level_dep_sections = False
+    saw_top_level_specifiers = False
     saw_snapshots = False
     top_level_seen = False
 
@@ -7546,7 +7553,7 @@ def _parse_pnpm_content(text: str):
     def finish_dep():
         nonlocal current_dep, bad
         if current_dep is not None:
-            _name, _indent, saw_version = current_dep
+            _name, _indent, saw_version, _saw_specifier = current_dep
             if not saw_version:
                 bad = True
         current_dep = None
@@ -7562,6 +7569,9 @@ def _parse_pnpm_content(text: str):
                 bad = True
         importer_dep_names = set()
         importer_meta_entries = []
+        importer_child_seen.clear()
+        importer_dep_section_seen.clear()
+        importer_specifier_seen.clear()
 
     def finish_top_dep():
         nonlocal top_dep_entry, bad
@@ -7573,6 +7583,8 @@ def _parse_pnpm_content(text: str):
         nonlocal patched_entry, bad
         if patched_entry is not None:
             if not patched_entry[1]:
+                bad = True
+            elif patched_entry[3] in patched_table:
                 bad = True
             else:
                 patched_table[patched_entry[3]] = {
@@ -7609,8 +7621,12 @@ def _parse_pnpm_content(text: str):
             if resolved_version is not None
             else spec_version
         )
+        group_table = catalogs_table.setdefault(catalog_group, {})
+        if key in group_table:
+            bad = True
+            return
         pairs.setdefault(key, []).append(resolved)
-        catalogs_table.setdefault(catalog_group, {})[key] = {
+        group_table[key] = {
             "specifier": _pnpm_catalog_spec(specifier),
             "version": _pnpm_catalog_spec(version),
         }
@@ -7640,6 +7656,9 @@ def _parse_pnpm_content(text: str):
             catalog_indent = None
             catalog_group = None
             patched_indent = None
+            simple_map_seen.clear()
+            catalog_group_seen.clear()
+            top_dep_seen.clear()
             if stripped.endswith(":"):
                 key = _strip_pnpm_quotes(stripped[:-1])
                 key_norm = key.lower()
@@ -7651,6 +7670,8 @@ def _parse_pnpm_content(text: str):
                         saw_flat_top_section = True
                     if key_norm in _PNPM_TOP_DEP_SECTIONS:
                         saw_top_level_dep_sections = True
+                    if key_norm == "specifiers":
+                        saw_top_level_specifiers = True
                     if key_norm == "importers":
                         saw_importers = True
                     if key_norm == "snapshots":
@@ -7672,6 +7693,8 @@ def _parse_pnpm_content(text: str):
                     saw_flat_top_section = True
                 if key in _PNPM_TOP_DEP_SECTIONS:
                     saw_top_level_dep_sections = True
+                if key == "specifiers":
+                    saw_top_level_specifiers = True
                 if key == "importers":
                     saw_importers = True
                 if key == "snapshots":
@@ -7716,6 +7739,11 @@ def _parse_pnpm_content(text: str):
                     dep_entry_indent = None
                     importer_other_indent = None
                     importer_other_name = None
+                    if key_lower in importer_child_seen:
+                        bad = True
+                    else:
+                        importer_child_seen.add(key_lower)
+                    importer_dep_section_seen.clear()
                     continue
                 if importer_indent is None or indent <= importer_indent:
                     finish_dep()
@@ -7737,8 +7765,14 @@ def _parse_pnpm_content(text: str):
                         indent == importer_indent + 2
                         and key_lower in _PNPM_IMPORTER_OTHER_SECTIONS
                     ):
+                        if key_lower in importer_child_seen:
+                            bad = True
+                        else:
+                            importer_child_seen.add(key_lower)
                         importer_other_indent = indent
                         importer_other_name = key_lower
+                        if key_lower == "specifiers":
+                            importer_specifier_seen.clear()
                     else:
                         bad = True
                     continue
@@ -7756,8 +7790,13 @@ def _parse_pnpm_content(text: str):
                         bad = True
                         current_dep = None
                     else:
-                        current_dep = [key.lower(), indent, False]
-                        importer_dep_names.add(key.lower())
+                        dep_key = key.lower()
+                        if dep_key in importer_dep_section_seen:
+                            bad = True
+                        else:
+                            importer_dep_section_seen.add(dep_key)
+                        current_dep = [dep_key, indent, False, False]
+                        importer_dep_names.add(dep_key)
                     continue
                 if importer_other_indent is not None and indent > importer_other_indent:
                     if importer_other_name in _PNPM_IMPORTER_META_SECTIONS:
@@ -7778,8 +7817,14 @@ def _parse_pnpm_content(text: str):
                     and indent == importer_indent + 2
                     and key_lower in _PNPM_IMPORTER_OTHER_SECTIONS
                 ):
+                    if key_lower in importer_child_seen:
+                        bad = True
+                    else:
+                        importer_child_seen.add(key_lower)
                     importer_other_indent = indent
                     importer_other_name = key_lower
+                    if key_lower == "specifiers":
+                        importer_specifier_seen.clear()
                 else:
                     bad = True
                 continue
@@ -7808,11 +7853,16 @@ def _parse_pnpm_content(text: str):
                 continue
             if key in _PNPM_IMPORTER_DEP_SECTIONS:
                 if re.fullmatch(r"\{\s*\}", value) and indent == importer_indent + 2:
+                    if key in importer_child_seen:
+                        bad = True
+                    else:
+                        importer_child_seen.add(key)
                     finish_dep()
                     deps_section_indent = None
                     dep_entry_indent = None
                     importer_other_indent = None
                     importer_other_name = None
+                    importer_dep_section_seen.clear()
                     continue
                 bad = True
                 continue
@@ -7823,6 +7873,11 @@ def _parse_pnpm_content(text: str):
                     dep_entry_indent = None
                 importer_other_indent = None
                 importer_other_name = None
+                if key in importer_child_seen:
+                    bad = True
+                else:
+                    importer_child_seen.add(key)
+                importer_specifier_seen.clear()
                 if not re.fullmatch(r"\{\s*\}", value):
                     bad = True
                 continue
@@ -7844,6 +7899,9 @@ def _parse_pnpm_content(text: str):
                             )
                         current_dep[2] = True
                 elif key == "specifier":
+                    if current_dep[3]:
+                        bad = True
+                        continue
                     ok_spec, spec_version, _spec_sources = (
                         _pnpm_value_identity(value)
                     )
@@ -7853,6 +7911,7 @@ def _parse_pnpm_content(text: str):
                         pairs.record_specifier(
                             current_dep[0], spec_version
                         )
+                        current_dep[3] = True
                 else:
                     bad = True
                 continue
@@ -7867,10 +7926,14 @@ def _parse_pnpm_content(text: str):
                 if value.startswith(("{", "[")):
                     bad = True
                     continue
+                if key in importer_dep_section_seen:
+                    bad = True
+                    continue
                 ok, version, dep_sources = _pnpm_value_identity(value)
                 if not ok:
                     bad = True
                 else:
+                    importer_dep_section_seen.add(key)
                     pairs.setdefault(key, []).append(version)
                     for dep_source in dep_sources:
                         pairs.record_source(key, version, dep_source)
@@ -7895,7 +7958,10 @@ def _parse_pnpm_content(text: str):
                         )
                         if not spec_key or not ok_spec:
                             bad = True
+                        elif spec_key in importer_specifier_seen:
+                            bad = True
                         else:
+                            importer_specifier_seen.add(spec_key)
                             pairs.record_specifier(
                                 spec_key, spec_version
                             )
@@ -7937,6 +8003,10 @@ def _parse_pnpm_content(text: str):
                 if re.fullmatch(r"[A-Za-z0-9_.@/\-]+", key) is None:
                     bad = True
                     continue
+                if key in top_dep_seen:
+                    bad = True
+                else:
+                    top_dep_seen.add(key)
                 top_dep_entry = [indent, key, False, False]
                 continue
             if top_dep_entry is not None and indent > top_dep_entry[0]:
@@ -8001,6 +8071,10 @@ def _parse_pnpm_content(text: str):
             if not key or value.startswith(("{", "[")):
                 bad = True
                 continue
+            if key in top_dep_seen:
+                bad = True
+                continue
+            top_dep_seen.add(key)
             ok, version, dep_sources = _pnpm_value_identity(value)
             if not ok:
                 bad = True
@@ -8083,6 +8157,8 @@ def _parse_pnpm_content(text: str):
                 or not scalar_plain
             ):
                 bad = True
+            elif scalar_key in patched_table:
+                bad = True
             else:
                 patched_table[scalar_key] = {
                     "hash": "",
@@ -8112,9 +8188,14 @@ def _parse_pnpm_content(text: str):
                 override_value = _strip_pnpm_quotes(
                     override_value.strip()
                 )
-                if not override_key or not override_value:
+                if (
+                    not override_key
+                    or not override_value
+                    or override_key in simple_map_seen
+                ):
                     bad = True
                 else:
+                    simple_map_seen.add(override_key)
                     overrides_table[override_key] = override_value
             elif section == "specifiers":
                 spec_key, _sep, spec_value = stripped.partition(":")
@@ -8123,10 +8204,22 @@ def _parse_pnpm_content(text: str):
                 ok_spec, spec_version, _spec_sources = (
                     _pnpm_value_identity(spec_value)
                 )
-                if not spec_key or not ok_spec:
+                if (
+                    not spec_key
+                    or not ok_spec
+                    or spec_key in simple_map_seen
+                ):
                     bad = True
                 else:
+                    simple_map_seen.add(spec_key)
                     pairs.record_specifier(spec_key, spec_version)
+            else:
+                map_key, _sep, _map_value = stripped.partition(":")
+                map_key = _strip_pnpm_quotes(map_key.strip())
+                if map_key in simple_map_seen:
+                    bad = True
+                else:
+                    simple_map_seen.add(map_key)
             continue
 
         if section == "catalogs":
@@ -8145,6 +8238,10 @@ def _parse_pnpm_content(text: str):
                 elif catalog_indent is None or indent == catalog_indent:
                     finish_catalog_entry()
                     catalog_indent = indent
+                    if name in catalog_group_seen:
+                        bad = True
+                    else:
+                        catalog_group_seen.add(name)
                     catalog_group = name
                 elif (
                     indent == catalog_indent + 2
@@ -8205,10 +8302,12 @@ def _parse_pnpm_content(text: str):
             if not catalog_key or not ok:
                 bad = True
                 continue
+            group_table = catalogs_table.setdefault(catalog_group, {})
+            if catalog_key in group_table:
+                bad = True
+                continue
             pairs.setdefault(catalog_key, []).append(catalog_version)
-            catalogs_table.setdefault(catalog_group, {})[
-                catalog_key
-            ] = _pnpm_catalog_spec(catalog_value)
+            group_table[catalog_key] = _pnpm_catalog_spec(catalog_value)
             continue
 
         if section in _PNPM_SCALAR_SECTIONS:
@@ -8430,7 +8529,9 @@ def _parse_pnpm_content(text: str):
             bad = True
         if lockfile_major < 9 and saw_snapshots:
             bad = True
-    if saw_importers and saw_top_level_dep_sections:
+    if saw_importers and (
+        saw_top_level_dep_sections or saw_top_level_specifiers
+    ):
         bad = True
     if catalogs_table:
         pairs.source_tables["catalogs"] = json.dumps(
@@ -8477,6 +8578,10 @@ _PNPM_WORKSPACE_DEP_SECTIONS = frozenset(
         "catalogs",
     }
 )
+_PNPM_WORKSPACE_RESOLUTION_SECTIONS = frozenset(
+    {"overrides", "packageextensions", "patcheddependencies"}
+)
+_PNPM_WORKSPACE_MAX_DEPTH = 64
 
 
 def _yaml_comment_stripped(line: str):
@@ -8594,7 +8699,7 @@ def _parse_pnpm_workspace_content(text: str):
             nonlocal_bad[0] = True
         return value
 
-    def parse_map(index, end, indent):
+    def parse_map(index, end, indent, depth):
         result = {}
         while index < end:
             cur_indent, content = entries[index]
@@ -8626,14 +8731,14 @@ def _parse_pnpm_workspace_content(text: str):
                         index += 1
             elif index < end and entries[index][0] > indent:
                 value, index = parse_node(
-                    index, end, entries[index][0]
+                    index, end, entries[index][0], depth + 1
                 )
             else:
                 value = None
             result[key] = value
         return result, index
 
-    def parse_seq(index, end, indent):
+    def parse_seq(index, end, indent, depth):
         result = []
         while index < end:
             cur_indent, content = entries[index]
@@ -8655,17 +8760,22 @@ def _parse_pnpm_workspace_content(text: str):
                         index += 1
             elif index < end and entries[index][0] > indent:
                 value, index = parse_node(
-                    index, end, entries[index][0]
+                    index, end, entries[index][0], depth + 1
                 )
                 result.append(value)
             else:
                 result.append(None)
         return result, index
 
-    def parse_node(index, end, indent):
+    def parse_node(index, end, indent, depth):
+        if depth > _PNPM_WORKSPACE_MAX_DEPTH:
+            nonlocal_bad[0] = True
+            while index < end and entries[index][0] >= indent:
+                index += 1
+            return {}, index
         if entries[index][1].startswith("-"):
-            return parse_seq(index, end, indent)
-        return parse_map(index, end, indent)
+            return parse_seq(index, end, indent, depth)
+        return parse_map(index, end, indent, depth)
 
     def add_workspace_dep(name, raw_spec, source_context=None):
         if (
@@ -8692,8 +8802,113 @@ def _parse_pnpm_workspace_content(text: str):
         if source_context:
             pairs.record_source(dep_key, version, source_context)
 
+    def parse_workspace_overrides(section_value):
+        table = {}
+        for override_key, raw_spec in section_value.items():
+            if (
+                not isinstance(override_key, str)
+                or not override_key.strip()
+                or not isinstance(raw_spec, str)
+                or not raw_spec.strip()
+            ):
+                nonlocal_bad[0] = True
+                continue
+            table[override_key.strip()] = raw_spec.strip()
+        return table
+
+    def parse_workspace_patches(section_value):
+        table = {}
+        for patch_key, raw_entry in section_value.items():
+            if (
+                not isinstance(patch_key, str)
+                or not patch_key.strip()
+                or any(ch.isspace() for ch in patch_key)
+            ):
+                nonlocal_bad[0] = True
+                continue
+            if isinstance(raw_entry, str):
+                path = raw_entry.strip()
+                if not path:
+                    nonlocal_bad[0] = True
+                    continue
+                table[patch_key] = {"hash": "", "path": path}
+                continue
+            if not isinstance(raw_entry, dict):
+                nonlocal_bad[0] = True
+                continue
+            fields = {}
+            for child_key, child_value in raw_entry.items():
+                if not isinstance(child_key, str):
+                    nonlocal_bad[0] = True
+                    continue
+                norm = child_key.casefold()
+                if norm not in ("hash", "path") or norm in fields:
+                    nonlocal_bad[0] = True
+                    continue
+                if (
+                    not isinstance(child_value, str)
+                    or not child_value.strip()
+                ):
+                    nonlocal_bad[0] = True
+                    continue
+                fields[norm] = child_value.strip()
+            if "path" not in fields:
+                nonlocal_bad[0] = True
+                continue
+            table[patch_key] = {
+                "hash": fields.get("hash", ""),
+                "path": fields["path"],
+            }
+        return table
+
+    def parse_workspace_extensions(section_value):
+        table = {}
+        for ext_key, raw_ext in section_value.items():
+            if (
+                not isinstance(ext_key, str)
+                or not ext_key.strip()
+                or any(ch.isspace() for ch in ext_key)
+                or not isinstance(raw_ext, dict)
+            ):
+                nonlocal_bad[0] = True
+                continue
+            ext_fields = {}
+            for field_key, raw_deps in raw_ext.items():
+                if not isinstance(field_key, str):
+                    nonlocal_bad[0] = True
+                    continue
+                norm_field = field_key.casefold()
+                if (
+                    norm_field
+                    not in _PNPM_IMPORTER_DEP_SECTIONS
+                    + ("peerdependencies",)
+                    or norm_field in ext_fields
+                    or not isinstance(raw_deps, dict)
+                ):
+                    nonlocal_bad[0] = True
+                    continue
+                deps_out = {}
+                for dep_name, raw_spec in raw_deps.items():
+                    if (
+                        not isinstance(dep_name, str)
+                        or not dep_name.strip()
+                        or not isinstance(raw_spec, str)
+                        or not raw_spec.strip()
+                    ):
+                        nonlocal_bad[0] = True
+                        continue
+                    ok, _version = _version_from_spec(raw_spec.strip())
+                    if not ok:
+                        nonlocal_bad[0] = True
+                        continue
+                    deps_out[dep_name.strip()] = raw_spec.strip()
+                ext_fields[norm_field] = deps_out
+            table[ext_key.strip()] = ext_fields
+        return table
+
     index = 0
     total = len(entries)
+    seen_top_keys = set()
     while index < total:
         indent, content = entries[index]
         if indent != 0:
@@ -8711,7 +8926,14 @@ def _parse_pnpm_workspace_content(text: str):
             index += 1
         block_end = index
         section = key.casefold()
-        if section not in _PNPM_WORKSPACE_DEP_SECTIONS:
+        if section in seen_top_keys:
+            nonlocal_bad[0] = True
+        else:
+            seen_top_keys.add(section)
+        if (
+            section not in _PNPM_WORKSPACE_DEP_SECTIONS
+            and section not in _PNPM_WORKSPACE_RESOLUTION_SECTIONS
+        ):
             continue
         if rest:
             if rest == "{}" and block_start == block_end:
@@ -8721,7 +8943,7 @@ def _parse_pnpm_workspace_content(text: str):
                 continue
         elif block_start < block_end:
             section_value, consumed = parse_node(
-                block_start, block_end, entries[block_start][0]
+                block_start, block_end, entries[block_start][0], 1
             )
             if consumed != block_end:
                 nonlocal_bad[0] = True
@@ -8751,6 +8973,39 @@ def _parse_pnpm_workspace_content(text: str):
                     add_workspace_dep(
                         dep_name, raw_spec, source_context
                     )
+        elif section == "overrides":
+            table = parse_workspace_overrides(section_value)
+            if table:
+                pairs.source_tables["overrides"] = json.dumps(
+                    dict(sorted(table.items())),
+                    sort_keys=True,
+                    separators=(",", ":"),
+                )
+        elif section == "patcheddependencies":
+            table = parse_workspace_patches(section_value)
+            if table:
+                pairs.source_tables["patchedDependencies"] = json.dumps(
+                    {
+                        patch_key: dict(sorted(entry.items()))
+                        for patch_key, entry in sorted(table.items())
+                    },
+                    sort_keys=True,
+                    separators=(",", ":"),
+                )
+        elif section == "packageextensions":
+            table = parse_workspace_extensions(section_value)
+            if table:
+                pairs.source_tables["packageExtensions"] = json.dumps(
+                    {
+                        ext_key: {
+                            field: dict(sorted(deps.items()))
+                            for field, deps in sorted(ext_fields.items())
+                        }
+                        for ext_key, ext_fields in sorted(table.items())
+                    },
+                    sort_keys=True,
+                    separators=(",", ":"),
+                )
         else:
             for dep_name, raw_spec in section_value.items():
                 add_workspace_dep(dep_name, raw_spec)
