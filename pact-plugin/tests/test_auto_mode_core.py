@@ -1564,6 +1564,173 @@ class TestSelectNext:
             for entry in result["skipped"]
         )
 
+    def test_round32_a_parked_origin_pr_re_selection_guards(self):
+        pr = {
+            "number": 9,
+            "title": "PR 9",
+            "author": "michael-wojcik",
+            "headRefOid": "h" * 40,
+            "baseRefName": "main",
+        }
+        proposal = "New feature"
+        create_key = auto_mode.create_item_key(proposal)
+        tip = "b" * 40
+        main_red_key = f"main-red:{tip}"
+        cases = (
+            (
+                "climb",
+                "climb:perf",
+                {"motions": ["backlog", "stack", "climb"],
+                 "climb_targets": [{"id": "perf", "title": "Perf"}]},
+                None,
+                _main_health(),
+            ),
+            (
+                "create",
+                create_key,
+                {"motions": ["backlog", "stack", "create"]},
+                proposal,
+                _main_health(),
+            ),
+            (
+                "main-red",
+                main_red_key,
+                {"motions": ["main-red", "backlog", "stack"]},
+                None,
+                _main_health(state="red", tip=tip, failing=["ci"]),
+            ),
+        )
+
+        def ledger(item_key, motion, answer):
+            rows = [
+                _job(
+                    job_id="j1",
+                    item_key=item_key,
+                    motion=motion,
+                    pr=9,
+                    plan_path="docs/plans/item.md",
+                ),
+                _row("job-end", job_id="j1", outcome="parked"),
+                _row(
+                    "gate",
+                    pr=9,
+                    decision="deny",
+                    head_sha="h" * 40,
+                    base_sha=tip,
+                    policy_sha="p" * 40,
+                ),
+                _row(
+                    "park",
+                    item_key=item_key,
+                    needs="owner",
+                    tried="t",
+                    recommendation="r",
+                    at="2026-12-26T12:05:00Z",
+                ),
+            ]
+            if answer:
+                rows.append(
+                    _row(
+                        "answer",
+                        item_key=item_key,
+                        text="proceed",
+                        at="2026-12-26T12:10:00Z",
+                    )
+                )
+            return rows
+
+        for motion, item_key, policy_kwargs, proposal_arg, health in cases:
+            policy = _policy(**policy_kwargs)
+            for answered in (False, True):
+                result = auto_mode.select_next(
+                    policy,
+                    health,
+                    tip,
+                    [],
+                    [pr],
+                    [],
+                    {9: ["src/a.py"]},
+                    ledger(item_key, motion, answered),
+                    proposal=proposal_arg,
+                    policy_sha="p" * 40,
+                    default_branch="main",
+                )
+                if not answered:
+                    assert result["action"] == "none", (
+                        motion,
+                        result,
+                    )
+                    assert result["reason"] == "parked_skip", (
+                        motion,
+                        result,
+                    )
+                    assert any(
+                        entry["item_key"] == "pr:9"
+                        and entry["reason"] == "parked_skip"
+                        for entry in result["skipped"]
+                    ), (motion, result["skipped"])
+                else:
+                    assert result["action"] == "start", (
+                        motion,
+                        result,
+                    )
+                    assert result["item"]["item_key"] == item_key, (
+                        motion,
+                        result,
+                    )
+                    assert (
+                        result["item"]["plan_path"]
+                        == "docs/plans/item.md"
+                    ), (motion, result)
+                    assert (
+                        result["item"]["owner_answer"]["text"]
+                        == "proceed"
+                    ), (motion, result)
+
+    def test_round32_b_parked_unanswered_open_job_resume_guard(self):
+        policy = _policy(motions=["bugs"])
+        base_ledger = [
+            _job(job_id="j1", item_key="issue:4", motion="bugs"),
+            _row(
+                "park",
+                item_key="issue:4",
+                needs="owner",
+                tried="t",
+                recommendation="r",
+            ),
+        ]
+        blocked = auto_mode.select_next(
+            policy, _main_health(), "tip1", [], [], [], {}, base_ledger
+        )
+        assert blocked["action"] != "resume"
+        assert blocked["reason"] == "parked_skip"
+        assert any(
+            entry["item_key"] == "issue:4"
+            and entry["reason"] == "parked_skip"
+            for entry in blocked["skipped"]
+        )
+        answered = auto_mode.select_next(
+            policy,
+            _main_health(),
+            "tip1",
+            [],
+            [],
+            [],
+            {},
+            base_ledger
+            + [
+                _row(
+                    "answer",
+                    item_key="issue:4",
+                    text="continue",
+                    at="2026-12-26T12:10:00Z",
+                )
+            ],
+        )
+        assert answered["action"] == "resume"
+        assert answered["job"]["item_key"] == "issue:4"
+        assert answered["job"]["owner_answer"]["text"] == "continue"
+
 
 class TestBuildObservationRetryablePrFiles:
     def test_parked_answered_owned_dependency_pr_fetches_files(self, monkeypatch):
@@ -2481,6 +2648,145 @@ class TestLeaseAndPathsHelpers:
             if row.get("event") == "main-check"
         ]
         assert len(rows) == 1
+
+    def test_round32_f_entry_lease_refresh_and_post_fetch_now(
+        self, tmp_path, monkeypatch
+    ):
+        root = tmp_path / "state"
+        t0 = datetime(2026, 1, 1, 0, 0, 0, tzinfo=timezone.utc)
+        t1 = t0 + timedelta(seconds=30)
+        old_updated = "2026-01-01T00:00:00Z"
+
+        def reset_state():
+            with auto_mode._locked(root):
+                auto_mode._write_state_unlocked(
+                    root,
+                    {
+                        "schema_version": 1,
+                        "lease": {
+                            "token": "tok",
+                            "run_id": "r1",
+                            "holder": "h",
+                            "started_at": auto_mode.iso_z(t0),
+                            "updated_at": old_updated,
+                            "expires_at": auto_mode.iso_z(
+                                t0 + timedelta(seconds=10)
+                            ),
+                        },
+                    },
+                )
+            for name in ("ledger.jsonl",):
+                target = root / name
+                if target.exists():
+                    target.unlink()
+
+        clock = [t0]
+
+        def fake_utcnow():
+            return clock[0]
+
+        class Args:
+            pass
+
+        class Ctx:
+            repo = tmp_path
+
+            def policy(self):
+                return {
+                    "effective": {
+                        "motions": ["bugs"],
+                        "open_pr_cap": 10,
+                        "trusted_authors": ["michael-wojcik"],
+                        "checks": [],
+                    },
+                    "policy_sha": "p" * 40,
+                }
+
+            def state_root(self):
+                return root
+
+            def repo_info(self):
+                return {
+                    "owner": "owner",
+                    "repo": "repo",
+                    "default_branch": "main",
+                }
+
+        seen_leases = []
+
+        def fail_pr_view(*args, **kwargs):
+            seen_leases.append(
+                dict(auto_mode._read_state_readonly(root)["lease"])
+            )
+            raise auto_mode.FactError("gh_unreadable", "boom")
+
+        monkeypatch.setattr(auto_mode, "utcnow", fake_utcnow)
+        monkeypatch.setattr(auto_mode, "_gh_pr_view", fail_pr_view)
+        reset_state()
+        gate_args = Args()
+        gate_args.pr = 12
+        gate_args.token = "tok"
+        with pytest.raises(auto_mode.FactError):
+            auto_mode.cmd_gate(Ctx(), gate_args)
+        assert seen_leases[-1]["expires_at"] == auto_mode.iso_z(
+            t0 + timedelta(seconds=auto_mode.LEASE_TTL_SECONDS)
+        )
+
+        reset_state()
+        seen_leases.clear()
+        review_args = Args()
+        review_args.pr = 12
+        review_args.token = "tok"
+        review_args.head = "a" * 40
+        review_args.base = "b" * 40
+        review_args.verdict = "merge-ready"
+        review_args.review_doc = str(tmp_path / "missing.md")
+        with pytest.raises(auto_mode.FactError):
+            auto_mode.cmd_review(Ctx(), review_args)
+        assert seen_leases[-1]["expires_at"] == auto_mode.iso_z(
+            t0 + timedelta(seconds=auto_mode.LEASE_TTL_SECONDS)
+        )
+
+        reset_state()
+        seen_leases.clear()
+
+        def fake_fetch(repo):
+            seen_leases.append(
+                dict(auto_mode._read_state_readonly(root)["lease"])
+            )
+            clock[0] = t1
+            return []
+
+        monkeypatch.setattr(auto_mode, "_fetch_open_prs", fake_fetch)
+        job_args = Args()
+        job_args.pr = None
+        job_args.opens_pr = True
+        job_args.base = None
+        job_args.head = None
+        job_args.review_doc = None
+        job_args.title = "T"
+        job_args.branch = None
+        job_args.worktree = None
+        job_args.plan_path = None
+        job_args.stage = None
+        job_args.token = "tok"
+        job_args.motion = "bugs"
+        job_args.item = "issue:4"
+        payload, rc = auto_mode.cmd_job(Ctx(), job_args)
+        assert rc == 0
+        assert seen_leases[-1]["expires_at"] == auto_mode.iso_z(
+            t0 + timedelta(seconds=auto_mode.LEASE_TTL_SECONDS)
+        )
+        rows = [
+            row
+            for row in auto_mode.read_ledger(root)
+            if row.get("event") == "job"
+        ]
+        assert rows[-1]["at"] == auto_mode.iso_z(t1)
+        lease = auto_mode._read_state_readonly(root)["lease"]
+        assert lease["expires_at"] == auto_mode.iso_z(
+            t1 + timedelta(seconds=auto_mode.LEASE_TTL_SECONDS)
+        )
 
 
 class TestAutoModeDirResolver:
@@ -6788,7 +7094,12 @@ class TestStructuralManifestAnalysis:
             '{"dependencies":{"foo":'
             '"patch:foo@npm%3A11.1.0%28react%4018.2.0%29#./other.patch"}}'
         )
-        assert self._classify(self._content_facts("package.json", old, same)) == []
+        for left, right in ((old, same), (same, old)):
+            classes = self._classify(
+                self._content_facts("package.json", left, right)
+            )
+            assert "major_updates" in classes
+            assert "unclassified" not in classes
 
     def test_round11_catalog_and_patch_specs(self):
         old = (
@@ -6828,9 +7139,12 @@ class TestStructuralManifestAnalysis:
             '{"dependencies":{"left-pad":'
             '"patch:left-pad@1.0.0#./other.patch"}}'
         )
-        classes = self._classify(self._content_facts("package.json", old, same))
-        assert "major_updates" not in classes
-        assert "unclassified" not in classes
+        for left, right in ((old, same), (same, old)):
+            classes = self._classify(
+                self._content_facts("package.json", left, right)
+            )
+            assert "major_updates" in classes
+            assert "unclassified" not in classes
         encoded_old = (
             '{"dependencies":{"foo":"patch:foo@npm%3A11.1.0#./foo.patch'
             '::version=11.1.0&hash=old"}}'
@@ -13899,10 +14213,6 @@ snapshots:
                 "foo@git+https://good/f.git#main(react@19)",
             ),
             (
-                "foo@git+https://good/f.git#main_react@18",
-                "foo@git+https://good/f.git#main_react@19",
-            ),
-            (
                 "foo@https://good/a.tgz(react@18)",
                 "foo@https://good/a.tgz(react@19)",
             ),
@@ -13984,6 +14294,10 @@ snapshots:
             (
                 "/@scope/foo/link:../a_b",
                 "/@scope/foo/link:../a_c",
+            ),
+            (
+                "foo@git+https://good/f.git#main_react@18",
+                "foo@git+https://good/f.git#main_react@19",
             ),
         ):
             old, new = lock(old_key), lock(new_key)
@@ -14833,6 +15147,10 @@ snapshots:
                 "foo@git+https://example.com/repo.git#release_y@2",
             ),
             (
+                "foo@git+https://good/f.git#main_react@18",
+                "foo@git+https://good/f.git#main_react@19",
+            ),
+            (
                 "foo@https://good/a.tgz",
                 "foo@https://evil/a.tgz",
             ),
@@ -14862,10 +15180,6 @@ snapshots:
             (
                 "foo@git+https://good/f.git#main(react@18)",
                 "foo@git+https://good/f.git#main(react@19)",
-            ),
-            (
-                "foo@git+https://good/f.git#main_react@18",
-                "foo@git+https://good/f.git#main_react@19",
             ),
             (
                 "foo@https://good/a.tgz(react@18)",
@@ -15119,6 +15433,453 @@ snapshots:
                     right_spec,
                     classes,
                 )
+
+    def test_round32_c_patch_provenance(self):
+        old = '{"dependencies":{"foo":"patch:foo@1.0.0#./a.patch"}}'
+        new = old.replace("./a.patch", "./b.patch")
+        for left, right in ((old, new), (new, old)):
+            classes = self._classify(
+                self._content_facts("package.json", left, right)
+            )
+            assert "major_updates" in classes
+            assert "unclassified" not in classes
+        minor = old.replace("1.0.0", "1.1.0")
+        for left, right in ((old, minor), (minor, old)):
+            assert (
+                self._classify(
+                    self._content_facts("package.json", left, right)
+                )
+                == []
+            )
+        pnpm = """lockfileVersion: '9.0'
+
+patchedDependencies:
+  is-number@7.0.0:
+    hash: 13281876d719ec16c3c4694bb04ce34c1e5ef5ee83ddef9f8871168b8b11f8d5
+    path: patches/is-number@7.0.0.patch
+
+importers:
+  .:
+    dependencies:
+      is-number:
+        specifier: ^7.0.0
+        version: 7.0.0(patch_hash=13281876d719ec16c3c4694bb04ce34c1e5ef5ee83ddef9f8871168b8b11f8d5)
+
+packages:
+  is-number@7.0.0:
+    resolution: {integrity: sha512-x}
+
+snapshots:
+  is-number@7.0.0(patch_hash=13281876d719ec16c3c4694bb04ce34c1e5ef5ee83ddef9f8871168b8b11f8d5): {}
+"""
+        assert (
+            self._classify(
+                self._content_facts("pnpm-lock.yaml", pnpm, pnpm)
+            )
+            == []
+        )
+        hash_changed = pnpm.replace(
+            "hash: 13281876d719ec16c3c4694bb04ce34c1e5ef5ee83ddef9f8871168b8b11f8d5",
+            "hash: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        )
+        path_changed = pnpm.replace(
+            "path: patches/is-number@7.0.0.patch",
+            "path: patches/other.patch",
+        )
+        suffix_changed = pnpm.replace(
+            "version: 7.0.0(patch_hash=13281876d719ec16c3c4694bb04ce34c1e5ef5ee83ddef9f8871168b8b11f8d5)",
+            "version: 7.0.0(patch_hash=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb)",
+        )
+        snapshot_changed = pnpm.replace(
+            "  is-number@7.0.0(patch_hash=13281876d719ec16c3c4694bb04ce34c1e5ef5ee83ddef9f8871168b8b11f8d5): {}",
+            "  is-number@7.0.0(patch_hash=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb): {}",
+        )
+        for other in (hash_changed, path_changed, suffix_changed, snapshot_changed):
+            for left, right in ((pnpm, other), (other, pnpm)):
+                classes = self._classify(
+                    self._content_facts("pnpm-lock.yaml", left, right)
+                )
+                assert "major_updates" in classes
+                assert "unclassified" not in classes
+        scalar = (
+            "lockfileVersion: '9.0'\npatchedDependencies:\n"
+            "  foo@1.0.0: patches/a.patch\npackages:\n  foo@1.0.0: {}\n"
+        )
+        scalar_changed = scalar.replace("patches/a.patch", "patches/b.patch")
+        for left, right in (
+            (scalar, scalar_changed),
+            (scalar_changed, scalar),
+        ):
+            classes = self._classify(
+                self._content_facts("pnpm-lock.yaml", left, right)
+            )
+            assert "major_updates" in classes
+
+    def test_round32_d_pnpm_importer_host_and_alias_values(self):
+        def lock(value):
+            return (
+                "lockfileVersion: '9.0'\n"
+                "importers:\n"
+                "  .:\n"
+                "    dependencies:\n"
+                "      foo:\n"
+                "        specifier: ^1.0.0\n"
+                f"        version: {value}\n"
+            )
+
+        host_a = lock("github.com/owner/repo/rev1")
+        host_b = lock("github.com/owner/repo/rev2")
+        pairs, bad = auto_mode._parse_pnpm_content(host_a)
+        assert bad is False
+        assert pairs.get("foo") == [None]
+        for left, right in ((host_a, host_b), (host_b, host_a)):
+            classes = self._classify(
+                self._content_facts("pnpm-lock.yaml", left, right)
+            )
+            assert "major_updates" in classes
+            assert "unclassified" not in classes
+        host_peer_a = lock("github.com/owner/repo/rev1(react@18)")
+        host_peer_b = lock("github.com/owner/repo/rev1(react@19)")
+        pairs, bad = auto_mode._parse_pnpm_content(host_peer_a)
+        assert bad is False
+        assert pairs.get("foo") == [None]
+        for left, right in (
+            (host_peer_a, host_peer_b),
+            (host_peer_b, host_peer_a),
+            (host_a, host_a),
+        ):
+            assert (
+                self._classify(
+                    self._content_facts("pnpm-lock.yaml", left, right)
+                )
+                == []
+            )
+        alias_a = lock("real-pkg@1.0.0")
+        alias_b = lock("evil-pkg@1.0.0")
+        pairs, bad = auto_mode._parse_pnpm_content(alias_a)
+        assert bad is False
+        assert pairs.get("foo") == ["1.0.0"]
+        for left, right in ((alias_a, alias_b), (alias_b, alias_a)):
+            classes = self._classify(
+                self._content_facts("pnpm-lock.yaml", left, right)
+            )
+            assert "major_updates" in classes or "unclassified" in classes
+        for left, right in (
+            (alias_a, alias_a),
+            (
+                lock("real-pkg@1.0.0(react@18)"),
+                lock("real-pkg@1.0.0(react@19)"),
+            ),
+        ):
+            assert (
+                self._classify(
+                    self._content_facts("pnpm-lock.yaml", left, right)
+                )
+                == []
+            )
+        flat_a = (
+            "lockfileVersion: '9.0'\nimporters:\n  .:\n"
+            "    dependencies:\n      foo: github.com/owner/repo/rev1\n"
+        )
+        flat_b = flat_a.replace("rev1", "rev2")
+        for left, right in ((flat_a, flat_b), (flat_b, flat_a)):
+            classes = self._classify(
+                self._content_facts("pnpm-lock.yaml", left, right)
+            )
+            assert "major_updates" in classes
+
+    def test_round32_e_pipfile_lock_meta_sources(self):
+        def lock(url, verify=True, with_meta=True):
+            doc = {
+                "default": {
+                    "foo": {"version": "==1.0.0", "index": "pypi"}
+                },
+                "develop": {},
+            }
+            if with_meta:
+                doc["_meta"] = {
+                    "sources": [
+                        {
+                            "name": "pypi",
+                            "url": url,
+                            "verify_ssl": verify,
+                        }
+                    ]
+                }
+            return json.dumps(doc)
+
+        good = lock("https://good.example/simple")
+        evil = lock("https://evil.example/simple")
+        for left, right in ((good, evil), (evil, good)):
+            classes = self._classify(
+                self._content_facts("Pipfile.lock", left, right)
+            )
+            assert "major_updates" in classes
+            assert "unclassified" not in classes
+        assert (
+            self._classify(
+                self._content_facts("Pipfile.lock", good, good)
+            )
+            == []
+        )
+        verify_false = lock("https://good.example/simple", verify=False)
+        for left, right in (
+            (good, verify_false),
+            (verify_false, good),
+        ):
+            classes = self._classify(
+                self._content_facts("Pipfile.lock", left, right)
+            )
+            assert "major_updates" in classes
+        no_meta = lock("https://good.example/simple", with_meta=False)
+        for left, right in ((no_meta, good), (good, no_meta)):
+            classes = self._classify(
+                self._content_facts("Pipfile.lock", left, right)
+            )
+            assert "major_updates" in classes
+        bad_doc = json.loads(good)
+        bad_doc["_meta"]["sources"] = "not-a-list"
+        _, bad = auto_mode._parse_pipfile_lock_content(json.dumps(bad_doc))
+        assert bad is True
+
+    def test_round32_g_pnpm_git_fragment_underscore_rule(self):
+        def lock(key):
+            return f"lockfileVersion: '5.4'\npackages:\n  {key}: {{}}\n"
+
+        for old_key, new_key in (
+            (
+                "foo@git+https://example.com/repo.git#release_x@1",
+                "foo@git+https://example.com/repo.git#release_x@2",
+            ),
+            (
+                "foo@git+https://example.com/repo.git#release_x@1.0.0",
+                "foo@git+https://example.com/repo.git#release_x@2.0.0",
+            ),
+            (
+                "foo@git+https://example.com/repo.git#main_x@1",
+                "foo@git+https://example.com/repo.git#main_x@2",
+            ),
+            (
+                "foo@git+https://example.com/repo.git#release_x@1",
+                "foo@git+https://example.com/repo.git#release_y@2",
+            ),
+            (
+                "foo@git+https://good/f.git#main_react@18",
+                "foo@git+https://good/f.git#main_react@19",
+            ),
+        ):
+            old, new = lock(old_key), lock(new_key)
+            for left, right in ((old, new), (new, old)):
+                classes = self._classify(
+                    self._content_facts("pnpm-lock.yaml", left, right)
+                )
+                assert "major_updates" in classes, (
+                    old_key,
+                    new_key,
+                    classes,
+                )
+                assert "unclassified" not in classes
+        for old_key, new_key in (
+            (
+                "foo@git+https://good/f.git#main(react@18)",
+                "foo@git+https://good/f.git#main(react@19)",
+            ),
+            ("foo@link:../a_react@18", "foo@link:../a_react@19"),
+            (
+                "/github.com/user/repo/abc_react@18",
+                "/github.com/user/repo/abc_react@19",
+            ),
+            (
+                "foo@https://good/a.tgz_react@18",
+                "foo@https://good/a.tgz_react@19",
+            ),
+        ):
+            old, new = lock(old_key), lock(new_key)
+            for left, right in ((old, new), (new, old)):
+                assert (
+                    self._classify(
+                        self._content_facts(
+                            "pnpm-lock.yaml", left, right
+                        )
+                    )
+                    == []
+                ), (old_key, new_key)
+
+    def test_round32_h_rank_paired_provenance(self):
+        yarn_old = """foo@1.0.0:
+  version "1.0.0"
+  resolved "https://good.example/foo-1.0.0.tgz"
+
+foo@1.1.0:
+  version "1.1.0"
+  resolved "https://evil.example/foo-1.1.0.tgz"
+"""
+        yarn_swap = """foo@1.0.1:
+  version "1.0.1"
+  resolved "https://evil.example/foo-1.0.1.tgz"
+
+foo@1.1.1:
+  version "1.1.1"
+  resolved "https://good.example/foo-1.1.1.tgz"
+"""
+        yarn_same = """foo@1.0.1:
+  version "1.0.1"
+  resolved "https://good.example/foo-1.0.1.tgz"
+
+foo@1.1.1:
+  version "1.1.1"
+  resolved "https://evil.example/foo-1.1.1.tgz"
+"""
+        for left, right in (
+            (yarn_old, yarn_swap),
+            (yarn_swap, yarn_old),
+        ):
+            classes = self._classify(
+                self._content_facts("yarn.lock", left, right)
+            )
+            assert "major_updates" in classes
+            assert "unclassified" not in classes
+        for left, right in (
+            (yarn_old, yarn_same),
+            (yarn_same, yarn_old),
+            (yarn_old, yarn_old),
+        ):
+            assert (
+                self._classify(
+                    self._content_facts("yarn.lock", left, right)
+                )
+                == []
+            )
+
+        def cargo(v1, s1, v2, s2):
+            return (
+                "version = 3\n"
+                f'[[package]]\nname = "serde"\nversion = "{v1}"\nsource = "{s1}"\n'
+                f'[[package]]\nname = "serde"\nversion = "{v2}"\nsource = "{s2}"\n'
+            )
+
+        cargo_old = cargo(
+            "1.0.0",
+            "registry+https://good.example/index",
+            "1.1.0",
+            "registry+https://evil.example/index",
+        )
+        cargo_swap = cargo(
+            "1.0.1",
+            "registry+https://evil.example/index",
+            "1.1.1",
+            "registry+https://good.example/index",
+        )
+        cargo_same = cargo(
+            "1.0.1",
+            "registry+https://good.example/index",
+            "1.1.1",
+            "registry+https://evil.example/index",
+        )
+        for left, right in (
+            (cargo_old, cargo_swap),
+            (cargo_swap, cargo_old),
+        ):
+            classes = self._classify(
+                self._content_facts("Cargo.lock", left, right)
+            )
+            assert "major_updates" in classes
+        for left, right in (
+            (cargo_old, cargo_same),
+            (cargo_same, cargo_old),
+            (cargo_old, cargo_old),
+        ):
+            assert (
+                self._classify(
+                    self._content_facts("Cargo.lock", left, right)
+                )
+                == []
+            )
+
+    def test_round32_i_version_token_boundary_and_verify_ssl_default(self):
+        def npm_lock(version, resolved):
+            return json.dumps(
+                {
+                    "lockfileVersion": 3,
+                    "packages": {
+                        "node_modules/foo": {
+                            "version": version,
+                            "resolved": resolved,
+                        }
+                    },
+                }
+            )
+
+        for url in (
+            "https://registry.npmjs.org/foo/-/foo-v{version}.tgz",
+            "https://registry.npmjs.org/foo/-/foo{version}.tgz",
+            "https://cdn{version}.example/foo-{version}.tgz",
+        ):
+            old = npm_lock(
+                "1.4.0", url.format(version="1.4.0")
+            )
+            new = npm_lock(
+                "1.4.1", url.format(version="1.4.1")
+            )
+            for left, right in ((old, new), (new, old)):
+                assert (
+                    self._classify(
+                        self._content_facts(
+                            "package-lock.json", left, right
+                        )
+                    )
+                    == []
+                ), url
+        for old_url, new_url in (
+            (
+                "https://registry.npmjs.org/foo/-/foo-v1.4.0.tgz",
+                "https://evil.example/foo/-/foo-v1.4.1.tgz",
+            ),
+            (
+                "https://good1.4.0.example/foo-1.4.0.tgz",
+                "https://evil1.4.1.example/foo-1.4.1.tgz",
+            ),
+        ):
+            old = npm_lock("1.4.0", old_url)
+            new = npm_lock("1.4.1", new_url)
+            for left, right in ((old, new), (new, old)):
+                classes = self._classify(
+                    self._content_facts(
+                        "package-lock.json", left, right
+                    )
+                )
+                assert "major_updates" in classes
+        pf_absent = (
+            '[[source]]\nurl = "https://good.example/simple"\n'
+            'name = "pypi"\n\n'
+            "[packages]\n"
+            'foo = { version = "*", index = "pypi" }\n'
+        )
+        pf_true = pf_absent.replace(
+            'name = "pypi"', 'name = "pypi"\nverify_ssl = true'
+        )
+        pf_false = pf_absent.replace(
+            'name = "pypi"', 'name = "pypi"\nverify_ssl = false'
+        )
+        for left, right in ((pf_absent, pf_true), (pf_true, pf_absent)):
+            assert (
+                self._classify(
+                    self._content_facts("Pipfile", left, right)
+                )
+                == []
+            )
+        for left, right in ((pf_true, pf_false), (pf_false, pf_true)):
+            classes = self._classify(
+                self._content_facts("Pipfile", left, right)
+            )
+            assert "major_updates" in classes
+            assert "unclassified" not in classes
+        _, bad = auto_mode._parse_pipfile_content(
+            pf_true.replace(
+                "verify_ssl = true", 'verify_ssl = true\nmystery = "x"'
+            )
+        )
+        assert bad is True
 
 
 class TestCollectDiffFactsFailClosed:

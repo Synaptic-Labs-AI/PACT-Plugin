@@ -3396,9 +3396,25 @@ class TestJobStageUpdateAndParkedRefusal:
         assert proc.returncode == 0, proc.stderr
         proc, payload = h.run("select")
         assert proc.returncode == 0, proc.stderr
+        assert payload["action"] == "none", payload
+        assert payload["reason"] == "parked_skip", payload
+        assert any(
+            entry["item_key"] == "issue:5" and entry["reason"] == "parked_skip"
+            for entry in payload["skipped"]
+        ), payload
+        proc, payload = h.run(
+            "job", "--token", token, "--item", "issue:5", "--stage", "implemented"
+        )
+        assert proc.returncode == 1
+        assert payload["reasons"] == ["parked_skip"]
+        proc, _ = h.run("answer", "--item", "issue:5", "--text", "go ahead")
+        assert proc.returncode == 0, proc.stderr
+        proc, payload = h.run("select")
+        assert proc.returncode == 0, proc.stderr
         assert payload["action"] == "resume"
         assert payload["job"]["item_key"] == "issue:5"
         assert payload["job"]["stage"] == "planned"
+        assert payload["job"]["owner_answer"]["text"] == "go ahead"
         proc, payload = h.run(
             "job", "--token", token, "--item", "issue:5", "--stage", "implemented"
         )

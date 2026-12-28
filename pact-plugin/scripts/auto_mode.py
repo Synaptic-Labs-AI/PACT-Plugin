@@ -375,6 +375,7 @@ _SPEC_PROTOCOL_PREFIXES = (
     "portal:",
     "catalog:",
     "jsr:",
+    "patch:",
     "git+",
     "git:",
     "github:",
@@ -2329,13 +2330,23 @@ def select_next(
     cap = cap_counts(policy, ledger, prs)
     skipped: list[dict] = []
     in_flight = open_jobs(ledger)
-    if in_flight:
-        job_view = _job_view(in_flight[0])
+    for in_flight_job in in_flight:
+        in_flight_key = in_flight_job.get("item_key") or ""
+        if parked_unanswered(in_flight_key, ledger):
+            skipped.append(
+                {
+                    "item_key": in_flight_key,
+                    "motion": in_flight_job.get("motion"),
+                    "reason": "parked_skip",
+                }
+            )
+            continue
+        job_view = _job_view(in_flight_job)
         if not job_view.get("plan_path"):
-            prior_plan = latest_plan_path(job_view.get("item_key") or "", ledger)
+            prior_plan = latest_plan_path(in_flight_key, ledger)
             if prior_plan is not None:
                 job_view["plan_path"] = prior_plan
-        answer = latest_answer_row(in_flight[0].get("item_key") or "", ledger)
+        answer = latest_answer_row(in_flight_key, ledger)
         if answer is not None:
             job_view["owner_answer"] = {"text": answer.get("text"), "at": answer.get("at")}
         return {
@@ -2375,19 +2386,27 @@ def select_next(
     merge_ready_prs = {entry["pr"] for entry in gate_state["fresh"]}
     stale_prs = {entry["pr"] for entry in gate_state["stale"]}
 
-    def pr_origin_issue_keys(number: int) -> set[str]:
+    def pr_origin_item_keys(number: int) -> set[str]:
         keys: set[str] = set()
-        for job in latest_jobs(ledger).values():
-            if job.get("pr") != number:
+        for row in ledger:
+            if row.get("event") != "job" or row.get("pr") != number:
                 continue
-            key = job.get("item_key")
-            if isinstance(key, str) and key.startswith("issue:"):
+            key = row.get("item_key")
+            if isinstance(key, str):
                 keys.add(key)
         return keys
 
     def pr_origin_parked_unanswered(number: int) -> bool:
         return any(
-            parked_unanswered(key, ledger) for key in pr_origin_issue_keys(number)
+            parked_unanswered(key, ledger)
+            for key in pr_origin_item_keys(number)
+        )
+
+    def pr_origin_parked_answered(number: int) -> bool:
+        return any(
+            not key.startswith(("issue:", "pr:"))
+            and parked_answered(key, ledger)
+            for key in pr_origin_item_keys(number)
         )
 
     def issue_owned_open_pr(item_key: str) -> int | None:
@@ -2433,6 +2452,7 @@ def select_next(
     stale_regate_available = any(
         not parked_unanswered(f"pr:{number}", ledger)
         and not pr_origin_parked_unanswered(number)
+        and not pr_origin_parked_answered(number)
         and not is_non_default_base(number)
         for number in retryable_prs
     )
@@ -2476,6 +2496,8 @@ def select_next(
                 return None
             if pr_origin_parked_unanswered(number):
                 return "parked_skip"
+            if pr_origin_parked_answered(number):
+                return "origin_answered"
             if is_non_default_base(number):
                 return "non_default_base"
             if number in stale_prs:
@@ -4230,7 +4252,7 @@ def _normalize_source_version_tokens(source: str, versions) -> str:
     )
     for token in tokens:
         text = re.sub(
-            rf"(?<![0-9A-Za-z]){re.escape(token)}(?![0-9A-Za-z])",
+            rf"(?<![0-9.])(?:[vV])?{re.escape(token)}(?![0-9]|\.[0-9])",
             "<version>",
             text,
         )
@@ -4325,6 +4347,7 @@ _MANIFEST_URL_SOURCE_PREFIXES = (
     "jsr:",
     "workspace:",
     "catalog:",
+    "patch:",
 )
 
 
@@ -4675,7 +4698,47 @@ def _compare_dependency_maps(old_pairs, new_pairs, *, strict_identity: bool = Fa
                     for key in new_dep_sources
                     if isinstance(key, str)
                 }
-                if not _source_sets_match(
+                old_normalized_by_version = {
+                    version: {
+                        _normalize_source_version_tokens(
+                            source, old_version_tokens
+                        )
+                        for source in old_dep_sources.get(version, ())
+                    }
+                    for version in old_set
+                }
+                new_normalized_by_version = {
+                    version: {
+                        _normalize_source_version_tokens(
+                            source, new_version_tokens
+                        )
+                        for source in new_dep_sources.get(version, ())
+                    }
+                    for version in new_set
+                }
+                if (
+                    not shared_versions
+                    and old_set
+                    and new_set
+                    and None not in old_set
+                    and None not in new_set
+                ):
+                    old_ranked = sorted(old_set, key=_version_key)
+                    new_ranked = sorted(new_set, key=_version_key)
+                    for old_version, new_version in zip(
+                        old_ranked, new_ranked
+                    ):
+                        if not _source_sets_match(
+                            old_normalized_by_version.get(
+                                old_version, set()
+                            ),
+                            new_normalized_by_version.get(
+                                new_version, set()
+                            ),
+                        ):
+                            major = True
+                            break
+                if not major and not _source_sets_match(
                     _normalized_flat_sources(
                         old_dep_sources, old_version_tokens
                     ),
@@ -6076,7 +6139,13 @@ def _pnpm_strip_descriptor_peer_suffix(version_text: str) -> str:
         last_underscore = text.rfind("_")
         if last_underscore > 0:
             tail = text[last_underscore + 1 :]
-            if "/" not in tail and _pnpm_peer_suffix_parts(tail) is not None:
+            hash_index = text.find("#")
+            in_fragment = hash_index != -1 and last_underscore > hash_index
+            if (
+                "/" not in tail
+                and not in_fragment
+                and _pnpm_peer_suffix_parts(tail) is not None
+            ):
                 text = text[:last_underscore].strip()
                 changed = True
         if not changed:
@@ -6106,7 +6175,9 @@ def _pnpm_normalize_descriptor_peer_suffix(version_text: str) -> str:
     last_underscore = text.rfind("_")
     if last_underscore > 0:
         tail = text[last_underscore + 1 :]
-        if "/" not in tail:
+        hash_index = text.find("#")
+        in_fragment = hash_index != -1 and last_underscore > hash_index
+        if "/" not in tail and not in_fragment:
             parts = _pnpm_peer_suffix_parts(tail)
             if parts is not None:
                 text = (
@@ -6117,6 +6188,23 @@ def _pnpm_normalize_descriptor_peer_suffix(version_text: str) -> str:
                     + _PNPM_PEER_VERSION_MARKER
                 )
     return text
+
+
+_PNPM_PATCH_HASH_RE = re.compile(r"\(patch_hash=([^()\s]+)\)", re.IGNORECASE)
+_PNPM_ALIAS_NAME_RE = re.compile(
+    r"^(?:@[A-Za-z0-9][A-Za-z0-9._-]*/)?[A-Za-z0-9][A-Za-z0-9._-]*$"
+)
+
+
+def _pnpm_patch_hash_sources(text: str) -> list[str]:
+    if not isinstance(text, str):
+        return []
+    return sorted(
+        {
+            f"patch_hash={match}"
+            for match in _PNPM_PATCH_HASH_RE.findall(text)
+        }
+    )
 
 
 def _pnpm_strip_peer_suffix(version_text: str) -> str:
@@ -6364,12 +6452,70 @@ def _pnpm_package_header_info(key: str):
             else version_text
         )
         descriptor_source = _canonical_lock_source(descriptor_version_text)
+    patch_hash_sources = _pnpm_patch_hash_sources(raw)
+    if patch_hash_sources:
+        if descriptor_source:
+            descriptor_source = _canonical_lock_source(
+                {
+                    "descriptor": descriptor_source,
+                    "patch_hash": patch_hash_sources,
+                }
+            )
+        else:
+            descriptor_source = _canonical_lock_source(
+                {"patch_hash": patch_hash_sources}
+            )
     return name, version, True, False, descriptor_source
 
 
 def _pnpm_package_header(key: str):
     name, version, shape, malformed, _descriptor = _pnpm_package_header_info(key)
     return name, version, shape, malformed
+
+
+def _pnpm_value_identity(value: str):
+    """(ok, version, sources) for a pnpm importer dependency value.
+
+    Accepts protocol values, package-header values (git-host form
+    ``host/owner/repo/rev`` and alias form ``pkg@version``), plain versions,
+    and peer/patch_hash suffixes.
+    """
+    text = _strip_pnpm_quotes(value)
+    if not text:
+        return False, None, []
+    patch_sources = _pnpm_patch_hash_sources(text)
+    if _pnpm_protocol_version_text(text):
+        clean = _pnpm_strip_peer_suffix(text)
+        ok, version = _version_from_spec(clean)
+        if not ok:
+            return False, None, []
+        sources = []
+        dep_source = _pnpm_dep_value_source(text)
+        if dep_source:
+            sources.append(dep_source)
+        return True, version, sources + patch_sources
+    stripped = _pnpm_strip_peer_suffix(text)
+    if stripped != text and "@" not in stripped and "/" not in stripped:
+        ok, version = _version_from_spec(stripped)
+        if ok:
+            return True, version, patch_sources
+    name, version, is_header, malformed, descriptor = (
+        _pnpm_package_header_info(text)
+    )
+    if is_header and not malformed and name:
+        if descriptor:
+            return True, version, [descriptor] + patch_sources
+        if version is not None and _PNPM_ALIAS_NAME_RE.fullmatch(name):
+            return (
+                True,
+                version,
+                [f"pnpm-alias:{name}"] + patch_sources,
+            )
+    clean = _pnpm_strip_peer_suffix(text)
+    ok, version = _version_from_spec(clean)
+    if not ok:
+        return False, None, []
+    return True, version, patch_sources
 
 
 def _pnpm_resolution_source(value: str) -> str | None:
@@ -6410,6 +6556,7 @@ def _parse_pnpm_content(text: str):
     catalog_indent = None
     catalog_group = None
     catalogs_table = {}
+    patched_table = {}
     top_dep_entry = None
     patched_entry = None
     patched_indent = None
@@ -6471,8 +6618,14 @@ def _parse_pnpm_content(text: str):
 
     def finish_patched():
         nonlocal patched_entry, bad
-        if patched_entry is not None and not patched_entry[1]:
-            bad = True
+        if patched_entry is not None:
+            if not patched_entry[1]:
+                bad = True
+            else:
+                patched_table[patched_entry[3]] = {
+                    "hash": patched_entry[4] or "",
+                    "path": patched_entry[5] or "",
+                }
         patched_entry = None
 
     for raw_line in text.splitlines():
@@ -6679,14 +6832,12 @@ def _parse_pnpm_content(text: str):
                 if key == "version":
                     if current_dep[2]:
                         bad = True
-                    clean_value = _pnpm_strip_peer_suffix(value)
-                    ok, version = _version_from_spec(clean_value)
+                    ok, version, dep_sources = _pnpm_value_identity(value)
                     if not ok:
                         bad = True
                     else:
                         pairs.setdefault(current_dep[0], []).append(version)
-                        dep_source = _pnpm_dep_value_source(value)
-                        if dep_source:
+                        for dep_source in dep_sources:
                             pairs.record_source(
                                 current_dep[0], version, dep_source
                             )
@@ -6705,14 +6856,12 @@ def _parse_pnpm_content(text: str):
                 if value.startswith(("{", "[")):
                     bad = True
                     continue
-                clean_value = _pnpm_strip_peer_suffix(value)
-                ok, version = _version_from_spec(clean_value)
+                ok, version, dep_sources = _pnpm_value_identity(value)
                 if not ok:
                     bad = True
                 else:
                     pairs.setdefault(key, []).append(version)
-                    dep_source = _pnpm_dep_value_source(value)
-                    if dep_source:
+                    for dep_source in dep_sources:
                         pairs.record_source(key, version, dep_source)
                     importer_dep_names.add(key)
                 continue
@@ -6786,13 +6935,14 @@ def _parse_pnpm_content(text: str):
                 if top_dep_entry[2]:
                     bad = True
                     continue
-                clean_value = _pnpm_strip_peer_suffix(child_value)
-                ok, version = _version_from_spec(clean_value)
+                ok, version, dep_sources = _pnpm_value_identity(child_value)
                 if not ok:
                     bad = True
                     continue
-                dep_source = _pnpm_dep_value_source(child_value)
-                top_level_deps.append((top_dep_entry[1], version, dep_source))
+                for dep_source in dep_sources or [None]:
+                    top_level_deps.append(
+                        (top_dep_entry[1], version, dep_source)
+                    )
                 top_dep_entry[2] = True
                 continue
             if stripped.startswith("-"):
@@ -6814,13 +6964,12 @@ def _parse_pnpm_content(text: str):
             if not key or value.startswith(("{", "[")):
                 bad = True
                 continue
-            clean_value = _pnpm_strip_peer_suffix(value)
-            ok, version = _version_from_spec(clean_value)
+            ok, version, dep_sources = _pnpm_value_identity(value)
             if not ok:
                 bad = True
                 continue
-            dep_source = _pnpm_dep_value_source(value)
-            top_level_deps.append((key, version, dep_source))
+            for dep_source in dep_sources or [None]:
+                top_level_deps.append((key, version, dep_source))
             continue
 
         if section == "patcheddependencies":
@@ -6841,7 +6990,7 @@ def _parse_pnpm_content(text: str):
                 if not key or any(ch.isspace() for ch in key):
                     bad = True
                     continue
-                patched_entry = [indent, False, False]
+                patched_entry = [indent, False, False, key, None, None]
                 continue
             if patched_entry is not None and indent > patched_entry[0]:
                 if indent != patched_entry[0] + 2:
@@ -6866,11 +7015,13 @@ def _parse_pnpm_content(text: str):
                         bad = True
                         continue
                     patched_entry[1] = True
+                    patched_entry[5] = plain_value
                 else:
                     if patched_entry[2]:
                         bad = True
                         continue
                     patched_entry[2] = True
+                    patched_entry[4] = plain_value
                 continue
             if stripped.startswith("-"):
                 bad = True
@@ -6887,12 +7038,19 @@ def _parse_pnpm_content(text: str):
                 bad = True
                 continue
             scalar_value = match.group(3).strip()
+            scalar_key = _strip_pnpm_quotes(match.group(1)).strip()
+            scalar_plain = scalar_value.strip("'\"").strip()
             if (
-                not match.group(1).strip()
+                not scalar_key
                 or scalar_value.startswith(("{", "["))
-                or not scalar_value.strip("'\"").strip()
+                or not scalar_plain
             ):
                 bad = True
+            else:
+                patched_table[scalar_key] = {
+                    "hash": "",
+                    "path": scalar_plain,
+                }
             continue
 
         if section == "ignoredoptionaldependencies":
@@ -7106,6 +7264,11 @@ def _parse_pnpm_content(text: str):
                     and key != "version"
                 ):
                     clean_edge = _pnpm_strip_peer_suffix(value)
+                    patch_sources = _pnpm_patch_hash_sources(value)
+                    if patch_sources and clean_edge:
+                        clean_edge = (
+                            f"{clean_edge}|{'|'.join(patch_sources)}"
+                        )
                     if not key or not clean_edge:
                         bad = True
                     else:
@@ -7165,6 +7328,15 @@ def _parse_pnpm_content(text: str):
             {
                 group: dict(sorted(entries.items()))
                 for group, entries in sorted(catalogs_table.items())
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+    if patched_table:
+        pairs.source_tables["patchedDependencies"] = json.dumps(
+            {
+                key: dict(sorted(entry.items()))
+                for key, entry in sorted(patched_table.items())
             },
             sort_keys=True,
             separators=(",", ":"),
@@ -7756,11 +7928,10 @@ def _pipfile_source_table_identity(doc):
             "name": name.strip(),
             "url": _canonical_lock_source(url),
         }
-        if "verify_ssl" in item:
-            verify_ssl = item.get("verify_ssl")
-            if not isinstance(verify_ssl, bool):
-                return None, True
-            entry["verify_ssl"] = verify_ssl
+        verify_ssl = item.get("verify_ssl", True)
+        if not isinstance(verify_ssl, bool):
+            return None, True
+        entry["verify_ssl"] = verify_ssl
         entries.append(entry)
     if not entries:
         return None, False
@@ -7783,6 +7954,22 @@ def _parse_pipfile_lock_content(text: str):
         return {}, True
     pairs = _DependencyPairs()
     bad = False
+    meta = doc.get("_meta")
+    if meta is not None:
+        if not isinstance(meta, dict):
+            bad = True
+        else:
+            meta_sources = meta.get("sources")
+            if meta_sources is not None:
+                identity, sources_bad = _pipfile_source_table_identity(
+                    {"source": meta_sources}
+                )
+                if sources_bad:
+                    bad = True
+                elif identity:
+                    pairs.source_tables[
+                        "pipfile_lock.meta_sources"
+                    ] = identity
     found = False
     for section in ("default", "develop"):
         table = doc.get(section)
@@ -8889,8 +9076,10 @@ def cmd_job(ctx: Context, args):
             )
     policy = ctx.policy()
     root = ctx.state_root()
-    now = utcnow()
+    _require_lease_readonly(root, args.token, utcnow())
+    _record_rows_with_lease(root, args.token, [])
     with _locked(root):
+        now = utcnow()
         state = _read_state_unlocked(root)
         lease = _lease_guard(state, args.token, now)
         ledger = read_ledger(root)
@@ -8965,7 +9154,7 @@ def cmd_job(ctx: Context, args):
                 ["motion_disabled"],
                 {"detail": f"motion {record['motion']!r} is not enabled by policy"},
             )
-        if existing is None and parked_unanswered(args.item, ledger):
+        if parked_unanswered(args.item, ledger):
             raise DenyError(["parked_skip"], {"item_key": args.item})
         existing_opens_pr = bool(existing.get("opens_pr")) if existing is not None else False
         existing_pr = existing.get("pr") if existing is not None else None
@@ -8983,6 +9172,8 @@ def cmd_job(ctx: Context, args):
             ) or (record.get("pr") != existing_pr)
         if needs_cap_check:
             open_prs = _fetch_open_prs(ctx.repo)
+            now = utcnow()
+            _lease_guard(state, args.token, now)
             cap = cap_counts(policy["effective"], ledger, open_prs)
             closed = closed_job_ids(ledger)
             unfinished_other = sum(
@@ -9245,6 +9436,7 @@ def cmd_review(ctx: Context, args):
     policy = ctx.policy()
     root = ctx.state_root()
     _require_lease_readonly(root, args.token, utcnow())
+    _record_rows_with_lease(root, args.token, [])
     info = ctx.repo_info()
     pr_view = _gh_pr_view(
         ctx.repo, args.pr, "headRefOid,baseRefName", code="gh_unreadable"
@@ -9310,6 +9502,7 @@ def cmd_gate(ctx: Context, args):
     policy = ctx.policy()
     root = ctx.state_root()
     _require_lease_readonly(root, args.token, utcnow())
+    _record_rows_with_lease(root, args.token, [])
     info = ctx.repo_info()
     pr_view = _gh_pr_view(
         ctx.repo, pr, "headRefOid,baseRefName,author", code="gh_unreadable"
