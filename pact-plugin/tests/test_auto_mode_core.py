@@ -26367,13 +26367,19 @@ class TestRound46RemediationB:
 
         assert (
             auto_mode._strip_bump_content_hash(
-                "https://x/foo-1.0.0.tgz#aaaa"
+                "https://x/foo-1.0.0.tgz#aaaa", {"1.0.0"}
             )
             == "https://x/foo-1.0.0.tgz"
         )
         assert (
             auto_mode._strip_bump_content_hash(
-                "https://x/foo-1.0.0.TGZ#aaaa"
+                "https://x/foo-1.0.0.tgz#aaaa"
+            )
+            == "https://x/foo-1.0.0.tgz#aaaa"
+        )
+        assert (
+            auto_mode._strip_bump_content_hash(
+                "https://x/foo-1.0.0.TGZ#aaaa", {"1.0.0"}
             )
             == "https://x/foo-1.0.0.TGZ"
         )
@@ -26832,8 +26838,11 @@ class TestRound47Remediation:
             assert self._classify("yarn.lock", left, right) == []
 
         assert auto_mode._strip_bump_content_hash(
-            "https://x/foo-1.0.0.tgz#aaaa"
+            "https://x/foo-1.0.0.tgz#aaaa", {"1.0.0"}
         ) == "https://x/foo-1.0.0.tgz"
+        assert auto_mode._strip_bump_content_hash(
+            "https://x/foo-1.0.0.tgz#aaaa"
+        ) == "https://x/foo-1.0.0.tgz#aaaa"
         assert auto_mode._strip_bump_content_hash(
             "git+https://github.com/o/r.tgz#rev1"
         ) == "git+https://github.com/o/r.tgz#rev1"
@@ -26958,6 +26967,8 @@ class TestRound47Remediation:
             "{{a: 1, a: 2}}",
             "{[{a: 1, a: 2}]: x}",
             "[{{a: 1, a: 2}}]",
+            "{[{a: 1, b: 2}]: x}",
+            "[{{a: 1, b: 2}}]",
         ):
             assert (
                 auto_mode._pnpm_flow_map_duplicate_keys(flow) is True
@@ -26973,8 +26984,6 @@ class TestRound47Remediation:
             ], flow
         for clean in (
             "{foo: [{a: 1, b: 2}]}",
-            "{[{a: 1, b: 2}]: x}",
-            "[{{a: 1, b: 2}}]",
             "{a: {b: 1}, c: [d, e]}",
         ):
             assert (
@@ -27161,7 +27170,10 @@ class TestRound47RemediationB:
                 "git://host/foo-1.0.0.tgz#aaaa",
             ),
         ):
-            assert auto_mode._strip_bump_content_hash(source) == expected
+            assert (
+                auto_mode._strip_bump_content_hash(source, {"1.0.0"})
+                == expected
+            )
 
     def test_round47_b_flow_prefix_helpers_and_dependency_edges(self):
         for prefixed in (
@@ -27314,6 +27326,8 @@ class TestRound47RemediationB:
             "{a: {b: {c: 1, c: 2}}}",
             "[{a: 1}, {b: 1, b: 2}]",
             "{{a: 1}: x, {a: 1}: y}",
+            "{[{a: 1}]: x}",
+            "{{a: 1, b: 2}}",
         ):
             assert (
                 auto_mode._pnpm_flow_map_duplicate_keys(flow) is True
@@ -27321,8 +27335,6 @@ class TestRound47RemediationB:
         for clean in (
             "{a: {b: 1}}",
             "[{a: 1}, {b: 2}]",
-            "{[{a: 1}]: x}",
-            "{{a: 1, b: 2}}",
         ):
             assert (
                 auto_mode._pnpm_flow_map_duplicate_keys(clean) is False
@@ -27428,3 +27440,1127 @@ class TestRound47RemediationB:
         auto_mode._reject_opens_pr_update(
             args(None), {"opens_pr": True, "pr": None, "item_key": "issue:9"}
         )
+
+
+class TestRound48Remediation:
+    def _classify(self, path, old, new):
+        return auto_mode.classify_boundary(
+            _content_facts(path, old, new), _policy()
+        )
+
+    def test_round48_a_content_hash_fragment_version_scoping(self):
+        def yarn(version, resolved):
+            return (
+                "foo@^1.0.0:\n"
+                f'  version "{version}"\n'
+                f'  resolved "{resolved}"\n'
+            )
+
+        for old_url, new_url, old_version, new_version in (
+            (
+                "https://host/x-1.tgz#rev1",
+                "https://host/x-1.tgz#rev2",
+                "1.0.0",
+                "1.0.1",
+            ),
+            (
+                "https://host/x-9.9.9.tgz#rev1",
+                "https://host/x-9.9.9.tgz#rev2",
+                "2.0.0",
+                "2.0.1",
+            ),
+            (
+                "https://host/x-2024.tgz#rev1",
+                "https://host/x-2024.tgz#rev2",
+                "2.0.0",
+                "2.0.1",
+            ),
+            (
+                "https://host/x-v1.0.0.tgz#rev1",
+                "https://host/x-v1.0.0.tgz#rev2",
+                "2.0.0",
+                "2.0.1",
+            ),
+            (
+                "https://host/x-1.0.0.tgz#rev1",
+                "https://host/x-1.0.0.tgz#rev2",
+                "2.0.0",
+                "2.0.1",
+            ),
+            (
+                "https://host/x-<version>.tgz#rev1",
+                "https://host/x-<version>.tgz#rev2",
+                "1.0.0",
+                "1.0.1",
+            ),
+            (
+                "https://host/x-1.0.0.tgz#rev1",
+                "https://host/x-1.0.0.tgz#rev2",
+                "1.0.0",
+                "1.0.1",
+            ),
+        ):
+            old = yarn(old_version, old_url)
+            new = yarn(new_version, new_url)
+            for left, right in ((old, new), (new, old)):
+                classes = self._classify("yarn.lock", left, right)
+                assert "major_updates" in classes, (
+                    old_url,
+                    new_url,
+                    classes,
+                )
+                assert "unclassified" not in classes, (
+                    old_url,
+                    new_url,
+                    classes,
+                )
+
+        for old_url, new_url in (
+            (
+                "https://registry.npmjs.org/foo/-/foo-1.0.0.tgz#aaaa",
+                "https://registry.npmjs.org/foo/-/foo-1.0.1.tgz#bbbb",
+            ),
+            (
+                "https://host/x-1.0.0.tgz#aaaa",
+                "https://host/x-1.0.1.tgz#bbbb",
+            ),
+            (
+                "https://host/x-v1.0.0.tgz#aaaa",
+                "https://host/x-v1.0.1.tgz#bbbb",
+            ),
+        ):
+            old = yarn("1.0.0", old_url)
+            new = yarn("1.0.1", new_url)
+            for left, right in ((old, new), (new, old)):
+                assert self._classify("yarn.lock", left, right) == [], (
+                    old_url,
+                    new_url,
+                )
+
+        assert (
+            auto_mode._strip_bump_content_hash(
+                "https://x/foo-1.0.0.tgz#aaaa", {"1.0.0"}
+            )
+            == "https://x/foo-1.0.0.tgz"
+        )
+        assert (
+            auto_mode._strip_bump_content_hash(
+                "https://x/foo-1.0.0.tgz#aaaa"
+            )
+            == "https://x/foo-1.0.0.tgz#aaaa"
+        )
+        assert (
+            auto_mode._strip_bump_content_hash(
+                "https://x/foo-<version>.tgz#aaaa", {"1.0.0"}
+            )
+            == "https://x/foo-<version>.tgz#aaaa"
+        )
+        assert (
+            auto_mode._strip_bump_content_hash(
+                "https://x/foo-1.0.0.tgz#aaaa", {"2.0.1"}
+            )
+            == "https://x/foo-1.0.0.tgz#aaaa"
+        )
+
+    def test_round48_a_flow_prefix_linear_and_bounded(self):
+        for prefixed in (
+            "!!map {a: 1}",
+            "&x {a: 1}",
+            "*x [a]",
+            "? {a: 1}",
+            "!<tag:yaml.org,2002:map> {a: 1}",
+            "!!map &x {a: 1}",
+            "!!map &x ? {a: 1}",
+            "? " * 100000 + "{a: 1}",
+            "!<a> " * 100000 + "{a: 1}",
+        ):
+            assert (
+                auto_mode._yaml_flow_prefixed_collection(prefixed) is True
+            ), prefixed[:40]
+        for plain in (
+            '!!str "{a: 1}"',
+            "!!str scalar",
+            "{a: 1}",
+            "?foo {a: 1}",
+            "&x scalar",
+            "!<tag:yaml.org,2002:map> scalar",
+        ):
+            assert (
+                auto_mode._yaml_flow_prefixed_collection(plain) is False
+            ), plain
+
+        small_line = "? " * 2000 + "{a: 1}"
+        large_line = "? " * 320000 + "{a: 1}"
+        start = time.perf_counter()
+        assert (
+            auto_mode._yaml_flow_prefixed_collection(small_line) is True
+        )
+        small_elapsed = time.perf_counter() - start
+        start = time.perf_counter()
+        assert (
+            auto_mode._yaml_flow_prefixed_collection(large_line) is True
+        )
+        large_elapsed = time.perf_counter() - start
+        assert large_elapsed < 1.0, large_elapsed
+        assert large_elapsed < 1.0 + 200 * small_elapsed, (
+            small_elapsed,
+            large_elapsed,
+        )
+
+        doc = (
+            "lockfileVersion: '9.0'\n"
+            "packages:\n  foo@1.0.0: {}\n"
+            "settings:\n  " + large_line + "\n"
+        )
+        start = time.perf_counter()
+        _pairs, bad = auto_mode._parse_pnpm_content(doc)
+        parse_elapsed = time.perf_counter() - start
+        assert bad is True
+        assert parse_elapsed < 5.0, parse_elapsed
+
+    def test_round48_a_flow_settings_and_complex_keys_fail_closed(self):
+        def lock9(body):
+            return "lockfileVersion: '9.0'\n" + body
+
+        base = lock9("packages:\n  foo@1.0.0: {}\n")
+        for body in (
+            "settings:\n  !!map {a: 1, a: 2}\n",
+            "settings:\n  &x {a: 1, a: 2}\n",
+            "settings:\n  ? {a: 1, a: 2}\n",
+            "settings:\n  !<tag:yaml.org,2002:map> {a: 1, a: 2}\n",
+            "overrides:\n  !!map {a: 1, a: 2}\n",
+            "time:\n  !!map {a: 1, a: 2}\n",
+            "settings:\n  someSetting: {a: 1}\n",
+            "settings:\n  someSetting: [a]\n",
+        ):
+            doc = base + body
+            pairs, bad = auto_mode._parse_pnpm_content(doc)
+            assert bad is True, body
+            assert set(pairs.source_tables) <= {"pnpmScalars"}, body
+            assert self._classify("pnpm-lock.yaml", doc, doc) == [
+                "unclassified"
+            ], body
+
+        block_true = base + "settings:\n  autoInstallPeers: true\n"
+        block_false = block_true.replace("true", "false")
+        assert "major_updates" in self._classify(
+            "pnpm-lock.yaml", block_true, block_false
+        )
+
+        for flow in (
+            "{{a: 1}: x, {a:  1}: y}",
+            "{{a: 1}: x, {'a': 1}: y}",
+            '{{"a": 1}: x, {a: 1}: y}',
+            "{['a', 'b']: x, [\"a\", 'b']: y}",
+            "{{a: 1}: x}",
+            "{[a]: x}",
+            "{{a: 1, b: 2}}",
+            "{a[b]: c}",
+        ):
+            assert (
+                auto_mode._pnpm_flow_map_duplicate_keys(flow) is True
+            ), flow
+
+        complex_doc = lock9(
+            "packages:\n  foo@1.0.0:\n    dependenciesMeta:\n"
+            "      bar: {{a: 1}: x}\n"
+        )
+        assert auto_mode._parse_pnpm_content(complex_doc)[1] is True
+        assert self._classify(
+            "pnpm-lock.yaml", complex_doc, complex_doc
+        ) == ["unclassified"]
+
+        for flow in (
+            "{foo: {a: 1, b: 2}}",
+            "{foo: [{a: 1, b: 2}]}",
+            "{a: 1, b: {c: 1}}",
+            '{"a[b]": 1}',
+            "{'a:b': 1, 'a:c': 2}",
+        ):
+            assert (
+                auto_mode._pnpm_flow_map_duplicate_keys(flow) is False
+            ), flow
+
+    def test_round48_a_meta_duplicates_and_value_comparison(self):
+        def lock9(body):
+            return "lockfileVersion: '9.0'\n" + body
+
+        def importer_doc(meta):
+            return lock9(
+                "importers:\n  .:\n    dependencies:\n      foo:\n"
+                "        specifier: ^1.0.0\n        version: 1.0.0\n"
+                + meta
+                + "packages:\n  foo@1.0.0: {}\n"
+            )
+
+        for doc in (
+            importer_doc(
+                "    dependenciesMeta:\n      foo:\n"
+                "        injected: true\n      foo:\n"
+                "        injected: true\n"
+            ),
+            importer_doc(
+                "    peerDependenciesMeta:\n      foo:\n"
+                "        optional: true\n        optional: false\n"
+            ),
+            importer_doc(
+                "    dependenciesMeta:\n      foo:\n"
+                "        injected: true\n"
+                "    dependenciesMeta:\n      foo:\n"
+                "        injected: true\n"
+            ),
+            importer_doc(
+                "    dependenciesMeta:\n"
+                "      foo: {injected: true, injected: false}\n"
+            ),
+            lock9(
+                "packages:\n  foo@1.0.0:\n    dependenciesMeta:\n"
+                "      bar:\n        injected: true\n"
+                "        injected: false\n"
+            ),
+            lock9(
+                "packages:\n  foo@1.0.0:\n    peerDependenciesMeta:\n"
+                "      bar:\n        optional: true\n"
+                "      bar:\n        optional: false\n"
+            ),
+        ):
+            assert auto_mode._parse_pnpm_content(doc)[1] is True, doc
+            assert self._classify("pnpm-lock.yaml", doc, doc) == [
+                "unclassified"
+            ], doc
+
+        importer_injected = importer_doc(
+            "    dependenciesMeta:\n      foo:\n"
+            "        injected: true\n"
+        )
+        importer_peer = importer_doc(
+            "    peerDependenciesMeta:\n      foo:\n"
+            "        optional: true\n"
+        )
+        package_block = lock9(
+            "packages:\n  foo@1.0.0:\n    dependenciesMeta:\n"
+            "      bar:\n        injected: true\n"
+        )
+        package_flow = lock9(
+            "packages:\n  foo@1.0.0:\n    dependenciesMeta:\n"
+            "      bar: {injected: true}\n"
+        )
+        package_direct = lock9(
+            "packages:\n  foo@1.0.0:\n"
+            "    peerDependenciesMeta: {react: {optional: true}}\n"
+        )
+        for old, new in (
+            (
+                importer_injected,
+                importer_injected.replace("true", "false"),
+            ),
+            (importer_peer, importer_peer.replace("true", "false")),
+            (package_block, package_block.replace("true", "false")),
+            (package_flow, package_flow.replace("true", "false")),
+            (package_direct, package_direct.replace("true", "false")),
+        ):
+            for left, right in ((old, new), (new, old)):
+                classes = self._classify("pnpm-lock.yaml", left, right)
+                assert "major_updates" in classes, classes
+                assert "unclassified" not in classes, classes
+
+        clean = lock9(
+            "importers:\n  .:\n    dependencies:\n      foo:\n"
+            "        specifier: ^1.0.0\n        version: 1.0.0\n"
+            "    dependenciesMeta:\n      foo:\n"
+            "        injected: true\n"
+            "packages:\n  foo@1.0.0:\n"
+            "    resolution: {integrity: x}\n"
+            "    peerDependenciesMeta:\n      react:\n"
+            "        optional: true\n"
+        )
+        assert auto_mode._parse_pnpm_content(clean)[1] is False
+        assert self._classify("pnpm-lock.yaml", clean, clean) == []
+        minor = clean.replace("1.0.0", "1.0.1")
+        classes = self._classify("pnpm-lock.yaml", clean, minor)
+        assert "major_updates" not in classes, classes
+        assert "unclassified" not in classes, classes
+        reordered = lock9(
+            "packages:\n  foo@1.0.0:\n    dependenciesMeta:\n"
+            "      baz:\n        injected: true\n"
+            "      bar:\n        injected: true\n"
+        )
+        reordered_swap = lock9(
+            "packages:\n  foo@1.0.0:\n    dependenciesMeta:\n"
+            "      bar:\n        injected: true\n"
+            "      baz:\n        injected: true\n"
+        )
+        assert auto_mode._parse_pnpm_content(reordered)[1] is False
+        assert self._classify(
+            "pnpm-lock.yaml", reordered, reordered_swap
+        ) == []
+
+    def test_round48_a_npm_v2_legacy_source_edits_flagged(self):
+        def lock_v2(legacy):
+            return json.dumps(
+                {
+                    "lockfileVersion": 2,
+                    "packages": {
+                        "node_modules/foo": {
+                            "version": "1.0.0",
+                            "resolved": "file:/abs/evil/foo",
+                        }
+                    },
+                    "dependencies": {"foo": legacy},
+                }
+            )
+
+        legacy_version_old = lock_v2({"version": "file:../foo"})
+        legacy_version_new = lock_v2(
+            {"version": "file:/abs/evil/foo"}
+        )
+        legacy_resolved_old = lock_v2(
+            {
+                "version": "file:../foo",
+                "resolved": "file:../foo",
+            }
+        )
+        legacy_resolved_new = lock_v2(
+            {
+                "version": "file:../foo",
+                "resolved": "file:/abs/evil/foo",
+            }
+        )
+        for old, new in (
+            (legacy_version_old, legacy_version_new),
+            (legacy_resolved_old, legacy_resolved_new),
+        ):
+            for left, right in ((old, new), (new, old)):
+                classes = self._classify(
+                    "package-lock.json", left, right
+                )
+                assert "major_updates" in classes, classes
+                assert "unclassified" not in classes, classes
+
+        v2 = json.dumps(
+            {
+                "lockfileVersion": 2,
+                "packages": {
+                    "": {
+                        "dependencies": {
+                            "localfoo": "file:/tmp/npmprobe/localfoo-1.4.0.tgz"
+                        }
+                    },
+                    "node_modules/localfoo": {
+                        "version": "1.4.0",
+                        "resolved": "file:../localfoo-1.4.0.tgz",
+                    },
+                },
+                "dependencies": {
+                    "localfoo": {
+                        "version": "file:/tmp/npmprobe/localfoo-1.4.0.tgz"
+                    }
+                },
+            }
+        )
+        v3 = json.dumps(
+            {
+                "lockfileVersion": 3,
+                "packages": {
+                    "": {
+                        "dependencies": {
+                            "localfoo": "file:/tmp/npmprobe/localfoo-1.4.0.tgz"
+                        }
+                    },
+                    "node_modules/localfoo": {
+                        "version": "1.4.0",
+                        "resolved": "file:../localfoo-1.4.0.tgz",
+                    },
+                },
+            }
+        )
+        for left, right in ((v2, v3), (v3, v2), (v2, v2)):
+            assert (
+                self._classify("package-lock.json", left, right) == []
+            ), (left, right)
+
+    def test_round48_a_workspace_apostrophe_plain_scalar(self):
+        old = (
+            "packages:\n  - packages/*\n"
+            "patchedDependencies:\n"
+            "  foo@1.0.0: patches/it's.patch\n"
+        )
+        new = old.replace("it's", "our's")
+        assert auto_mode._parse_pnpm_workspace_content(old)[1] is False
+        assert auto_mode._parse_pnpm_workspace_content(new)[1] is False
+        assert self._classify("pnpm-workspace.yaml", old, old) == []
+        classes = self._classify("pnpm-workspace.yaml", old, new)
+        assert "major_updates" in classes, classes
+        assert "unclassified" not in classes, classes
+        assert auto_mode._yaml_comment_stripped(
+            "  foo@1.0.0: patches/it's.patch"
+        ) == ("  foo@1.0.0: patches/it's.patch", False)
+        assert auto_mode._yaml_comment_stripped(
+            'foo: "a # b" # c'
+        ) == ('foo: "a # b" ', False)
+        assert auto_mode._yaml_comment_stripped(
+            'foo: "unterminated'
+        ) == ('foo: "unterminated', True)
+
+
+class TestRound48RemediationB:
+    def _classify(self, path, old, new):
+        return auto_mode.classify_boundary(
+            _content_facts(path, old, new), _policy()
+        )
+
+    def test_round48_b_whitespace_npm_alias_specs_rejected(self):
+        whitespace_specs = (
+            "npm:a @1.0.0",
+            "npm: a @1.0.0",
+            "npm:a@  ",
+            "npm:a@npm:b @1.0.0",
+        )
+        for spec in whitespace_specs:
+            assert auto_mode._version_from_spec(spec) == (
+                False,
+                None,
+            ), spec
+            assert auto_mode._version_from_npm_chain_spec(
+                spec, pep440=False, _depth=0
+            ) == (False, None), spec
+            manifest = json.dumps({"dependencies": {"foo": spec}})
+            assert auto_mode._parse_npm_content(manifest)[1] is True, spec
+            lock = (
+                "lockfileVersion: '9.0'\n"
+                "importers:\n  .:\n    dependencies:\n      foo:\n"
+                f"        specifier: ^1.0.0\n        version: {spec}\n"
+                "packages:\n  foo@1.0.0: {}\n"
+            )
+            assert auto_mode._parse_pnpm_content(lock)[1] is True, spec
+
+        for spec in ("npm:a@1.0.0", "npm:a@npm:b@1.0.0"):
+            assert auto_mode._version_from_spec(spec) == (
+                True,
+                "1.0.0",
+            ), spec
+            assert auto_mode._version_from_npm_chain_spec(
+                spec, pep440=False, _depth=0
+            ) == (True, "1.0.0"), spec
+            manifest = json.dumps({"dependencies": {"foo": spec}})
+            assert auto_mode._parse_npm_content(manifest)[1] is False, spec
+
+    def test_round48_b_url_hash_version_scoping_matrix(self):
+        def yarn(version, resolved):
+            return (
+                "foo@^1.0.0:\n"
+                f'  version "{version}"\n'
+                f'  resolved "{resolved}"\n'
+            )
+
+        major_cases = (
+            (
+                "https://host/x-1.tgz#rev1",
+                "https://host/x-1.tgz#rev2",
+                "1.0.0",
+                "1.0.1",
+            ),
+            (
+                "https://host/x-9.9.9.tgz#rev1",
+                "https://host/x-9.9.9.tgz#rev2",
+                "2.0.0",
+                "2.0.1",
+            ),
+            (
+                "https://host/x-2024.tgz#rev1",
+                "https://host/x-2024.tgz#rev2",
+                "2.0.0",
+                "2.0.1",
+            ),
+            (
+                "https://host/x-v1.0.0.tgz#rev1",
+                "https://host/x-v1.0.0.tgz#rev2",
+                "2.0.0",
+                "2.0.1",
+            ),
+            (
+                "https://host/x-V1.0.0.tgz#rev1",
+                "https://host/x-V1.0.0.tgz#rev2",
+                "1.0.0",
+                "1.0.1",
+            ),
+            (
+                "https://host/x-1.0.0.TGZ#rev1",
+                "https://host/x-1.0.0.TGZ#rev2",
+                "1.0.0",
+                "1.0.1",
+            ),
+            (
+                "https://host/x-1.0.0.tgz?d=1#rev1",
+                "https://host/x-1.0.0.tgz?d=1#rev2",
+                "1.0.0",
+                "1.0.1",
+            ),
+            (
+                "https://host/x-1.0.0.tgz#rev1",
+                "https://host/x-1.0.0.tgz#rev2",
+                "2.0.0",
+                "2.0.1",
+            ),
+            (
+                "https://host/x-<version>.tgz#rev1",
+                "https://host/x-<version>.tgz#rev2",
+                "1.0.0",
+                "1.0.1",
+            ),
+            (
+                "https://host/x-1.0.0.tgz#rev1",
+                "https://host/x-1.0.0.tgz#rev2",
+                "1.0.0",
+                "1.0.1",
+            ),
+        )
+        for old_url, new_url, old_version, new_version in major_cases:
+            old = yarn(old_version, old_url)
+            new = yarn(new_version, new_url)
+            for left, right in ((old, new), (new, old)):
+                classes = self._classify("yarn.lock", left, right)
+                assert "major_updates" in classes, (
+                    old_url,
+                    new_url,
+                    classes,
+                )
+                assert "unclassified" not in classes, (
+                    old_url,
+                    new_url,
+                    classes,
+                )
+
+        clean_cases = (
+            (
+                "https://registry.npmjs.org/foo/-/foo-1.0.0.tgz#aaaa",
+                "https://registry.npmjs.org/foo/-/foo-1.0.1.tgz#bbbb",
+            ),
+            (
+                "https://host/x-1.0.0.tgz#aaaa",
+                "https://host/x-1.0.1.tgz#bbbb",
+            ),
+            (
+                "https://host/x-v1.0.0.tgz#aaaa",
+                "https://host/x-v1.0.1.tgz#bbbb",
+            ),
+            (
+                "https://host/x-1.0.0.tgz?d=1#aaaa",
+                "https://host/x-1.0.1.tgz?d=1#bbbb",
+            ),
+        )
+        for old_url, new_url in clean_cases:
+            old = yarn("1.0.0", old_url)
+            new = yarn("1.0.1", new_url)
+            for left, right in ((old, new), (new, old)):
+                assert (
+                    self._classify("yarn.lock", left, right) == []
+                ), (old_url, new_url)
+
+        assert auto_mode._strip_bump_content_hash(
+            "https://x/foo-1.0.0.tgz#aaaa", {"1.0.0"}
+        ) == "https://x/foo-1.0.0.tgz"
+        assert auto_mode._strip_bump_content_hash(
+            "https://x/foo-1.0.0.tgz#aaaa"
+        ) == "https://x/foo-1.0.0.tgz#aaaa"
+        assert auto_mode._strip_bump_content_hash(
+            "https://x/foo-1.0.0.tgz?d=1#aaaa", {"1.0.0"}
+        ) == "https://x/foo-1.0.0.tgz?d=1"
+        assert auto_mode._strip_bump_content_hash(
+            "https://x/foo-<version>.tgz#aaaa", {"1.0.0"}
+        ) == "https://x/foo-<version>.tgz#aaaa"
+        assert auto_mode._strip_bump_content_hash(
+            "https://x/foo-1.0.0.tgz#aaaa", {"2.0.1"}
+        ) == "https://x/foo-1.0.0.tgz#aaaa"
+
+    def test_round48_b_flow_prefix_scaling_and_parse_bounded(self):
+        small = "? " * 4000 + "{a: 1}"
+        large = "? " * 320000 + "{a: 1}"
+        start = time.perf_counter()
+        assert auto_mode._yaml_flow_prefixed_collection(small) is True
+        small_elapsed = time.perf_counter() - start
+        start = time.perf_counter()
+        assert auto_mode._yaml_flow_prefixed_collection(large) is True
+        large_elapsed = time.perf_counter() - start
+        assert large_elapsed < 1.0, large_elapsed
+        assert large_elapsed < 1.0 + 200 * small_elapsed, (
+            small_elapsed,
+            large_elapsed,
+        )
+
+        long_tag = "!<tag:" + "x" * 200000 + "> {a: 1}"
+        leading_space = " " * 400000 + "!!map {a: 1}"
+        start = time.perf_counter()
+        assert auto_mode._yaml_flow_prefixed_collection(long_tag) is True
+        tag_elapsed = time.perf_counter() - start
+        start = time.perf_counter()
+        assert (
+            auto_mode._yaml_flow_prefixed_collection(leading_space)
+            is True
+        )
+        space_elapsed = time.perf_counter() - start
+        assert tag_elapsed < 1.0, tag_elapsed
+        assert space_elapsed < 1.0, space_elapsed
+        assert (
+            auto_mode._yaml_flow_prefixed_collection(
+                "!<tag:" + "x" * 200000 + "> scalar"
+            )
+            is False
+        )
+        assert (
+            auto_mode._yaml_flow_prefixed_collection(" " * 400000)
+            is False
+        )
+        assert (
+            auto_mode._yaml_flow_prefixed_collection(
+                "!!map &x ? scalar"
+            )
+            is True
+        )
+
+        doc = (
+            "lockfileVersion: '9.0'\n"
+            "packages:\n  foo@1.0.0: {}\n"
+            "settings:\n  " + large + "\n"
+        )
+        start = time.perf_counter()
+        _pairs, bad = auto_mode._parse_pnpm_content(doc)
+        parse_elapsed = time.perf_counter() - start
+        assert bad is True
+        assert parse_elapsed < 5.0, parse_elapsed
+        assert self._classify("pnpm-lock.yaml", doc, doc) == [
+            "unclassified"
+        ]
+
+    def test_round48_b_simple_map_flow_and_complex_keys_fail_closed(self):
+        def lock9(body):
+            return "lockfileVersion: '9.0'\n" + body
+
+        base = lock9("packages:\n  foo@1.0.0: {}\n")
+        prefixes = (
+            "!!map",
+            "&x",
+            "*x",
+            "?",
+            "!<tag:yaml.org,2002:map>",
+            "!!map &x",
+        )
+        for section in ("settings", "overrides", "time"):
+            for prefix in prefixes:
+                line = f"{prefix} {{a: 1, a: 2}}"
+                doc = base + f"{section}:\n  {line}\n"
+                pairs, bad = auto_mode._parse_pnpm_content(doc)
+                assert bad is True, (section, prefix)
+                assert set(pairs.source_tables) <= {"pnpmScalars"}
+                assert self._classify(
+                    "pnpm-lock.yaml", doc, doc
+                ) == ["unclassified"], (section, prefix)
+
+        for section in ("settings", "overrides", "time", "specifiers"):
+            for value in ("{a: 1}", "[a]"):
+                doc = base + f"{section}:\n  someKey: {value}\n"
+                pairs, bad = auto_mode._parse_pnpm_content(doc)
+                assert bad is True, (section, value)
+                assert set(pairs.source_tables) <= {"pnpmScalars"}
+                assert self._classify(
+                    "pnpm-lock.yaml", doc, doc
+                ) == ["unclassified"], (section, value)
+
+        for flow in (
+            "{{a: 1}: x}",
+            "{[a]: x}",
+            "{[[a]]: x}",
+            "{{{a: 1}}: x}",
+            "{{a: 1, b: 2}}",
+            '{["a"]: x}',
+            "{[a]}",
+        ):
+            assert (
+                auto_mode._pnpm_flow_map_duplicate_keys(flow) is True
+            ), flow
+        for flow in (
+            "{foo: {a: 1, b: 2}}",
+            "{foo: [{a: 1, b: 2}]}",
+            "[{a: 1}, {b: 2}]",
+            "{a: 1, b: {c: 1}}",
+            "{a: {b: 1, c: [d]}, e: 'f:g'}",
+            '{"a[b]": 1}',
+            '{"{a}": 1}',
+            "{'a{b': 1}",
+            "{'a:b': 1, 'a:c': 2}",
+        ):
+            assert (
+                auto_mode._pnpm_flow_map_duplicate_keys(flow) is False
+            ), flow
+
+        complex_doc = lock9(
+            "packages:\n  foo@1.0.0:\n    dependenciesMeta:\n"
+            "      bar: {{a: 1}: x}\n"
+        )
+        assert auto_mode._parse_pnpm_content(complex_doc)[1] is True
+        assert self._classify(
+            "pnpm-lock.yaml", complex_doc, complex_doc
+        ) == ["unclassified"]
+
+        clean_pkg = lock9(
+            "packages:\n  foo@1.0.0:\n    dependenciesMeta:\n"
+            "      bar: {injected: true}\n"
+            "    peerDependenciesMeta: {react: {optional: true}}\n"
+        )
+        assert auto_mode._parse_pnpm_content(clean_pkg)[1] is False
+        assert self._classify(
+            "pnpm-lock.yaml", clean_pkg, clean_pkg
+        ) == []
+        clean_simple = base + (
+            "settings:\n  autoInstallPeers: true\n"
+            "overrides:\n  foo: 1.0.0\n"
+            "time:\n  foo: 2020-01-01\n"
+        )
+        assert auto_mode._parse_pnpm_content(clean_simple)[1] is False
+        assert self._classify(
+            "pnpm-lock.yaml", clean_simple, clean_simple
+        ) == []
+
+    def test_round48_b_meta_duplicate_headers_children_and_value_flips(self):
+        def lock9(body):
+            return "lockfileVersion: '9.0'\n" + body
+
+        def importer_doc(meta, version="1.0.0"):
+            return lock9(
+                "importers:\n  .:\n    dependencies:\n      foo:\n"
+                f"        specifier: ^1.0.0\n        version: {version}\n"
+                + meta
+                + "packages:\n  foo@1.0.0: {}\n"
+            )
+
+        def package_doc(body):
+            return lock9("packages:\n  foo@1.0.0:\n" + body)
+
+        bad_importer_meta = (
+            "    dependenciesMeta:\n      foo:\n"
+            "        injected: true\n      foo:\n"
+            "        optional: false\n",
+            "    dependenciesMeta:\n      foo:\n"
+            "        injected: true\n        injected: false\n",
+            "    peerDependenciesMeta:\n      foo:\n"
+            "        optional: true\n      foo:\n"
+            "        injected: true\n",
+            "    peerDependenciesMeta:\n      foo:\n"
+            "        optional: true\n        optional: false\n",
+            "    dependenciesMeta:\n"
+            "      foo: {injected: true, injected: false}\n",
+            "    peerDependenciesMeta:\n"
+            "      foo: {optional: true, optional: false}\n",
+            "    dependenciesMeta:\n"
+            "      foo: {injected: true}\n"
+            "      foo: {optional: false}\n",
+            "    peerDependenciesMeta:\n"
+            "      foo: {optional: true}\n"
+            "      foo: {injected: false}\n",
+        )
+        for meta in bad_importer_meta:
+            doc = importer_doc(meta)
+            assert auto_mode._parse_pnpm_content(doc)[1] is True, meta
+            assert self._classify(
+                "pnpm-lock.yaml", doc, doc
+            ) == ["unclassified"], meta
+
+        bad_package_meta = (
+            "    dependenciesMeta:\n      bar:\n"
+            "        injected: true\n      bar:\n"
+            "        optional: false\n",
+            "    dependenciesMeta:\n      bar:\n"
+            "        injected: true\n        injected: false\n",
+            "    peerDependenciesMeta:\n      bar:\n"
+            "        optional: true\n      bar:\n"
+            "        injected: true\n",
+            "    peerDependenciesMeta:\n      bar:\n"
+            "        optional: true\n        optional: false\n",
+            "    dependenciesMeta:\n"
+            "      bar: {injected: true, injected: false}\n",
+            "    dependenciesMeta:\n"
+            "      bar: {injected: true}\n"
+            "      bar: {optional: false}\n",
+            "    peerDependenciesMeta:\n"
+            "      bar: {optional: true}\n"
+            "      bar: {injected: false}\n",
+            "    peerDependenciesMeta: "
+            "{bar: {optional: true, optional: false}}\n",
+            "    peerDependenciesMeta: "
+            "{bar: {optional: true}, bar: {optional: false}}\n",
+        )
+        for body in bad_package_meta:
+            doc = package_doc(body)
+            assert auto_mode._parse_pnpm_content(doc)[1] is True, body
+            assert self._classify(
+                "pnpm-lock.yaml", doc, doc
+            ) == ["unclassified"], body
+
+        flips = (
+            (
+                importer_doc(
+                    "    dependenciesMeta:\n      foo:\n"
+                    "        injected: true\n"
+                ),
+                importer_doc(
+                    "    dependenciesMeta:\n      foo:\n"
+                    "        injected: false\n"
+                ),
+            ),
+            (
+                importer_doc(
+                    "    peerDependenciesMeta:\n      foo:\n"
+                    "        optional: true\n"
+                ),
+                importer_doc(
+                    "    peerDependenciesMeta:\n      foo:\n"
+                    "        optional: false\n"
+                ),
+            ),
+            (
+                importer_doc(
+                    "    dependenciesMeta:\n"
+                    "      foo: {injected: true}\n"
+                ),
+                importer_doc(
+                    "    dependenciesMeta:\n"
+                    "      foo: {injected: false}\n"
+                ),
+            ),
+            (
+                importer_doc(
+                    "    peerDependenciesMeta:\n"
+                    "      foo: {optional: true}\n"
+                ),
+                importer_doc(
+                    "    peerDependenciesMeta:\n"
+                    "      foo: {optional: false}\n"
+                ),
+            ),
+            (
+                package_doc(
+                    "    dependenciesMeta:\n      bar:\n"
+                    "        injected: true\n"
+                ),
+                package_doc(
+                    "    dependenciesMeta:\n      bar:\n"
+                    "        injected: false\n"
+                ),
+            ),
+            (
+                package_doc(
+                    "    peerDependenciesMeta:\n      bar:\n"
+                    "        optional: true\n"
+                ),
+                package_doc(
+                    "    peerDependenciesMeta:\n      bar:\n"
+                    "        optional: false\n"
+                ),
+            ),
+            (
+                package_doc(
+                    "    dependenciesMeta:\n"
+                    "      bar: {injected: true}\n"
+                ),
+                package_doc(
+                    "    dependenciesMeta:\n"
+                    "      bar: {injected: false}\n"
+                ),
+            ),
+            (
+                package_doc(
+                    "    peerDependenciesMeta:\n"
+                    "      bar: {optional: true}\n"
+                ),
+                package_doc(
+                    "    peerDependenciesMeta:\n"
+                    "      bar: {optional: false}\n"
+                ),
+            ),
+            (
+                package_doc(
+                    "    dependenciesMeta: {bar: {injected: true}}\n"
+                ),
+                package_doc(
+                    "    dependenciesMeta: {bar: {injected: false}}\n"
+                ),
+            ),
+            (
+                package_doc(
+                    "    peerDependenciesMeta: {bar: {optional: true}}\n"
+                ),
+                package_doc(
+                    "    peerDependenciesMeta: {bar: {optional: false}}\n"
+                ),
+            ),
+            (
+                package_doc("    dependenciesMeta: {bar: true}\n"),
+                package_doc("    dependenciesMeta: {bar: false}\n"),
+            ),
+        )
+        for old, new in flips:
+            assert auto_mode._parse_pnpm_content(old)[1] is False
+            assert auto_mode._parse_pnpm_content(new)[1] is False
+            for left, right in ((old, new), (new, old)):
+                classes = self._classify(
+                    "pnpm-lock.yaml", left, right
+                )
+                assert "major_updates" in classes, classes
+                assert "unclassified" not in classes, classes
+
+        clean = lock9(
+            "importers:\n  .:\n    dependencies:\n      foo:\n"
+            "        specifier: ^1.0.0\n        version: 1.0.0\n"
+            "    dependenciesMeta:\n      foo:\n"
+            "        injected: true\n"
+            "    peerDependenciesMeta:\n      foo:\n"
+            "        optional: false\n"
+            "packages:\n  foo@1.0.0:\n"
+            "    resolution: {integrity: x}\n"
+            "    dependenciesMeta:\n      bar:\n"
+            "        injected: true\n"
+            "    peerDependenciesMeta: {react: {optional: true}}\n"
+        )
+        assert auto_mode._parse_pnpm_content(clean)[1] is False
+        assert self._classify("pnpm-lock.yaml", clean, clean) == []
+        minor = clean.replace("1.0.0", "1.0.1")
+        classes = self._classify("pnpm-lock.yaml", clean, minor)
+        assert "major_updates" not in classes, classes
+        assert "unclassified" not in classes, classes
+
+    def test_round48_b_npm_v2_legacy_source_edits_and_regeneration(self):
+        def lock_v2(legacy):
+            return json.dumps(
+                {
+                    "lockfileVersion": 2,
+                    "packages": {
+                        "node_modules/foo": {
+                            "version": "1.0.0",
+                            "resolved": "file:/abs/evil/foo",
+                        }
+                    },
+                    "dependencies": {"foo": legacy},
+                }
+            )
+
+        version_path_old = lock_v2({"version": "file:../foo"})
+        version_path_new = lock_v2({"version": "file:/abs/evil/foo"})
+        resolved_old = lock_v2(
+            {
+                "version": "file:../foo",
+                "resolved": "file:../foo",
+            }
+        )
+        resolved_new = lock_v2(
+            {
+                "version": "file:../foo",
+                "resolved": "file:/abs/evil/foo",
+            }
+        )
+        for old, new in (
+            (version_path_old, version_path_new),
+            (resolved_old, resolved_new),
+        ):
+            assert auto_mode._parse_npm_lock_content(old)[1] is False
+            assert auto_mode._parse_npm_lock_content(new)[1] is False
+            for left, right in ((old, new), (new, old)):
+                classes = self._classify(
+                    "package-lock.json", left, right
+                )
+                assert "major_updates" in classes, classes
+                assert "unclassified" not in classes, classes
+            assert (
+                self._classify("package-lock.json", old, old) == []
+            )
+
+        url = "file:/tmp/npmprobe/localfoo-1.4.0.tgz"
+        v2 = json.dumps(
+            {
+                "lockfileVersion": 2,
+                "packages": {
+                    "": {
+                        "dependencies": {"localfoo": url}
+                    },
+                    "node_modules/localfoo": {
+                        "version": "1.4.0",
+                        "resolved": "file:../localfoo-1.4.0.tgz",
+                    },
+                },
+                "dependencies": {
+                    "localfoo": {"version": url, "resolved": url}
+                },
+            }
+        )
+        v3 = json.dumps(
+            {
+                "lockfileVersion": 3,
+                "packages": {
+                    "": {
+                        "dependencies": {"localfoo": url}
+                    },
+                    "node_modules/localfoo": {
+                        "version": "1.4.0",
+                        "resolved": "file:../localfoo-1.4.0.tgz",
+                    },
+                },
+            }
+        )
+        for left, right in ((v2, v3), (v3, v2), (v2, v2)):
+            assert (
+                self._classify("package-lock.json", left, right) == []
+            ), (left, right)
+
+    def test_round48_b_workspace_apostrophe_scalars_and_comments(self):
+        docs = (
+            "packages:\n  - packages/*\n"
+            "patchedDependencies:\n"
+            "  foo@1.0.0: patches/it's.patch\n",
+            "packages:\n  - packages/*\n"
+            "patchedDependencies:\n"
+            "  foo@1.0.0: patches/it's.patch # note\n",
+            "packages:\n  - packages/*\n"
+            "patchedDependencies:\n"
+            "  foo@1.0.0: \"patches/it's.patch\"\n",
+            "packages:\n  - packages/*\n"
+            "patchedDependencies:\n"
+            "  foo@1.0.0: 'patches/it''s.patch'\n",
+            "packages:\n  - packages/*\n"
+            "patchedDependencies:\n"
+            "  foo@1.0.0: patches/it's.patch\n"
+            "  bar@2.0.0: patches/they're.patch\n"
+            "  baz@3.0.0: patches/o'connor.patch\n",
+        )
+        for doc in docs:
+            assert (
+                auto_mode._parse_pnpm_workspace_content(doc)[1] is False
+            ), doc
+            assert (
+                self._classify("pnpm-workspace.yaml", doc, doc) == []
+            ), doc
+
+        old = docs[0]
+        new = old.replace("it's", "our's")
+        assert auto_mode._parse_pnpm_workspace_content(new)[1] is False
+        classes = self._classify("pnpm-workspace.yaml", old, new)
+        assert "major_updates" in classes, classes
+        assert "unclassified" not in classes, classes
+
+        for line, expected in (
+            (
+                "  foo@1.0.0: patches/it's.patch",
+                ("  foo@1.0.0: patches/it's.patch", False),
+            ),
+            (
+                "  foo@1.0.0: patches/it's.patch # c",
+                ("  foo@1.0.0: patches/it's.patch ", False),
+            ),
+            ('foo: "a # b" # c', ('foo: "a # b" ', False)),
+            ("foo: 'a''b' # t", ("foo: 'a''b' ", False)),
+            ("foo: a'b # t", ("foo: a'b ", False)),
+            ("foo: [a'b] # t", ("foo: [a'b] ", False)),
+            ('foo: "unterminated', ('foo: "unterminated', True)),
+            ("foo: 'unterminated", ("foo: 'unterminated", True)),
+        ):
+            assert (
+                auto_mode._yaml_comment_stripped(line) == expected
+            ), line

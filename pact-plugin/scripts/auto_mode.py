@@ -4741,6 +4741,8 @@ class _DependencyPairs(dict):
         self.source_tables: dict[str, str] = {}
         self.editable_provenance: dict[str, set[str]] = {}
         self.specifier_versions: dict[str, list[object]] = {}
+        self.meta_values: dict[tuple, set[str]] = {}
+        self.npm_legacy_sources: dict[str, list[str]] | None = None
         self.uv_artifact_provenance = False
         self.pnpm_header_cache: dict[str, tuple] = {}
 
@@ -4751,6 +4753,18 @@ class _DependencyPairs(dict):
         bucket = per_name.setdefault(version, [])
         if source not in bucket:
             bucket.append(source)
+
+    def record_meta(
+        self,
+        scope: str,
+        owner: str,
+        section: str,
+        entry: str,
+        field: str,
+        value: str,
+    ) -> None:
+        key = (scope, owner, section, entry, field)
+        self.meta_values.setdefault(key, set()).add(value)
 
     def record_specifier(self, name: str, version) -> None:
         self.specifier_versions.setdefault(name, []).append(version)
@@ -4936,13 +4950,17 @@ def _normalize_source_version_tokens(source: str, versions) -> str:
     return text
 
 
+def _normalize_bump_source(source: str, versions) -> str:
+    return _normalize_source_version_tokens(
+        _strip_bump_content_hash(source, versions), versions
+    )
+
+
 def _normalized_flat_sources(source_map, versions) -> set[str]:
     normalized = set()
     for values in source_map.values():
         for source in values:
-            normalized.add(
-                _normalize_source_version_tokens(source, versions)
-            )
+            normalized.add(_normalize_bump_source(source, versions))
     return normalized
 
 
@@ -5009,15 +5027,32 @@ def _version_bump_artifacts_allowed(extras, existing_artifacts) -> bool:
     return True
 
 
-_BUMP_VERSIONED_TARBALL_BASENAME_RE = re.compile(
-    r"^[^/]+-(?:<version>|[vV]?\d+(?:[.\-+_][0-9A-Za-z]+)*)"
-    r"\.(?:tgz|tar\.gz|zip)$",
-    re.IGNORECASE,
-)
+_BUMP_TARBALL_SUFFIXES = (".tgz", ".tar.gz", ".zip")
 
 
-def _strip_bump_content_hash(source: str) -> str:
-    """Ignore version-scoped content hashes when comparing sources across bumps."""
+def _bump_tarball_basename_matches(basename: str, versions) -> bool:
+    """True only when the tarball filename version ties to a lock version token."""
+    lowered = basename.lower()
+    for suffix in _BUMP_TARBALL_SUFFIXES:
+        if lowered.endswith(suffix):
+            stem = basename[: len(basename) - len(suffix)]
+            break
+    else:
+        return False
+    dash = stem.rfind("-")
+    if dash <= 0:
+        return False
+    segment = stem[dash + 1 :]
+    if not segment or segment == _SOURCE_VERSION_MARKER:
+        return False
+    return (
+        _normalize_source_version_tokens(segment, versions)
+        == _SOURCE_VERSION_MARKER
+    )
+
+
+def _strip_bump_content_hash(source: str, versions=()) -> str:
+    """Ignore version-scoped content hashes tied to lock version tokens."""
     if not isinstance(source, str):
         return source
     if source.startswith("{") and source.endswith("}"):
@@ -5044,7 +5079,7 @@ def _strip_bump_content_hash(source: str) -> str:
         if hash_index != -1:
             url_path = source[:hash_index].split("?", 1)[0]
             basename = url_path.rsplit("/", 1)[-1]
-            if _BUMP_VERSIONED_TARBALL_BASENAME_RE.fullmatch(basename):
+            if _bump_tarball_basename_matches(basename, versions):
                 return source[:hash_index]
     return source
 
@@ -5053,12 +5088,8 @@ def _version_bump_sources_match(
     old_sources, new_sources, *, allow_artifact_membership: bool = True
 ) -> bool:
     """Version-changed provenance: allow artifact membership on existing hosts."""
-    old_sources = {
-        _strip_bump_content_hash(source) for source in (old_sources or ())
-    }
-    new_sources = {
-        _strip_bump_content_hash(source) for source in (new_sources or ())
-    }
+    old_sources = set(old_sources or ())
+    new_sources = set(new_sources or ())
     if _source_sets_match(old_sources, new_sources):
         return True
     if not allow_artifact_membership:
@@ -6193,18 +6224,14 @@ def _compare_dependency_maps(old_pairs, new_pairs, *, strict_identity: bool = Fa
                 }
                 old_normalized_by_version = {
                     version: {
-                        _normalize_source_version_tokens(
-                            source, old_version_tokens
-                        )
+                        _normalize_bump_source(source, old_version_tokens)
                         for source in old_dep_sources.get(version, ())
                     }
                     for version in old_set
                 }
                 new_normalized_by_version = {
                     version: {
-                        _normalize_source_version_tokens(
-                            source, new_version_tokens
-                        )
+                        _normalize_bump_source(source, new_version_tokens)
                         for source in new_dep_sources.get(version, ())
                     }
                     for version in new_set
@@ -6247,6 +6274,48 @@ def _compare_dependency_maps(old_pairs, new_pairs, *, strict_identity: bool = Fa
                     allow_artifact_membership=allow_artifact_membership,
                 ):
                     major = True
+    old_legacy_sources = getattr(old_pairs, "npm_legacy_sources", None)
+    new_legacy_sources = getattr(new_pairs, "npm_legacy_sources", None)
+    if old_legacy_sources is not None and new_legacy_sources is not None:
+        for dep_name in set(old_legacy_sources) | set(new_legacy_sources):
+            old_hidden = old_legacy_sources.get(dep_name, ())
+            new_hidden = new_legacy_sources.get(dep_name, ())
+            old_versions = {
+                value
+                for value in (old_pairs.get(dep_name) or ())
+                if value is not None
+            }
+            new_versions = {
+                value
+                for value in (new_pairs.get(dep_name) or ())
+                if value is not None
+            }
+            if old_versions == new_versions:
+                if not _source_sets_match(old_hidden, new_hidden):
+                    major = True
+                continue
+            old_tokens = old_versions | {
+                key
+                for key in (old_sources.get(dep_name, {}) or {})
+                if isinstance(key, str)
+            }
+            new_tokens = new_versions | {
+                key
+                for key in (new_sources.get(dep_name, {}) or {})
+                if isinstance(key, str)
+            }
+            if not _version_bump_sources_match(
+                {
+                    _normalize_bump_source(source, old_tokens)
+                    for source in old_hidden
+                },
+                {
+                    _normalize_bump_source(source, new_tokens)
+                    for source in new_hidden
+                },
+                allow_artifact_membership=allow_artifact_membership,
+            ):
+                major = True
     old_override_refs = getattr(old_pairs, "override_refs", None) or {}
     new_override_refs = getattr(new_pairs, "override_refs", None) or {}
     for target in set(old_override_refs) | set(new_override_refs):
@@ -6288,6 +6357,10 @@ def _compare_dependency_maps(old_pairs, new_pairs, *, strict_identity: bool = Fa
             major = True
     old_source_tables = getattr(old_pairs, "source_tables", None) or {}
     new_source_tables = getattr(new_pairs, "source_tables", None) or {}
+    old_meta_values = getattr(old_pairs, "meta_values", None) or {}
+    new_meta_values = getattr(new_pairs, "meta_values", None) or {}
+    if old_meta_values != new_meta_values:
+        major = True
     old_catalogs = old_source_tables.get("catalogs")
     new_catalogs = new_source_tables.get("catalogs")
     old_other_tables = {
@@ -7281,6 +7354,11 @@ def _parse_npm_lock_content(text: str, *, prior=None):
 
         walk(root)
     if has_packages and has_dependencies:
+        legacy_sources = {
+            legacy_name: sorted(set(legacy_versions.get(None, ())))
+            for legacy_name, legacy_versions in dependencies_pairs.provenance.items()
+            if legacy_versions.get(None)
+        }
         merged = _DependencyPairs(
             {name: list(values) for name, values in packages_pairs.items()}
         )
@@ -7333,6 +7411,7 @@ def _parse_npm_lock_content(text: str, *, prior=None):
                     continue
                 for source in source_values:
                     merged.record_source(name, version_key, source)
+        merged.npm_legacy_sources = legacy_sources
         pairs = merged
     elif has_packages:
         pairs = packages_pairs
@@ -8550,34 +8629,69 @@ def _yaml_flow_has_prefix(text: str) -> bool:
     return False
 
 
+_YAML_FLOW_PREFIX_TOKEN_LIMIT = 2
+
+
 def _yaml_flow_prefixed_collection(text: str) -> bool:
     """True when a YAML tag/anchor/explicit-key prefix precedes a flow collection."""
-    rest = text.lstrip()
-    if not _yaml_flow_has_prefix(rest):
+    length = len(text)
+    index = 0
+    while index < length and text[index].isspace():
+        index += 1
+    if index >= length:
         return False
-    while rest:
-        rest = rest.lstrip()
-        if not rest:
+    first = text[index]
+    if first in ("!", "&", "*"):
+        pass
+    elif first == "?" and (
+        index + 1 >= length or text[index + 1].isspace()
+    ):
+        pass
+    else:
+        return False
+    tokens = 0
+    while index < length:
+        while index < length and text[index].isspace():
+            index += 1
+        if index >= length:
             return False
-        if rest.startswith("!<"):
-            close = rest.find(">")
+        char = text[index]
+        if char in ("{", "["):
+            return True
+        tokens += 1
+        if tokens > _YAML_FLOW_PREFIX_TOKEN_LIMIT:
+            return True
+        if char == "!" and index + 1 < length and text[index + 1] == "<":
+            close = text.find(">", index + 2)
             if close == -1:
                 return False
-            rest = rest[close + 1 :]
+            index = close + 1
             continue
-        if rest[0] in ("!", "&", "*"):
-            match = re.match(r"[!&*][^\s\[\]{}]*", rest)
-            if match is None:
-                return False
-            rest = rest[match.end() :]
+        if char in ("!", "&", "*"):
+            index += 1
+            while (
+                index < length
+                and not text[index].isspace()
+                and text[index] not in "[]{}"
+            ):
+                index += 1
             continue
-        if rest[0] == "?" and (
-            len(rest) == 1 or rest[1].isspace()
+        if char == "?" and (
+            index + 1 >= length or text[index + 1].isspace()
         ):
-            rest = rest[1:]
+            index += 1
             continue
-        return rest.startswith(("{", "["))
+        return False
     return False
+
+
+def _pnpm_flow_map_key_is_collection(raw_key: str) -> bool:
+    key = raw_key.strip()
+    if not key:
+        return False
+    if key[0] in ("'", '"'):
+        return False
+    return any(char in "{}[]" for char in key)
 
 
 def _pnpm_flow_map_duplicate_keys(text: str, depth: int = 0) -> bool:
@@ -8602,16 +8716,13 @@ def _pnpm_flow_map_duplicate_keys(text: str, depth: int = 0) -> bool:
             split = _pnpm_flow_map_entry_split(part)
             if split is not None:
                 key, raw = split
+                if _pnpm_flow_map_key_is_collection(key):
+                    return True
                 key_norm = _pnpm_flow_map_key_norm(key)
                 raw_value = raw.strip()
-                key_collection = key.strip()
-                if key_collection.startswith(("{", "[")) and (
-                    _pnpm_flow_map_duplicate_keys(
-                        key_collection, depth + 1
-                    )
-                ):
-                    return True
             else:
+                if _pnpm_flow_map_key_is_collection(part):
+                    return True
                 key_norm = _pnpm_flow_map_key_norm(part)
                 raw_value = part
             if _yaml_flow_has_prefix(raw_value):
@@ -8678,6 +8789,97 @@ def _pnpm_map_entry_ok(stripped: str, *, allow_flow: bool = False) -> bool:
         return False
     if not allow_flow and value_part.startswith(("{", "[")):
         return False
+    return True
+
+
+def _pnpm_meta_scalar_text(raw: str) -> str:
+    return _strip_pnpm_quotes(raw.strip()).strip()
+
+
+def _pnpm_flow_map_raw_entries(raw: str):
+    text = raw.strip()
+    if not (text.startswith("{") and text.endswith("}")):
+        return None
+    inner = text[1:-1].strip()
+    if not inner:
+        return {}
+    items = _pnpm_split_inline_list(inner)
+    if items is None:
+        return None
+    entries = {}
+    for item in items:
+        part = item.strip()
+        if not part:
+            return None
+        split = _pnpm_flow_map_entry_split(part)
+        if split is None:
+            return None
+        key, raw_value = split
+        norm_key = _pnpm_flow_map_key_norm(key)
+        if not norm_key or norm_key in entries:
+            return None
+        entries[norm_key] = raw_value.strip()
+    return entries
+
+
+def _record_pnpm_meta_entry_flow(
+    pairs, scope: str, owner: str, section: str, entry: str, raw: str
+) -> bool:
+    fields = _pnpm_flow_map_raw_entries(raw)
+    if fields is None:
+        return False
+    for field, field_raw in fields.items():
+        pairs.record_meta(
+            scope,
+            owner,
+            section,
+            entry,
+            field,
+            _pnpm_meta_scalar_text(field_raw),
+        )
+    return True
+
+
+def _record_pnpm_meta_entry_value(
+    pairs, scope: str, owner: str, section: str, entry: str, raw: str
+) -> bool:
+    stripped = raw.strip()
+    if stripped.startswith("{"):
+        return _record_pnpm_meta_entry_flow(
+            pairs, scope, owner, section, entry, stripped
+        )
+    pairs.record_meta(
+        scope,
+        owner,
+        section,
+        entry,
+        "",
+        _pnpm_meta_scalar_text(stripped),
+    )
+    return True
+
+
+def _record_pnpm_meta_direct_flow(
+    pairs, owner: str, section: str, raw: str
+) -> bool:
+    entries = _pnpm_flow_map_raw_entries(raw)
+    if entries is None:
+        return False
+    for entry, raw_value in entries.items():
+        if raw_value.startswith("{"):
+            if not _record_pnpm_meta_entry_flow(
+                pairs, "package", owner, section, entry, raw_value
+            ):
+                return False
+        else:
+            pairs.record_meta(
+                "package",
+                owner,
+                section,
+                entry,
+                "",
+                _pnpm_meta_scalar_text(raw_value),
+            )
     return True
 
 
@@ -9001,10 +9203,14 @@ def _parse_pnpm_content(text: str):
     current_sources = []
     package_indent = None
     importer_indent = None
+    importer_name = None
     deps_section_indent = None
     dep_entry_indent = None
     importer_other_indent = None
     importer_other_name = None
+    importer_meta_headers_seen = set()
+    importer_meta_children_seen = set()
+    importer_meta_current_entry = None
     current_dep = None
     package_block_indent = None
     package_block_list = False
@@ -9039,6 +9245,7 @@ def _parse_pnpm_content(text: str):
     package_direct_fields_seen = set()
     package_meta_headers_seen = set()
     package_meta_children_seen = set()
+    package_meta_current_entry = None
     package_block_entries_seen = set()
     package_resolution_children = 0
     lockfile_major = None
@@ -9062,7 +9269,7 @@ def _parse_pnpm_content(text: str):
     def finish_package():
         nonlocal current, current_key, current_sources
         nonlocal bad, package_block_indent, package_block_list
-        nonlocal package_block_key
+        nonlocal package_block_key, package_meta_current_entry
         finish_package_block()
         if current is not None:
             name, version, _indent, provided = current
@@ -9081,6 +9288,7 @@ def _parse_pnpm_content(text: str):
         package_block_indent = None
         package_block_list = False
         package_block_key = None
+        package_meta_current_entry = None
         package_direct_fields_seen.clear()
         package_meta_headers_seen.clear()
         package_meta_children_seen.clear()
@@ -9096,6 +9304,7 @@ def _parse_pnpm_content(text: str):
 
     def finish_importer():
         nonlocal bad, importer_dep_names, importer_meta_entries
+        nonlocal importer_name, importer_meta_current_entry
         for section_name, entry_name in importer_meta_entries:
             if section_name in (
                 "dependenciesmeta",
@@ -9105,6 +9314,10 @@ def _parse_pnpm_content(text: str):
                 bad = True
         importer_dep_names = set()
         importer_meta_entries = []
+        importer_name = None
+        importer_meta_current_entry = None
+        importer_meta_headers_seen.clear()
+        importer_meta_children_seen.clear()
         importer_child_seen.clear()
         importer_dep_section_seen.clear()
         importer_specifier_seen.clear()
@@ -9174,6 +9387,9 @@ def _parse_pnpm_content(text: str):
         indent = len(raw_line) - len(raw_line.lstrip(" \t"))
         is_top = indent == 0
         if "{" in stripped or "[" in stripped:
+            if _yaml_flow_prefixed_collection(stripped):
+                bad = True
+                continue
             flow_match = _KEY_VALUE_RE.match(stripped)
             if flow_match is not None:
                 flow_value = flow_match.group(3).strip()
@@ -9319,6 +9535,7 @@ def _parse_pnpm_content(text: str):
                         bad = True
                     else:
                         importer_names_seen.add(key_lower)
+                    importer_name = key_lower
                     importer_indent = indent
                     deps_section_indent = None
                     dep_entry_indent = None
@@ -9342,6 +9559,9 @@ def _parse_pnpm_content(text: str):
                             importer_child_seen.add(key_lower)
                         importer_other_indent = indent
                         importer_other_name = key_lower
+                        importer_meta_headers_seen.clear()
+                        importer_meta_children_seen.clear()
+                        importer_meta_current_entry = None
                         if key_lower == "specifiers":
                             importer_specifier_seen.clear()
                     else:
@@ -9377,8 +9597,15 @@ def _parse_pnpm_content(text: str):
                             and entry
                             and not any(ch.isspace() for ch in entry)
                         ):
+                            entry_key = entry.lower()
+                            if entry_key in importer_meta_headers_seen:
+                                bad = True
+                            else:
+                                importer_meta_headers_seen.add(entry_key)
+                                importer_meta_children_seen.clear()
+                                importer_meta_current_entry = entry_key
                             importer_meta_entries.append(
-                                (importer_other_name, entry.lower())
+                                (importer_other_name, entry_key)
                             )
                             continue
                     bad = True
@@ -9394,6 +9621,9 @@ def _parse_pnpm_content(text: str):
                         importer_child_seen.add(key_lower)
                     importer_other_indent = indent
                     importer_other_name = key_lower
+                    importer_meta_headers_seen.clear()
+                    importer_meta_children_seen.clear()
+                    importer_meta_current_entry = None
                     if key_lower == "specifiers":
                         importer_specifier_seen.clear()
                 else:
@@ -9545,13 +9775,55 @@ def _parse_pnpm_content(text: str):
                         if not _pnpm_map_entry_ok(stripped, allow_flow=True):
                             bad = True
                         else:
-                            entry_key = match.group(1).strip().lower()
+                            entry_key = _strip_pnpm_quotes(
+                                match.group(1)
+                            ).strip().lower()
+                            if (
+                                not entry_key
+                                or any(ch.isspace() for ch in entry_key)
+                            ):
+                                bad = True
+                            elif entry_key in importer_meta_headers_seen:
+                                bad = True
+                            else:
+                                importer_meta_headers_seen.add(entry_key)
+                                importer_meta_children_seen.clear()
+                                importer_meta_current_entry = entry_key
+                                if not _record_pnpm_meta_entry_value(
+                                    pairs,
+                                    "importer",
+                                    importer_name or "",
+                                    importer_other_name,
+                                    entry_key,
+                                    value,
+                                ):
+                                    bad = True
                             importer_meta_entries.append(
                                 (importer_other_name, entry_key)
                             )
                     elif indent == importer_other_indent + 4:
                         if not _pnpm_map_entry_ok(stripped, allow_flow=True):
                             bad = True
+                        else:
+                            child_key = _strip_pnpm_quotes(
+                                match.group(1)
+                            ).strip().lower()
+                            if (
+                                importer_meta_current_entry is None
+                                or not child_key
+                                or child_key in importer_meta_children_seen
+                            ):
+                                bad = True
+                            else:
+                                importer_meta_children_seen.add(child_key)
+                                pairs.record_meta(
+                                    "importer",
+                                    importer_name or "",
+                                    importer_other_name,
+                                    importer_meta_current_entry,
+                                    child_key,
+                                    _pnpm_meta_scalar_text(value),
+                                )
                     else:
                         bad = True
                 else:
@@ -9748,13 +10020,12 @@ def _parse_pnpm_content(text: str):
             continue
 
         if section in _PNPM_SIMPLE_MAP_SECTIONS:
-            allow_flow = section == "settings"
             if top_meta_indent is None:
                 top_meta_indent = indent
             elif indent != top_meta_indent:
                 bad = True
                 continue
-            if not _pnpm_map_entry_ok(stripped, allow_flow=allow_flow):
+            if not _pnpm_map_entry_ok(stripped):
                 bad = True
                 continue
             if section == "overrides":
@@ -9927,6 +10198,7 @@ def _parse_pnpm_content(text: str):
                             package_block_key = key_lower
                             package_meta_headers_seen.clear()
                             package_meta_children_seen.clear()
+                            package_meta_current_entry = None
                             package_block_entries_seen.clear()
                     elif (
                         package_block_indent is not None
@@ -9942,6 +10214,7 @@ def _parse_pnpm_content(text: str):
                         else:
                             package_meta_headers_seen.add(entry.lower())
                             package_meta_children_seen.clear()
+                            package_meta_current_entry = entry.lower()
                     else:
                         bad = True
                     continue
@@ -10065,10 +10338,29 @@ def _parse_pnpm_content(text: str):
                         )
                         if tarball_source:
                             current_sources.append(tarball_source)
+                    elif key in _PNPM_PACKAGE_META_BLOCK_FIELDS:
+                        owner = current[0] if current and current[0] else ""
+                        if value.startswith("{"):
+                            if not _record_pnpm_meta_direct_flow(
+                                pairs, owner, key, value
+                            ):
+                                bad = True
+                        elif value:
+                            pairs.record_meta(
+                                "package",
+                                owner,
+                                key,
+                                "",
+                                "",
+                                _pnpm_meta_scalar_text(value),
+                            )
+                        else:
+                            bad = True
                     finish_package_block()
                     package_block_indent = None
                     package_block_list = False
                     package_block_key = None
+                    package_meta_current_entry = None
                     package_meta_headers_seen.clear()
                     package_meta_children_seen.clear()
                     package_block_entries_seen.clear()
@@ -10092,21 +10384,51 @@ def _parse_pnpm_content(text: str):
                     and package_block_indent is not None
                     and indent == package_block_indent + 2
                 ):
-                    if key in package_meta_headers_seen:
+                    entry_key = _strip_pnpm_quotes(key).strip().lower()
+                    if (
+                        not entry_key
+                        or any(ch.isspace() for ch in entry_key)
+                        or entry_key in package_meta_headers_seen
+                    ):
                         bad = True
                     else:
-                        package_meta_headers_seen.add(key)
+                        package_meta_headers_seen.add(entry_key)
                         package_meta_children_seen.clear()
+                        package_meta_current_entry = entry_key
+                        owner = current[0] if current and current[0] else ""
+                        if not _record_pnpm_meta_entry_value(
+                            pairs,
+                            "package",
+                            owner,
+                            package_block_key,
+                            entry_key,
+                            value,
+                        ):
+                            bad = True
                     continue
                 if (
                     package_block_key in _PNPM_PACKAGE_META_BLOCK_FIELDS
                     and package_block_indent is not None
                     and indent == package_block_indent + 4
                 ):
-                    if key in package_meta_children_seen:
+                    child_key = _strip_pnpm_quotes(key).strip().lower()
+                    if (
+                        package_meta_current_entry is None
+                        or not child_key
+                        or child_key in package_meta_children_seen
+                    ):
                         bad = True
                     else:
-                        package_meta_children_seen.add(key)
+                        package_meta_children_seen.add(child_key)
+                        owner = current[0] if current and current[0] else ""
+                        pairs.record_meta(
+                            "package",
+                            owner,
+                            package_block_key,
+                            package_meta_current_entry,
+                            child_key,
+                            _pnpm_meta_scalar_text(value),
+                        )
                     continue
                 if (
                     package_block_key in _PNPM_PACKAGE_DEP_FIELDS
@@ -10277,35 +10599,51 @@ _PNPM_WORKSPACE_MAX_DEPTH = 64
 def _yaml_comment_stripped(line: str):
     out = []
     quote = None
+    scalar_start = True
     index = 0
-    while index < len(line):
+    length = len(line)
+    while index < length:
         char = line[index]
         if quote is not None:
             out.append(char)
-            if quote == '"' and char == "\\" and index + 1 < len(line):
+            if quote == '"' and char == "\\" and index + 1 < length:
                 out.append(line[index + 1])
                 index += 2
                 continue
             if char == quote:
                 if (
                     quote == "'"
-                    and index + 1 < len(line)
+                    and index + 1 < length
                     and line[index + 1] == "'"
                 ):
                     out.append(line[index + 1])
                     index += 2
                     continue
                 quote = None
-            index += 1
-            continue
-        if char in ("'", '"'):
-            quote = char
-            out.append(char)
+                scalar_start = False
             index += 1
             continue
         if char == "#" and (index == 0 or line[index - 1].isspace()):
             break
+        if char in ("'", '"') and scalar_start:
+            quote = char
+            scalar_start = False
+            out.append(char)
+            index += 1
+            continue
         out.append(char)
+        if char in ("{", "[", ","):
+            scalar_start = True
+        elif char == ":" and (
+            index + 1 >= length or line[index + 1].isspace()
+        ):
+            scalar_start = True
+        elif char == "-" and (
+            index == 0 or line[index - 1].isspace()
+        ):
+            scalar_start = True
+        elif not char.isspace():
+            scalar_start = False
         index += 1
     return "".join(out), quote is not None
 
