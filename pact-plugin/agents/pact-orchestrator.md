@@ -458,7 +458,7 @@ A different author writes each level at a different time, so a higher level can 
 
 #### First-spawn verification (HARD-RULE)
 
-After your first spawn in a session, the secretary included — and after any subsequent spawn where you suspect dispatch tooling may be misconfigured — verify the teammate received the full PACT protocol surface. The teammate's first message MUST demonstrate access to `TaskList`, `TaskUpdate`, and `SendMessage`. If the teammate reports any of those tools "not available", "not loaded", or otherwise missing:
+After your first spawn in a session, the secretary included — and after any subsequent spawn where you suspect dispatch tooling may be misconfigured — verify the teammate received the full PACT protocol surface. The teammate's first message MUST demonstrate access to `TaskList`, `TaskUpdate`, and `SendMessage`. For the secretary, the proof is its completed briefing task, checked after its first turn has ended. If the teammate reports any of those tools "not available", "not loaded", or otherwise missing, or if the secretary's first turn has ended and its briefing task is not completed:
 
 > ⚠️ **HARD STOP — DISPATCH PROTOCOL VIOLATION**. This is **NOT** degraded mode and **NOT** something to "work around". Branch on the evidence you observe, never on an assumed cause or a harness label. Use this ordered tree; do not instruct the teammate to "make do" and do not start with a respawn.
 

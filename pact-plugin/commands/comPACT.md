@@ -248,7 +248,7 @@ The `Agent()` `prompt` does NOT change shape — the Teachback-Gated Dispatch is
 
 ## Invocation
 
-Unless you skip the auditor (see [Auditor Dispatch](#auditor-dispatch)), create its task once the coder tasks exist, and put its `Agent` call in the same message as the first coder `Agent` call.
+If coders work in this comPACT, then unless you skip the auditor (see [Auditor Dispatch](#auditor-dispatch)), create its task once the coder tasks exist, and put its `Agent` call in the same message as the first coder `Agent` call. When no coder needs a spawn, send it by itself before you give the reused coders their work. If an auditor is still running, send it a message naming the new task instead, and wake it the same way as a new one.
 
 ### Multiple Specialists Concurrently (Default)
 
@@ -468,7 +468,7 @@ JSON
     description="Harvest HANDOFFs for team {team_name}. Follow the Standard Harvest workflow in your pact-handoff-harvest skill. Report summary when done.")
   TaskUpdate(taskId, owner="secretary")
   ```
-- [ ] **Concurrent-audit coverage check**: unless you output the **Auditor skipped** line and its reason is still valid, do the check of this name in [orchestrate.md](orchestrate.md) after the last commit and before the next step, where that text says before TEST.
+- [ ] **Concurrent-audit coverage check**: if coders worked in this comPACT and their work was committed, then unless you output the **Auditor skipped** line and its reason is still valid, do the check of this name in [orchestrate.md](orchestrate.md) after the last commit and before the next step, where that text says before TEST.
 - [ ] **Journal event**: Write `phase_transition` to mark comPACT completion:
   ```bash
   set -e

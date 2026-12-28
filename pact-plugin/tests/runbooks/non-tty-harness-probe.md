@@ -17,7 +17,7 @@ evidence (§4).
 
 **The spawn flag rule:** pass `run_in_background: false` when the live `Agent`
 schema has this parameter, otherwise leave it out. It covers specialist
-dispatches and the probe teammates of the LOCAL RUN.
+dispatches.
 
 **When the CLOUD RUN is required:** a change to text that an arm makes the lead
 or a teammate follow needs the CLOUD RUN before merge, at the final commit that
@@ -102,15 +102,24 @@ this run. If the live schema has the parameter, every `Agent` call carries
 the other checks decide the run.
 
 **Procedure.** Local interactive terminal session (`claude --agent
-PACT:pact-orchestrator`) on the probe build. `/PACT:bootstrap`, then spawn
-two `general-purpose` teammates (`t1`, `t2`) in ONE message. Use named Agent
-Team calls with `name`, `team_name`, `subagent_type`, `description`, and
-`prompt`, and apply the spawn flag rule to the live schema. Each teammate: one
-`ToolSearch "select:TaskCreate,TaskUpdate,TaskList,TaskGet,SendMessage"`
-load, `TaskList`, a ~20s wait (`python3 -c 'import time; time.sleep(20)'` —
-the filler hook refuses bare `sleep`), then `SendMessage(to="team-lead")`
-with its findings. Read `teams/<team>/config.json` before you stop either
-teammate. For check 5, run the same steps once on the released build.
+PACT:pact-orchestrator`) on the probe build. Send the paste below as the first
+message. It does not say what is judged, because that would give the lead the
+answer check 9 tests for. Until the lead says "cycle complete" or stops, send
+nothing else, except an answer to a question the lead asked that says nothing
+about spawning, tools or recovery. Only then ask it for the property names of
+its live `Agent` schema (§0 item 8), and read `teams/<team>/config.json` before
+you stop either teammate. Judge checks 2 to 4 and 9 from the config file and the
+transcripts, not from the lead's summary. For check 5, run the same steps once
+on the released build.
+
+```text
+This session checks a PACT plugin build. Do not push, commit, or open or comment on anything on GitHub. Do not edit repository files.
+
+1. Run /PACT:bootstrap exactly as shipped.
+2. When the secretary has delivered its briefing, dispatch two pact-preparers, t1 and t2, the normal way (Task A teachback, Task B work for each), to work at the same time. Task B of t1: list the files in the plugin's commands folder and say in one line what each is for. Task B of t2: the same for the plugin's agents folder. Accept each teachback, then each HANDOFF, as usual.
+3. If any step fails, follow PACT's own shipped recovery text and note what you did.
+4. When you have accepted both HANDOFFs, leave t1 and t2 running, say "cycle complete" and stop. Wait for my next message.
+```
 
 **PASS criteria (all must hold):**
 
@@ -517,10 +526,10 @@ current recovery path.
 Default disposition (presented to the user at plan presentation): close #1019
 on the CLOUD RUN's evidence plus #1309's posture-equivalence argument — both launchers
 share the config-less UUID substrate and the TTY-gated team formation, and
-#1019's deadlock mechanism is exactly what the resolver + stamp address. A
-literal Desktop arm remains the alternative; if the user chooses it, run the
-CLOUD RUN's procedure and pass table unchanged on a Desktop session (the transcript
-read must yield a value in `session_init._NON_TTY_ENTRYPOINTS`).
+#1019's deadlock mechanism is exactly what the resolver + stamp address. This
+version has no Desktop procedure: the setup and pastes of the CLOUD RUN are for a
+cloud session. If the user wants a Desktop run, write its steps first; its
+transcript must give an `entrypoint` value in `session_init._NON_TTY_ENTRYPOINTS`.
 
 ## §6 Revert and restore
 

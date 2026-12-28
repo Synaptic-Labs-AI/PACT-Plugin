@@ -203,7 +203,7 @@ If the host session search returns a hit, report it under a `Session hits:` line
 
 ### Orphaned Handoff Recovery (Layer 4 Fallback)
 
-Do not run this in the turn that delivers the briefing: your spawn can hold the team-lead until that turn ends. Run it once, as the last thing you do in your next turn, after you have handled the message that started it. Check for orphaned completed handoffs from prior sessions: follow the **Orphaned Handoff Recovery** section in your `pact-handoff-harvest` skill.
+Do not run this in the turn that delivers the briefing: your spawn can hold the team-lead until that turn ends. Run it once, as the last thing you do in your next turn, after you have handled the message that started it and the tasks assigned to you. Before you start it, check `TaskList`. If a Consolidation Harvest has been assigned to you since your briefing, finished or not, or the team-lead has asked you to propagate the store into the Working Memory block, skip the recovery for the rest of this session and leave it to a later one: the team-lead can stop you at any time after that work. The recovery: check for orphaned completed handoffs from prior sessions by following the **Orphaned Handoff Recovery** section in your `pact-handoff-harvest` skill.
 
 ### After Session Briefing — Re-enter Standard Lifecycle
 
