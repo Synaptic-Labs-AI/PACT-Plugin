@@ -375,7 +375,7 @@ _BILLING_RE = re.compile(
 )
 
 _VERSION_TOKEN_RE = re.compile(
-    r"(?<![\w.])v?((?:\d+!)?\d+(?:\.\d+)*[A-Za-z0-9.+-]*)"
+    r"(?<![\w.])v?((?:\d+!)?\d+(?:\.\d+)*[A-Za-z0-9.+_-]*)"
 )
 _NO_VERSION_SPECS = frozenset({"*", "", "x", "latest", "next"})
 _UNBOUNDED_MARKER = "\x00unbounded"
@@ -3387,24 +3387,130 @@ def _version_from_patch_spec(text: str, *, _depth: int = 0):
 _VERSION_RANGE_OPERATORS = frozenset(
     {">=", "<=", "===", "==", "!=", "~=", "~>", ">", "<", "=", "^", "~"}
 )
-_VERSION_BARE_ATOM_PATTERN = (
-    r"(?:v?(?:\d+!)?(?:\d+|[xX*])(?:\.(?:\d+|[xX*]))*"
-    r"(?:[A-Za-z]+[0-9A-Za-z]*)?"
-    r"(?:(?:[.-][A-Za-z0-9+-]+)+)?"
-    r"(?:\+[A-Za-z0-9.-]+)?|latest|next)"
-)
-_VERSION_BARE_ATOM_RE = re.compile(
-    r"^" + _VERSION_BARE_ATOM_PATTERN + r"$", re.IGNORECASE
-)
-_VERSION_RANGE_ATOM_RE = re.compile(
-    r"^(?:(?:>=|<=|===|==|!=|~=|~>|>|<|=|\^|~))?"
-    + _VERSION_BARE_ATOM_PATTERN
-    + r"$",
-    re.IGNORECASE,
+_VERSION_RANGE_OPERATOR_ORDER = (
+    "===",
+    ">=",
+    "<=",
+    "==",
+    "!=",
+    "~=",
+    "~>",
+    ">",
+    "<",
+    "=",
+    "^",
+    "~",
 )
 
 
-def _version_range_syntax_ok(text: str) -> bool:
+def _version_bare_atom_ok(token: str, *, pep440: bool = False) -> bool:
+    """True for one valid version atom; single linear pass, no backtracking."""
+    if not token or not token.isascii():
+        return False
+    if token.lower() in ("latest", "next"):
+        return True
+    length = len(token)
+    index = 0
+    if token[0] in "vV":
+        index = 1
+    digits_end = index
+    while digits_end < length and token[digits_end].isdigit():
+        digits_end += 1
+    if (
+        digits_end > index
+        and digits_end < length
+        and token[digits_end] == "!"
+    ):
+        index = digits_end + 1
+    if index >= length:
+        return False
+    if token[index] in "xX*":
+        index += 1
+    elif token[index].isdigit():
+        index += 1
+        while index < length and token[index].isdigit():
+            index += 1
+    else:
+        return False
+    while (
+        index + 1 < length
+        and token[index] == "."
+        and (token[index + 1].isdigit() or token[index + 1] in "xX*")
+    ):
+        if token[index + 1].isdigit():
+            index += 2
+            while index < length and token[index].isdigit():
+                index += 1
+        else:
+            index += 2
+    if index < length and token[index].isalpha():
+        word_end = index
+        while word_end < length and token[word_end].isalpha():
+            word_end += 1
+        if token[index:word_end].lower() not in (
+            "a",
+            "b",
+            "c",
+            "rc",
+            "dev",
+            "post",
+        ):
+            return False
+        index = word_end
+        while index < length and token[index].isdigit():
+            index += 1
+    while index < length and (
+        token[index] in ".-" or (pep440 and token[index] == "_")
+    ):
+        separator = token[index]
+        index += 1
+        if index >= length:
+            return False
+        if separator == "_":
+            word_end = index
+            while word_end < length and token[word_end].isalpha():
+                word_end += 1
+            if token[index:word_end].lower() not in ("dev", "post", "rc"):
+                return False
+            index = word_end
+            while index < length and token[index].isdigit():
+                index += 1
+            continue
+        if not token[index].isalnum():
+            return False
+        while index < length and token[index].isalnum():
+            index += 1
+    if index < length and token[index] == "+":
+        index += 1
+        if index >= length:
+            return False
+        while True:
+            start = index
+            while index < length and token[index].isalnum():
+                index += 1
+            if index == start:
+                return False
+            if index < length and (
+                token[index] in ".-" or (pep440 and token[index] == "_")
+            ):
+                index += 1
+                if index >= length:
+                    return False
+                continue
+            break
+    return index == length
+
+
+def _version_range_atom_ok(token: str, *, pep440: bool = False) -> bool:
+    for operator in _VERSION_RANGE_OPERATOR_ORDER:
+        if token.startswith(operator):
+            return _version_bare_atom_ok(
+                token[len(operator) :], pep440=pep440
+            )
+    return _version_bare_atom_ok(token, pep440=pep440)
+
+
+def _version_range_syntax_ok(text: str, *, pep440: bool = False) -> bool:
     """True when text is only version tokens/range operators (no junk tail)."""
     if not text or not text.strip():
         return False
@@ -3420,8 +3526,8 @@ def _version_range_syntax_ok(text: str) -> bool:
         while index < len(tokens):
             token = tokens[index]
             if token in _VERSION_RANGE_OPERATORS:
-                if index + 1 >= len(tokens) or (
-                    _VERSION_BARE_ATOM_RE.fullmatch(tokens[index + 1]) is None
+                if index + 1 >= len(tokens) or not _version_bare_atom_ok(
+                    tokens[index + 1], pep440=pep440
                 ):
                     return False
                 seen = True
@@ -3431,21 +3537,47 @@ def _version_range_syntax_ok(text: str) -> bool:
                 if not seen:
                     return False
                 if index + 1 < len(tokens):
-                    if (
-                        _VERSION_RANGE_ATOM_RE.fullmatch(tokens[index + 1])
-                        is None
+                    if not _version_range_atom_ok(
+                        tokens[index + 1], pep440=pep440
                     ):
                         return False
                     index += 2
                     continue
                 index += 1
                 continue
-            if _VERSION_RANGE_ATOM_RE.fullmatch(token) is None:
+            if not _version_range_atom_ok(token, pep440=pep440):
                 return False
             seen = True
             index += 1
         if not seen:
             return False
+    return True
+
+
+def _pnpm_paren_suffix_groups_ok(text: str) -> bool:
+    """True when every parenthetical group is a strict peer/patch marker."""
+    index = 0
+    length = len(text)
+    while index < length:
+        char = text[index]
+        if char == ")":
+            return False
+        if char != "(":
+            index += 1
+            continue
+        close = text.find(")", index + 1)
+        if close == -1:
+            return False
+        inner = text[index + 1 : close]
+        if "(" in inner:
+            return False
+        if (
+            _pnpm_patch_hash_value(inner) is None
+            and _pnpm_peer_suffix_parts(inner) is None
+            and not _pnpm_explicit_peer_marker_parts(inner)
+        ):
+            return False
+        index = close + 1
     return True
 
 
@@ -3456,6 +3588,9 @@ def _version_from_npm_chain_spec(text: str, *, pep440: bool, _depth: int):
     the npm branch semantics without reslicing/re-lowering the remainder on
     each prefix.
     """
+    if "(" in text or ")" in text:
+        if not _pnpm_paren_suffix_groups_ok(text):
+            return False, None
     buf = _strip_peer_parentheticals(text)
     n = len(buf)
     at_positions = [match.start() for match in re.finditer("@", buf)]
@@ -3610,7 +3745,7 @@ def _version_from_spec(spec: str, *, pep440: bool = False, _depth: int = 0):
         stripped = _pnpm_strip_peer_suffix(text)
         if stripped != text and "/" not in stripped:
             version_text = stripped
-    if not _version_range_syntax_ok(version_text):
+    if not _version_range_syntax_ok(version_text, pep440=pep440):
         return False, None
     tokens = _VERSION_TOKEN_RE.findall(
         _adjust_exclusive_upper_bounds(version_text, pep440=pep440)
@@ -7300,6 +7435,21 @@ def _pnpm_peer_source(version_text: str) -> str | None:
     return _canonical_lock_source(f"pnpm-peer:{identity}")
 
 
+def _pnpm_explicit_peer_marker_parts(content: str):
+    """Unscoped peer (name, version) for the literal __peer__ marker forms."""
+    peer, sep, version = content.rpartition("@")
+    if not sep or not peer:
+        return None
+    if version not in (
+        _PNPM_PEER_VERSION_MARKER,
+        _PNPM_PEER_VERSION_MARKER_ESCAPED,
+    ):
+        return None
+    if _PNPM_PEER_NAME_RE.fullmatch(peer) is None:
+        return None
+    return peer, version
+
+
 def _pnpm_strip_peer_suffix(version_text: str) -> str:
     text = _strip_pnpm_quotes(version_text)
     if _pnpm_protocol_version_text(text):
@@ -7317,8 +7467,19 @@ def _pnpm_strip_peer_suffix(version_text: str) -> str:
         ok, version = _version_from_spec(head.rsplit("/", 1)[-1])
     if not ok or version is None:
         return text
-    if marker == "_" and "@" not in text[index:]:
-        return text
+    if marker == "_":
+        tail = text[index + 1 :]
+        candidates = [tail]
+        slash = tail.find("/")
+        if slash > 0:
+            candidates.append(tail[:slash])
+        if not any(
+            _pnpm_underscore_peer_parts(candidate) is not None
+            or _pnpm_explicit_peer_marker_parts(candidate)
+            for candidate in candidates
+        ):
+            return text
+        return head
     if marker == "(":
         tail = text[index:]
         groups = _PNPM_PAREN_GROUP_RE.findall(tail)
@@ -7331,20 +7492,7 @@ def _pnpm_strip_peer_suffix(version_text: str) -> str:
                 continue
             if _pnpm_peer_suffix_parts(inner) is not None:
                 continue
-            peer, sep, version = inner.rpartition("@")
-            if (
-                sep
-                and peer
-                and version
-                in (
-                    _PNPM_PEER_VERSION_MARKER,
-                    _PNPM_PEER_VERSION_MARKER_ESCAPED,
-                )
-                and (
-                    _PNPM_PEER_NAME_RE.fullmatch(peer) is not None
-                    or _PNPM_SCOPED_PEER_NAME_RE.fullmatch(peer) is not None
-                )
-            ):
+            if _pnpm_explicit_peer_marker_parts(inner):
                 continue
             return text
     return head
@@ -7399,10 +7547,15 @@ def _pnpm_split_inline_list(inner: str) -> list[str]:
     brace = 0
     bracket = 0
     quote = None
+    escaped = False
     for char in inner:
         if quote is not None:
             buf.append(char)
-            if char == quote:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == quote:
                 quote = None
             continue
         if char in ("'", '"'):
@@ -7427,6 +7580,27 @@ def _pnpm_split_inline_list(inner: str) -> list[str]:
     return items
 
 
+def _pnpm_flow_map_entry_split(part: str):
+    """Split a flow-map entry at the first colon outside quoted text."""
+    quote = None
+    escaped = False
+    for index, char in enumerate(part):
+        if quote is not None:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == quote:
+                quote = None
+            continue
+        if char in ("'", '"'):
+            quote = char
+            continue
+        if char == ":":
+            return part[:index], part[index + 1 :]
+    return None
+
+
 def _pnpm_flow_map_duplicate_keys(text: str, depth: int = 0) -> bool:
     value = text.strip()
     if value.startswith("{"):
@@ -7439,15 +7613,17 @@ def _pnpm_flow_map_duplicate_keys(text: str, depth: int = 0) -> bool:
             part = item.strip()
             if not part:
                 continue
-            if ":" in part:
-                key, _, raw = part.partition(":")
+            split = _pnpm_flow_map_entry_split(part)
+            if split is not None:
+                key, raw = split
                 key_norm = _strip_pnpm_quotes(key.strip()).lower()
-                if key_norm in seen:
-                    return True
-                seen.add(key_norm)
                 raw_value = raw.strip()
             else:
+                key_norm = _strip_pnpm_quotes(part).lower()
                 raw_value = part
+            if key_norm in seen:
+                return True
+            seen.add(key_norm)
             if raw_value.startswith(
                 ("{", "[")
             ) and _pnpm_flow_map_duplicate_keys(raw_value, depth + 1):
@@ -7686,6 +7862,16 @@ def _pnpm_value_identity(value: str):
             if peer_source:
                 sources.append(peer_source)
             return True, version, sources + patch_sources
+    if "_" in text or "(" in text:
+        marker_positions = [
+            position
+            for position in (text.find("("), text.find("_"))
+            if position > 0
+        ]
+        if marker_positions and _version_from_spec(
+            text[: min(marker_positions)]
+        )[0]:
+            return False, None, []
     name, version, is_header, malformed, descriptor = (
         _pnpm_package_header_info(text)
     )

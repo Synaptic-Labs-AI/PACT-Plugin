@@ -5295,3 +5295,28 @@ class TestRound41FBlankTitleOrderingEdges:
         assert payload["error"] == "usage", payload
         assert "--title" in payload["detail"]
         assert h.ledger_rows() == before
+
+
+class TestRound42FBlankTitleStateSnapshot:
+    def test_create_blank_title_refusal_keeps_state_bytes_unchanged(
+        self, tmp_path
+    ):
+        policy = _policy_text(open_pr_cap=2, motions='["bugs"]')
+        repo, main_sha = _setup_repo(tmp_path, policy)
+        h = Harness(tmp_path, repo, _state(main_sha))
+        token, _ = _begin(h)
+        state_path = h.state_dir / "state.json"
+        before = state_path.read_bytes()
+        before_rows = h.ledger_rows()
+        # Cross a wall-clock second so a lease refresh would change
+        # updated_at/expires_at and therefore the state bytes.
+        time.sleep(1.05 - (time.time() % 1.0))
+        proc, payload = h.run(
+            "job", "--token", token, "--item", "issue:1",
+            "--motion", "bugs", "--title", "   ",
+        )
+        assert proc.returncode == 2, (proc.stdout, proc.stderr)
+        assert payload["error"] == "usage", payload
+        assert "--title" in payload["detail"]
+        assert state_path.read_bytes() == before
+        assert h.ledger_rows() == before_rows
