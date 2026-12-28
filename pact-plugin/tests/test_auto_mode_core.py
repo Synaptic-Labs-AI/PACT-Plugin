@@ -30068,3 +30068,619 @@ class TestRound50RemediationB:
         assert result["item"]["item_key"] == "pr:9", result
         assert result["item"]["pr_number"] == 9, result
         assert result["skipped"] == [], result
+
+
+class TestRound51Remediation:
+    def _classify(self, path, old, new):
+        return auto_mode.classify_boundary(
+            _content_facts(path, old, new), _policy()
+        )
+
+    def test_round51_a_build_observation_fetches_answered_ineligible_origin_pr(
+        self, monkeypatch
+    ):
+        calls = []
+
+        class Ctx:
+            repo = Path(".")
+
+            def repo_info(self):
+                return {
+                    "owner": "owner",
+                    "repo": "repo",
+                    "default_branch": "main",
+                    "slug": "owner/repo",
+                    "host": "github.com",
+                }
+
+        pr = {
+            "number": 9,
+            "title": "PR 9",
+            "author": "michael-wojcik",
+            "headRefOid": "h" * 40,
+            "baseRefName": "main",
+        }
+        tip = "b" * 40
+        ledger = [
+            _job(job_id="j1", item_key="climb:perf", motion="climb", pr=9),
+            _row("job-end", job_id="j1", outcome="parked"),
+            _row(
+                "park",
+                item_key="climb:perf",
+                needs="owner",
+                tried="t",
+                recommendation="r",
+                at=T0,
+            ),
+            _row("answer", item_key="climb:perf", text="proceed", at=T1),
+        ]
+        monkeypatch.setattr(auto_mode, "_gh_base_tip", lambda *a, **k: tip)
+        monkeypatch.setattr(auto_mode, "_fetch_check_runs", lambda *a, **k: [])
+        monkeypatch.setattr(auto_mode, "_fetch_open_issues", lambda *a, **k: [])
+        monkeypatch.setattr(auto_mode, "_fetch_open_prs", lambda *a, **k: [pr])
+        monkeypatch.setattr(
+            auto_mode,
+            "_fetch_pr_files",
+            lambda *a, **k: calls.append(a[3]) or ["package.json"],
+        )
+        for motions in (["stack"], ["backlog", "stack"]):
+            calls.clear()
+            effective = _policy(motions=motions)
+            policy = {"effective": effective, "policy_sha": "p" * 40}
+            observation = auto_mode.build_observation(Ctx(), policy, ledger)
+            assert calls == [9]
+            assert observation["pr_files"] == {9: ["package.json"]}
+            health = auto_mode.evaluate_main_health(
+                effective,
+                "p" * 40,
+                tip,
+                observation["check_runs"],
+                ledger,
+            )
+            selection = auto_mode.select_next(
+                effective,
+                health,
+                tip,
+                observation["open_issues"],
+                observation["open_prs"],
+                observation["alerts"],
+                observation["pr_files"],
+                ledger,
+                policy_sha="p" * 40,
+                default_branch="main",
+                pr_states=observation.get("pr_states"),
+            )
+            assert selection["action"] == "start", selection
+            assert selection["item"]["item_key"] == "pr:9", selection
+            assert selection["item"]["motion"] == "stack", selection
+            assert selection["item"]["pr_number"] == 9, selection
+            assert selection["skipped"] == [], selection
+
+        calls.clear()
+        eligible = _policy(
+            motions=["stack", "climb"],
+            climb_targets=[{"id": "perf", "title": "Perf"}],
+        )
+        observation = auto_mode.build_observation(
+            Ctx(), {"effective": eligible, "policy_sha": "p" * 40}, ledger
+        )
+        assert calls == []
+        assert observation["pr_files"] == {}
+
+    def test_round51_a_yarn_unexpected_indent_fails_closed(self):
+        valid = (
+            'foo@^1.0.0:\n'
+            '  version "1.0.0"\n'
+            '  resolved "https://r.example/foo-1.0.0.tgz"\n'
+            "  dependencies:\n"
+            '    bar "^1.0.0"\n'
+            "  optionalDependencies:\n"
+            '    baz "^2.0.0"\n'
+        )
+        pairs, bad = auto_mode._parse_yarn_content(valid)
+        assert bad is False
+        assert pairs == {"foo": ["1.0.0"]}
+        assert self._classify("yarn.lock", valid, valid) == []
+
+        bad_4space = (
+            'foo@1.0.0:\n'
+            '  version "1.0.0"\n'
+            '    version "2.0.0"\n'
+        )
+        _, bad = auto_mode._parse_yarn_content(bad_4space)
+        assert bad is True
+        for old, new in (
+            ('foo@1.0.0:\n  version "1.0.0"\n', bad_4space),
+            (bad_4space, 'foo@1.0.0:\n  version "1.0.0"\n'),
+        ):
+            classes = self._classify("yarn.lock", old, new)
+            assert "unclassified" in classes, classes
+
+        mixed = (
+            'foo@1.0.0:\n'
+            '  version "1.0.0"\n'
+            '   resolved "https://r.example/foo-1.0.0.tgz"\n'
+        )
+        _, bad = auto_mode._parse_yarn_content(mixed)
+        assert bad is True
+
+        berry = (
+            "__metadata:\n"
+            "  version: 8\n"
+            "  cacheKey: 10c0\n"
+            '"foo@npm:1.0.0":\n'
+            "  version: 1.0.0\n"
+            '  resolution: "foo@npm:1.0.0"\n'
+            "  dependencies:\n"
+            '    bar: "npm:^1.0.0"\n'
+            "  checksum: abc\n"
+            "  languageName: node\n"
+            "  linkType: hard\n"
+        )
+        _, bad = auto_mode._parse_yarn_content(berry)
+        assert bad is False
+
+    def test_round51_a_pnpm_peer_variant_meta_identity(self):
+        def lock9(body):
+            return "lockfileVersion: '9.0'\n" + body
+
+        def peer_doc(section, first_value, second_value, base_version="1.0.0"):
+            return lock9(
+                f"{section}:\n"
+                f"  foo@{base_version}(bar@2.0.0):\n"
+                "    dependenciesMeta:\n"
+                "      bar:\n"
+                f"        injected: {first_value}\n"
+                f"  foo@{base_version}(bar@3.0.0):\n"
+                "    dependenciesMeta:\n"
+                "      bar:\n"
+                f"        injected: {second_value}\n"
+            )
+
+        for section in ("packages", "snapshots"):
+            old = peer_doc(section, "true", "false")
+            swapped = peer_doc(section, "false", "true")
+            for left, right in ((old, swapped), (swapped, old)):
+                classes = self._classify("pnpm-lock.yaml", left, right)
+                assert "major_updates" in classes, (section, classes)
+                assert "unclassified" not in classes, (section, classes)
+            assert self._classify("pnpm-lock.yaml", old, old) == []
+            bumped = peer_doc(section, "true", "false", base_version="1.0.1")
+            assert self._classify("pnpm-lock.yaml", old, bumped) == []
+
+        identity_2 = auto_mode._pnpm_package_meta_identity(
+            "foo@1.0.0(bar@2.0.0)", "1.0.0", "pnpm-peer:(bar@__peer__)"
+        )
+        identity_3 = auto_mode._pnpm_package_meta_identity(
+            "foo@1.0.0(bar@3.0.0)", "1.0.0", "pnpm-peer:(bar@__peer__)"
+        )
+        identity_bump = auto_mode._pnpm_package_meta_identity(
+            "foo@1.0.1(bar@2.0.0)", "1.0.1", "pnpm-peer:(bar@__peer__)"
+        )
+        assert identity_2 != identity_3
+        assert identity_2 == identity_bump
+        key_2 = (
+            "snapshot",
+            "foo",
+            "1.0.0",
+            identity_2,
+            "dependenciesmeta",
+            "bar",
+            "injected",
+        )
+        key_3 = (
+            "snapshot",
+            "foo",
+            "1.0.0",
+            identity_3,
+            "dependenciesmeta",
+            "bar",
+            "injected",
+        )
+        assert auto_mode._meta_values_have_major(
+            {key_2: {"true"}, key_3: {"false"}},
+            {key_2: {"false"}, key_3: {"true"}},
+        )
+        assert not auto_mode._meta_values_have_major(
+            {key_2: {"true"}}, {key_2: {"true"}}
+        )
+
+
+class TestRound51RemediationB:
+    def _classify(self, path, old, new):
+        return auto_mode.classify_boundary(
+            _content_facts(path, old, new), _policy()
+        )
+
+    def _ctx(self):
+        class Ctx:
+            repo = Path(".")
+
+            def repo_info(self):
+                return {
+                    "owner": "owner",
+                    "repo": "repo",
+                    "default_branch": "main",
+                    "slug": "owner/repo",
+                    "host": "github.com",
+                }
+
+        return Ctx()
+
+    def _origin_ledger(self, item_key, motion):
+        return [
+            _job(job_id="j1", item_key=item_key, motion=motion, pr=9),
+            _row("job-end", job_id="j1", outcome="parked"),
+            _row(
+                "park",
+                item_key=item_key,
+                needs="owner",
+                tried="t",
+                recommendation="r",
+                at=T0,
+            ),
+            _row("answer", item_key=item_key, text="proceed", at=T1),
+        ]
+
+    def _select_from_observation(
+        self, effective, observation, tip, ledger, proposal=None
+    ):
+        health = auto_mode.evaluate_main_health(
+            effective,
+            "p" * 40,
+            tip,
+            observation["check_runs"],
+            ledger,
+        )
+        return auto_mode.select_next(
+            effective,
+            health,
+            tip,
+            observation["open_issues"],
+            observation["open_prs"],
+            observation["alerts"],
+            observation["pr_files"],
+            ledger,
+            proposal=proposal,
+            policy_sha="p" * 40,
+            default_branch="main",
+            pr_states=observation.get("pr_states"),
+        )
+
+    def test_round51_b_build_observation_create_proposal_and_alert_origins(
+        self, monkeypatch
+    ):
+        calls = []
+        pr = {
+            "number": 9,
+            "title": "PR 9",
+            "author": "michael-wojcik",
+            "headRefOid": "h" * 40,
+            "baseRefName": "main",
+        }
+        tip = "b" * 40
+        create_key = auto_mode.create_item_key("Original Idea")
+        create_ledger = self._origin_ledger(create_key, "create")
+
+        monkeypatch.setattr(auto_mode, "_gh_base_tip", lambda *a, **k: tip)
+        monkeypatch.setattr(auto_mode, "_fetch_check_runs", lambda *a, **k: [])
+        monkeypatch.setattr(auto_mode, "_fetch_open_issues", lambda *a, **k: [])
+        monkeypatch.setattr(auto_mode, "_fetch_open_prs", lambda *a, **k: [pr])
+        monkeypatch.setattr(
+            auto_mode,
+            "_fetch_pr_files",
+            lambda *a, **k: calls.append(a[3]) or ["package.json"],
+        )
+
+        for motions in (["stack"], ["backlog", "stack"], ["backlog", "stack", "create"]):
+            calls.clear()
+            effective = _policy(motions=motions)
+            policy = {"effective": effective, "policy_sha": "p" * 40}
+            proposal = "Other Proposal" if "create" in motions else None
+            observation = auto_mode.build_observation(
+                self._ctx(), policy, create_ledger, proposal=proposal
+            )
+            assert calls == [9]
+            assert observation["pr_files"] == {9: ["package.json"]}
+            selection = self._select_from_observation(
+                effective, observation, tip, create_ledger, proposal=proposal
+            )
+            assert selection["action"] == "start", selection
+            assert selection["item"]["item_key"] == "pr:9", selection
+            assert selection["item"]["motion"] == "stack", selection
+            assert selection["item"]["pr_number"] == 9, selection
+            assert selection["skipped"] == [], selection
+
+        calls.clear()
+        eligible = _policy(motions=["backlog", "stack", "create"])
+        observation = auto_mode.build_observation(
+            self._ctx(),
+            {"effective": eligible, "policy_sha": "p" * 40},
+            create_ledger,
+            proposal="Original Idea",
+        )
+        assert calls == []
+        assert observation["pr_files"] == {}
+        selection = self._select_from_observation(
+            eligible, observation, tip, create_ledger, proposal="Original Idea"
+        )
+        assert selection["action"] == "start", selection
+        assert selection["item"]["item_key"] == create_key, selection
+        assert selection["item"]["motion"] == "create", selection
+        assert selection["item"]["pr_number"] == 9, selection
+
+        alert = {"id": "1", "source": "dependabot", "title": "D"}
+        alert_key = auto_mode.alert_item_key(alert)
+        assert alert_key is not None
+        alert_ledger = self._origin_ledger(alert_key, "security")
+        monkeypatch.setattr(
+            auto_mode, "_fetch_alerts", lambda *a, **k: [alert]
+        )
+        calls.clear()
+        alert_policy = _policy(motions=["stack"], security_source="alerts")
+        observation = auto_mode.build_observation(
+            self._ctx(),
+            {"effective": alert_policy, "policy_sha": "p" * 40},
+            alert_ledger,
+        )
+        assert calls == [9]
+        assert observation["alerts"] == [alert]
+        assert observation["pr_files"] == {9: ["package.json"]}
+        selection = self._select_from_observation(
+            alert_policy, observation, tip, alert_ledger
+        )
+        assert selection["action"] == "start", selection
+        assert selection["item"]["item_key"] == "pr:9", selection
+        assert selection["item"]["motion"] == "stack", selection
+        assert selection["skipped"] == [], selection
+
+    def test_round51_b_load_policy_live_tip_first_order_and_args(self, monkeypatch):
+        import base64
+
+        tip = "a" * 40
+        blob = "1" * 40
+        calls = []
+
+        def policy_text(cap):
+            return (
+                "schema_version = 1\n"
+                'motions = ["backlog", "stack"]\n'
+                f"open_pr_cap = {cap}\n"
+                'trusted_authors = ["michael-wojcik"]\n'
+                'judges = [".pact/auto-mode.toml"]\n'
+                "boundary_extra_paths = []\n"
+                "rules = []\n"
+                "main_red_local_checks = false\n"
+                "[[checks]]\n"
+                'name = "lint"\n'
+                'run = "true"\n'
+                'paths = ["src/**"]\n'
+            )
+
+        def response(sha, text):
+            return {
+                "sha": sha,
+                "content": base64.b64encode(text.encode("utf-8")).decode("ascii"),
+            }
+
+        def fake_gh(repo, args, **kwargs):
+            calls.append(list(args))
+            if args == ["api", "repos/owner/repo/git/ref/heads/main"]:
+                return {"object": {"sha": tip}}
+            if args == [
+                "api",
+                f"repos/owner/repo/contents/.pact/auto-mode.toml?ref={tip}",
+            ]:
+                return response(blob, policy_text(10))
+            if args == [
+                "api",
+                "repos/owner/repo/contents/.pact/auto-mode.toml?ref=main",
+            ]:
+                return response("f" * 40, policy_text(99))
+            raise AssertionError(args)
+
+        monkeypatch.setattr(auto_mode, "_gh_json", fake_gh)
+        result = auto_mode._load_policy_live(self._ctx())
+        assert result["source"] == "default-branch"
+        assert result["policy_tip"] == tip
+        assert result["policy_sha"] == blob
+        assert result["effective"]["open_pr_cap"] == 10
+        assert calls == [
+            ["api", "repos/owner/repo/git/ref/heads/main"],
+            [
+                "api",
+                f"repos/owner/repo/contents/.pact/auto-mode.toml?ref={tip}",
+            ],
+        ]
+
+    def test_round51_b_yarn_unexpected_indent_fail_closed_cases(self):
+        valid = (
+            "  # comment\n"
+            'foo@^1.0.0:\n'
+            '  version "1.0.0"\n'
+            '  resolved "https://r.example/foo-1.0.0.tgz"\n'
+            '  integrity sha512-abc\n'
+            "  dependencies:\n"
+            '    bar "^1.0.0"\n'
+            "  optionalDependencies:\n"
+            '    baz "^2.0.0"\n'
+            'bar@^2.0.0:\n'
+            '  version "2.0.0"\n'
+        )
+        pairs, bad = auto_mode._parse_yarn_content(valid)
+        assert bad is False
+        assert pairs == {"foo": ["1.0.0"], "bar": ["2.0.0"]}
+        assert self._classify("yarn.lock", valid, valid) == []
+
+        berry = (
+            "__metadata:\n"
+            "  version: 8\n"
+            "  cacheKey: 10c0\n"
+            '"foo@npm:1.0.0":\n'
+            "  version: 1.0.0\n"
+            '  resolution: "foo@npm:1.0.0"\n'
+            "  dependencies:\n"
+            '    bar: "npm:^1.0.0"\n'
+            "  peerDependenciesMeta:\n"
+            "    react:\n"
+            "      optional: true\n"
+            "  checksum: abc\n"
+            "  languageName: node\n"
+            "  linkType: hard\n"
+        )
+        _, bad = auto_mode._parse_yarn_content(berry)
+        assert bad is False
+
+        bad_cases = {
+            "4space-duplicate-version": (
+                'foo@1.0.0:\n'
+                '  version "1.0.0"\n'
+                '    version "2.0.0"\n'
+            ),
+            "mixed-indent-resolved": (
+                'foo@1.0.0:\n'
+                '  version "1.0.0"\n'
+                '   resolved "https://r.example/foo-1.0.0.tgz"\n'
+            ),
+            "4space-integrity": (
+                'foo@1.0.0:\n'
+                '  version "1.0.0"\n'
+                '    integrity sha512-abc\n'
+            ),
+            "unexpected-nested-header": (
+                'foo@1.0.0:\n'
+                '  version "1.0.0"\n'
+                '    dependencies:\n'
+                '      bar: "1.0.0"\n'
+            ),
+        }
+        for label, text in bad_cases.items():
+            _, bad = auto_mode._parse_yarn_content(text)
+            assert bad is True, label
+            classes = self._classify(
+                "yarn.lock", 'foo@1.0.0:\n  version "1.0.0"\n', text
+            )
+            assert "unclassified" in classes, (label, classes)
+
+    def test_round51_b_pnpm_peer_variant_meta_one_sided_and_scope(self):
+        def lock9(body):
+            return "lockfileVersion: '9.0'\n" + body
+
+        def block_doc(first, second, section="packages", meta="dependenciesMeta"):
+            entry = "bar" if meta == "dependenciesMeta" else "react"
+            field = "injected" if meta == "dependenciesMeta" else "optional"
+            return lock9(
+                f"  foo@1.0.0(bar@2.0.0):\n"
+                f"    {meta}:\n"
+                f"      {entry}:\n"
+                f"        {field}: {first}\n"
+                f"  foo@1.0.0(bar@3.0.0):\n"
+                f"    {meta}:\n"
+                f"      {entry}:\n"
+                f"        {field}: {second}\n"
+            ).replace(
+                f"  foo@", f"{section}:\n  foo@", 1
+            )
+
+        def flow_doc(first, second, section="packages"):
+            return lock9(
+                f"{section}:\n"
+                "  foo@1.0.0(bar@2.0.0):\n"
+                f"    peerDependenciesMeta: {{react: {{optional: {first}}}}}\n"
+                "  foo@1.0.0(bar@3.0.0):\n"
+                f"    peerDependenciesMeta: {{react: {{optional: {second}}}}}\n"
+            )
+
+        for section in ("packages", "snapshots"):
+            for builder in (block_doc, flow_doc):
+                old = builder("true", "false", section=section)
+                swapped = builder("false", "true", section=section)
+                for left, right in ((old, swapped), (swapped, old)):
+                    classes = self._classify("pnpm-lock.yaml", left, right)
+                    assert "major_updates" in classes, (section, classes)
+                    assert "unclassified" not in classes, (section, classes)
+                assert self._classify("pnpm-lock.yaml", old, old) == []
+
+                first_only = builder("false", "false", section=section)
+                second_only = builder("true", "true", section=section)
+                for changed in (first_only, second_only):
+                    for left, right in ((old, changed), (changed, old)):
+                        classes = self._classify("pnpm-lock.yaml", left, right)
+                        assert "major_updates" in classes, (
+                            section, classes
+                        )
+                        assert "unclassified" not in classes, (
+                            section, classes
+                        )
+
+        both_old = lock9(
+            "packages:\n"
+            "  foo@1.0.0(bar@2.0.0):\n"
+            "    dependenciesMeta: {bar: {injected: true}}\n"
+            "  foo@1.0.0(bar@3.0.0):\n"
+            "    dependenciesMeta: {bar: {injected: false}}\n"
+            "snapshots:\n"
+            "  foo@1.0.0(bar@2.0.0):\n"
+            "    dependenciesMeta: {bar: {injected: true}}\n"
+            "  foo@1.0.0(bar@3.0.0):\n"
+            "    dependenciesMeta: {bar: {injected: false}}\n"
+        )
+        both_package_changed = both_old.replace(
+            "  foo@1.0.0(bar@2.0.0):\n"
+            "    dependenciesMeta: {bar: {injected: true}}\n"
+            "  foo@1.0.0(bar@3.0.0):\n"
+            "    dependenciesMeta: {bar: {injected: false}}\n"
+            "snapshots:",
+            "  foo@1.0.0(bar@2.0.0):\n"
+            "    dependenciesMeta: {bar: {injected: false}}\n"
+            "  foo@1.0.0(bar@3.0.0):\n"
+            "    dependenciesMeta: {bar: {injected: false}}\n"
+            "snapshots:",
+            1,
+        )
+        assert self._classify("pnpm-lock.yaml", both_old, both_old) == []
+        for left, right in (
+            (both_old, both_package_changed),
+            (both_package_changed, both_old),
+        ):
+            classes = self._classify("pnpm-lock.yaml", left, right)
+            assert "major_updates" in classes, classes
+            assert "unclassified" not in classes, classes
+
+        identity_2 = auto_mode._pnpm_package_meta_identity(
+            "foo@1.0.0(bar@2.0.0)", "1.0.0", "pnpm-peer:(bar@__peer__)"
+        )
+        identity_3 = auto_mode._pnpm_package_meta_identity(
+            "foo@1.0.0(bar@3.0.0)", "1.0.0", "pnpm-peer:(bar@__peer__)"
+        )
+        assert identity_2 != identity_3
+        key_2 = (
+            "package",
+            "foo",
+            "1.0.0",
+            identity_2,
+            "dependenciesmeta",
+            "bar",
+            "injected",
+        )
+        key_3 = (
+            "package",
+            "foo",
+            "1.0.0",
+            identity_3,
+            "dependenciesmeta",
+            "bar",
+            "injected",
+        )
+        assert auto_mode._meta_values_have_major(
+            {key_2: {"true"}, key_3: {"false"}},
+            {key_2: {"false"}, key_3: {"false"}},
+        ) is True
+        assert auto_mode._meta_values_have_major(
+            {key_2: {"true"}, key_3: {"false"}},
+            {key_2: {"true"}, key_3: {"true"}},
+        ) is True
+        assert auto_mode._meta_values_have_major(
+            {key_2: {"true"}, key_3: {"false"}},
+            {key_2: {"true"}, key_3: {"false"}},
+        ) is False

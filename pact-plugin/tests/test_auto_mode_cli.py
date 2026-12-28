@@ -184,10 +184,11 @@ def _state(main_sha, api_extra=None, **overrides):
 
 def _live_policy_api(repo, policy_text=None):
     """Fake gh contents API entry for reading the live policy from main."""
+    main_tip = _git_out(repo, "rev-parse", "main")
     main_blob = _git_out(repo, "rev-parse", "main:.pact/auto-mode.toml")
     text = policy_text if policy_text is not None else _policy_text()
     return {
-        "repos/owner/repo/contents/.pact/auto-mode.toml?ref=main": {
+        f"repos/owner/repo/contents/.pact/auto-mode.toml?ref={main_tip}": {
             "sha": main_blob,
             "content": base64.b64encode(text.encode("utf-8")).decode("ascii"),
         }
@@ -284,7 +285,7 @@ class TestPolicyReads:
         state = _state(
             main_sha,
             api_extra={
-                "repos/owner/repo/contents/.pact/auto-mode.toml?ref=main": contents,
+                f"repos/owner/repo/contents/.pact/auto-mode.toml?ref={main_sha}": contents,
             },
         )
         h = Harness(tmp_path, repo, state)
@@ -385,7 +386,7 @@ class TestPolicyReads:
         state = _state(
             main_sha,
             api_extra={
-                "repos/owner/repo/contents/.pact/auto-mode.toml?ref=release/main": contents,
+                f"repos/owner/repo/contents/.pact/auto-mode.toml?ref={main_sha}": contents,
                 "repos/owner/repo/git/ref/heads/release/main": {
                     "object": {"sha": main_sha}
                 },
@@ -400,6 +401,45 @@ class TestPolicyReads:
         assert proc.returncode == 0, (proc.stdout, proc.stderr)
         assert payload["source"] == "default-branch"
         assert payload["policy_sha"] == blob
+
+    def test_live_policy_resolves_tip_before_fetching_contents_at_tip(self, tmp_path):
+        repo, main_sha = _setup_repo(tmp_path)
+        main_blob = _git_out(repo, "rev-parse", "main:.pact/auto-mode.toml")
+        right = {
+            "sha": main_blob,
+            "content": base64.b64encode(
+                _policy_text(open_pr_cap=10).encode("utf-8")
+            ).decode("ascii"),
+        }
+        wrong = {
+            "sha": "f" * 40,
+            "content": base64.b64encode(
+                _policy_text(open_pr_cap=99).encode("utf-8")
+            ).decode("ascii"),
+        }
+        state = _state(
+            main_sha,
+            api_extra={
+                "repos/owner/repo/contents/.pact/auto-mode.toml?ref=main": wrong,
+                f"repos/owner/repo/contents/.pact/auto-mode.toml?ref={main_sha}": right,
+            },
+        )
+        h = Harness(tmp_path, repo, state)
+        proc, payload = h.run("policy", policy_ref=False)
+        assert proc.returncode == 0, proc.stderr
+        assert payload["policy_sha"] == main_blob
+        assert payload["policy_tip"] == main_sha
+        assert payload["effective"]["open_pr_cap"] == 10
+        log = h.gh_log()
+        ref_idx = log.index(["api", "repos/owner/repo/git/ref/heads/main"])
+        contents_idx = log.index(
+            ["api", f"repos/owner/repo/contents/.pact/auto-mode.toml?ref={main_sha}"]
+        )
+        assert ref_idx < contents_idx
+        assert not any(
+            entry[:2] == ["api", "repos/owner/repo/contents/.pact/auto-mode.toml?ref=main"]
+            for entry in log
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -3637,7 +3677,7 @@ class TestLivePolicyReadFailures:
             state = _state(
                 main_sha,
                 api_extra={
-                    "repos/owner/repo/contents/.pact/auto-mode.toml?ref=main": contents
+                    f"repos/owner/repo/contents/.pact/auto-mode.toml?ref={main_sha}": contents
                 },
             )
             h = Harness(tmp_path, repo, state)
@@ -5812,3 +5852,98 @@ class TestRound50RemediationB:
         assert proc.returncode == 0, (proc.stdout, proc.stderr)
         assert payload["source"] == "ref:main", payload
         assert h.gh_log() == [], h.gh_log()
+
+
+class TestRound51RemediationB:
+    def _seed_ledger(self, h, rows):
+        h.state_dir.mkdir(parents=True, exist_ok=True)
+        (h.state_dir / "ledger.jsonl").write_text(
+            "".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8"
+        )
+
+    def _pr_entry(self, number, head_sha, base_sha):
+        return {
+            "number": number,
+            "title": f"PR {number}",
+            "author": {"login": "michael-wojcik"},
+            "labels": [],
+            "headRefOid": head_sha,
+            "baseRefOid": base_sha,
+            "headRefName": f"auto-mode/{number}",
+            "baseRefName": "main",
+        }
+
+    def test_round51_b_select_cli_fetches_answered_ineligible_origin_files(
+        self, tmp_path
+    ):
+        at = "2026-12-26T00:00:00Z"
+        files_key = "repos/owner/repo/pulls/9/files?per_page=100&page=1"
+        for index, motions in enumerate(('["stack"]', '["backlog", "stack"]')):
+            case = tmp_path / f"case{index}"
+            case.mkdir()
+            repo, main_sha = _setup_repo(
+                case, _policy_text(motions=motions)
+            )
+            pr = self._pr_entry(9, "h" * 40, main_sha)
+            state = _state(
+                main_sha,
+                api_extra={files_key: [{"filename": "package.json"}]},
+                pr_list=[pr],
+            )
+            h = Harness(case, repo, state)
+            self._seed_ledger(
+                h,
+                [
+                    {
+                        "v": 1,
+                        "event": "job",
+                        "at": at,
+                        "job_id": "j1",
+                        "run_id": "r1",
+                        "item_key": "climb:perf",
+                        "motion": "climb",
+                        "title": "Perf",
+                        "opens_pr": True,
+                        "stage": "planned",
+                        "branch": None,
+                        "worktree": None,
+                        "plan_path": None,
+                        "pr": 9,
+                        "head_sha": None,
+                        "base_sha": None,
+                    },
+                    {
+                        "v": 1,
+                        "event": "job-end",
+                        "at": at,
+                        "job_id": "j1",
+                        "outcome": "parked",
+                    },
+                    {
+                        "v": 1,
+                        "event": "park",
+                        "at": at,
+                        "item_key": "climb:perf",
+                        "needs": "owner",
+                        "tried": "t",
+                        "recommendation": "r",
+                    },
+                    {
+                        "v": 1,
+                        "event": "answer",
+                        "at": at,
+                        "item_key": "climb:perf",
+                        "text": "proceed",
+                    },
+                ],
+            )
+            proc, payload = h.run("select")
+            assert proc.returncode == 0, (proc.stdout, proc.stderr)
+            assert payload["action"] == "start", payload
+            assert payload["item"]["item_key"] == "pr:9", payload
+            assert payload["item"]["motion"] == "stack", payload
+            assert payload["item"]["pr_number"] == 9, payload
+            assert payload.get("skipped", []) == [], payload
+            assert any(
+                entry[:2] == ["api", files_key] for entry in h.gh_log()
+            ), h.gh_log()

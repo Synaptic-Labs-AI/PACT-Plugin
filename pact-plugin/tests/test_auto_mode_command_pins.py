@@ -2384,14 +2384,15 @@ class TestRound36CommandPins:
 
 
 ROUND50_STEP7_INTERCEPTION = (
-    "Stop orchestrate or comPACT before its terminal peer-review invocation — and "
-    "stop orchestrate before its completion/backlog step, whose backlog status write "
-    "targets an item id auto-mode never defines — then continue at step 8: step 8 "
-    "governs peer-review and the first publish."
+    "Stop orchestrate or comPACT before any workflow backlog boundary write — skip the "
+    "before-start and completion backlog writes, which target an item id auto-mode "
+    "never defines, and continue the workflow — and stop before its terminal "
+    "peer-review invocation; then continue at step 8: step 8 governs peer-review and "
+    "the first publish."
 )
 ROUND50_STEP8_INTERCEPTION = (
     "**Step 8 owns peer-review and the first publish.** Never let orchestrate or "
-    "comPACT start peer-review, and never run orchestrate's completion/backlog step."
+    "comPACT start peer-review, and never run any workflow backlog boundary write."
 )
 ROUND50_ROW7_ANSWER = (
     '**"Yes, create PR"** → continue at step 8; do not start peer-review from comPACT.'
@@ -2483,3 +2484,137 @@ class TestRound50CommandPins:
         problems = _round50_interception_violations(mutated)
         assert "row 7 does not route to step 8 / forbid comPACT peer-review" in problems
         assert "old row 7 invoke peer-review answer present" in problems
+
+
+ROUND51_STEP6_HEARTBEAT = (
+    'Run `python3 "{plugin_root}/scripts/auto_mode.py" heartbeat --token <t>` before '
+    "starting plan-mode and again after plan-mode finishes, so the 3-hour lease stays "
+    "refreshed while plan-mode runs."
+)
+ROUND51_STEP7_HEARTBEAT = (
+    'Run `python3 "{plugin_root}/scripts/auto_mode.py" heartbeat --token <t>` before '
+    "starting orchestrate or comPACT and again after the workflow stops, so the 3-hour "
+    "lease stays refreshed while it runs."
+)
+ROUND51_STEP8_HEARTBEAT = (
+    'Run `python3 "{plugin_root}/scripts/auto_mode.py" heartbeat --token <t>` before '
+    "and after each peer-review run, so the 3-hour lease stays refreshed while "
+    "peer-review runs."
+)
+ROUND51_OLD_STEP7_CLAUSES = (
+    "stop orchestrate before its completion/backlog step",
+    "whose backlog status write targets an item id auto-mode never defines",
+)
+ROUND51_OLD_STEP8_CLAUSE = "never run orchestrate's completion/backlog step"
+
+
+def _round51_prose_violations(text: str) -> list[str]:
+    problems: list[str] = []
+    step6 = _numbered_step(text, 6)
+    step7 = _numbered_step(text, 7)
+    step8 = _numbered_step(text, 8)
+    for label, sentence, block in (
+        ("step 6 heartbeat", ROUND51_STEP6_HEARTBEAT, step6),
+        ("step 7 heartbeat", ROUND51_STEP7_HEARTBEAT, step7),
+        ("step 8 heartbeat", ROUND51_STEP8_HEARTBEAT, step8),
+    ):
+        if sentence not in block:
+            problems.append(f"{label} sentence missing")
+        if text.count(sentence) != 1:
+            problems.append(f"{label} sentence missing or repeated")
+    if (
+        "Never let orchestrate or comPACT start peer-review, and never run any "
+        "workflow backlog boundary write."
+    ) not in step8:
+        problems.append("step 8 all-workflow backlog boundary write ban missing")
+    if "before any workflow backlog boundary write" not in step7:
+        problems.append("step 7 all-workflow backlog boundary write stop missing")
+    if "skip the before-start and completion backlog writes" not in step7:
+        problems.append("step 7 before-start and completion backlog skip missing")
+    for old in ROUND51_OLD_STEP7_CLAUSES:
+        if old in text:
+            problems.append("old step 7 completion/backlog wording present")
+    if ROUND51_OLD_STEP8_CLAUSE in text:
+        problems.append("old step 8 completion/backlog wording present")
+    peer_review_read = "Read `{plugin_root}/commands/peer-review.md`"
+    if (
+        ROUND51_STEP8_HEARTBEAT in step8
+        and peer_review_read in step8
+        and step8.index(ROUND51_STEP8_HEARTBEAT)
+        > step8.index(peer_review_read)
+    ):
+        problems.append(
+            "step 8 heartbeat does not precede the peer-review read"
+        )
+    return problems
+
+
+class TestRound51CommandPins:
+    def test_round51_heartbeats_and_all_backlog_interception_are_pinned(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        assert _round51_prose_violations(text) == []
+
+    def test_deleting_round51_step6_heartbeat_reds(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace(ROUND51_STEP6_HEARTBEAT, "", 1)
+        assert mutated != text
+        problems = _round51_prose_violations(mutated)
+        assert "step 6 heartbeat sentence missing" in problems
+        assert "step 6 heartbeat sentence missing or repeated" in problems
+
+    def test_deleting_round51_step7_heartbeat_reds(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace(ROUND51_STEP7_HEARTBEAT, "", 1)
+        assert mutated != text
+        problems = _round51_prose_violations(mutated)
+        assert "step 7 heartbeat sentence missing" in problems
+        assert "step 7 heartbeat sentence missing or repeated" in problems
+
+    def test_deleting_round51_step8_heartbeat_reds(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace(ROUND51_STEP8_HEARTBEAT, "", 1)
+        assert mutated != text
+        problems = _round51_prose_violations(mutated)
+        assert "step 8 heartbeat sentence missing" in problems
+        assert "step 8 heartbeat sentence missing or repeated" in problems
+
+    def test_reordering_round51_step8_heartbeat_reds(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        moved = text.replace(ROUND51_STEP8_HEARTBEAT + " ", "", 1)
+        assert moved != text
+        marker = "Read `{plugin_root}/commands/peer-review.md`"
+        lines = moved.splitlines()
+        for index, line in enumerate(lines):
+            if line.startswith("8. **peer-review, publish, then gate.**") and marker in line:
+                lines[index] = line.replace(
+                    marker, marker + " " + ROUND51_STEP8_HEARTBEAT, 1
+                )
+                break
+        mutated = "\n".join(lines) + "\n"
+        assert "step 8 heartbeat does not precede the peer-review read" in (
+            _round51_prose_violations(mutated)
+        )
+
+    def test_restoring_old_step8_completion_backlog_clause_reds(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace(
+            "never run any workflow backlog boundary write",
+            "never run orchestrate's completion/backlog step",
+            1,
+        )
+        assert mutated != text
+        problems = _round51_prose_violations(mutated)
+        assert "step 8 all-workflow backlog boundary write ban missing" in problems
+        assert "old step 8 completion/backlog wording present" in problems
+
+    def test_deleting_round51_step7_backlog_interception_reds(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace(
+            "Stop orchestrate or comPACT before any workflow backlog boundary write",
+            "Stop orchestrate or comPACT before peer-review",
+            1,
+        )
+        assert mutated != text
+        problems = _round51_prose_violations(mutated)
+        assert "step 7 all-workflow backlog boundary write stop missing" in problems
+        assert "step 7 before-start and completion backlog skip missing" not in problems

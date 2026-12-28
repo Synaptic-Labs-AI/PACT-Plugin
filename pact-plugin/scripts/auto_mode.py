@@ -1191,11 +1191,23 @@ def _load_policy_live(ctx: "Context") -> dict:
     except FactError as exc:
         raise FactError("policy_unreadable", f"repository/default branch unresolved: {exc}")
     owner, name, branch = info["owner"], info["repo"], info["default_branch"]
+    ref_data = _gh_json(
+        ctx.repo,
+        ["api", f"repos/{owner}/{name}/git/ref/heads/{quote(branch, safe='/')}"],
+        code="policy_unreadable",
+        timeout=30,
+    )
+    tip = None
+    if isinstance(ref_data, dict) and isinstance(ref_data.get("object"), dict):
+        tip = ref_data["object"].get("sha")
+    if not _is_sha(tip):
+        raise FactError("policy_unreadable", "default-branch tip sha could not be resolved")
+    tip = tip.lower()
     contents = _gh_json(
         ctx.repo,
         [
             "api",
-            f"repos/{owner}/{name}/contents/{PINNED_POLICY_PATH}?ref={quote(branch, safe='/')}",
+            f"repos/{owner}/{name}/contents/{PINNED_POLICY_PATH}?ref={quote(tip, safe='')}",
         ],
         code="policy_unreadable",
         timeout=30,
@@ -1213,18 +1225,7 @@ def _load_policy_live(ctx: "Context") -> dict:
         text = raw.decode("utf-8")
     except Exception as exc:  # noqa: BLE001 - any decode failure is unreadable policy
         raise FactError("policy_unreadable", f"policy content could not be decoded: {exc}")
-    ref_data = _gh_json(
-        ctx.repo,
-        ["api", f"repos/{owner}/{name}/git/ref/heads/{quote(branch, safe='/')}"],
-        code="policy_unreadable",
-        timeout=30,
-    )
-    tip = None
-    if isinstance(ref_data, dict) and isinstance(ref_data.get("object"), dict):
-        tip = ref_data["object"].get("sha")
-    if not _is_sha(tip):
-        raise FactError("policy_unreadable", "default-branch tip sha could not be resolved")
-    return _parse_and_validate_policy(text, policy_sha.lower(), tip.lower(), "default-branch")
+    return _parse_and_validate_policy(text, policy_sha.lower(), tip, "default-branch")
 
 
 def _load_policy_ref(ctx: "Context", ref: str) -> dict:
@@ -2135,8 +2136,91 @@ def _fetch_alerts(repo: Path, owner: str, name: str) -> list[dict]:
     return dependabot + scanning
 
 
+def _pr_origin_item_keys(ledger: list[dict], number: int) -> set[str]:
+    keys: set[str] = set()
+    for row in ledger:
+        if row.get("event") != "job" or row.get("pr") != number:
+            continue
+        key = row.get("item_key")
+        if isinstance(key, str):
+            keys.add(key)
+    return keys
+
+
+def _origin_item_eligible(
+    item_key: str,
+    policy: dict,
+    main_health: dict,
+    default_tip: str | None,
+    *,
+    create_enabled: bool,
+    proposal_norm: str,
+    open_alert_keys: set[str],
+) -> bool:
+    if item_key.startswith("create:"):
+        return (
+            create_enabled
+            and bool(proposal_norm)
+            and create_item_key(proposal_norm) == item_key
+        )
+    if item_key.startswith("main-red:"):
+        if "main-red" not in policy["motions"]:
+            return False
+        if main_health.get("state") != "red":
+            return False
+        tip = main_health.get("tip") or default_tip
+        return item_key == f"main-red:{tip}"
+    if item_key.startswith("climb:"):
+        if "climb" not in policy["motions"]:
+            return False
+        return item_key in {
+            f"climb:{target.get('id')}"
+            for target in (policy.get("climb_targets") or [])
+        }
+    if item_key.startswith("security:alert:"):
+        return (
+            "security" in policy["motions"]
+            and policy.get("security_source") == "alerts"
+            and item_key in open_alert_keys
+        )
+    return True
+
+
+def _pr_origin_answered_ineligible(
+    ledger: list[dict],
+    number: int,
+    *,
+    policy: dict,
+    main_health: dict,
+    default_tip: str | None,
+    create_enabled: bool,
+    proposal_norm: str,
+    open_alert_keys: set[str],
+) -> bool:
+    for key in _pr_origin_item_keys(ledger, number):
+        if key.startswith(("issue:", "pr:")):
+            continue
+        if not parked_answered(key, ledger):
+            continue
+        if not _origin_item_eligible(
+            key,
+            policy,
+            main_health,
+            default_tip,
+            create_enabled=create_enabled,
+            proposal_norm=proposal_norm,
+            open_alert_keys=open_alert_keys,
+        ):
+            return True
+    return False
+
+
 def build_observation(
-    ctx: "Context", policy: dict, ledger: list[dict], include_pr_files: bool = True
+    ctx: "Context",
+    policy: dict,
+    ledger: list[dict],
+    include_pr_files: bool = True,
+    proposal: str | None = None,
 ) -> dict:
     info = ctx.repo_info()
     owner, name, branch = info["owner"], info["repo"], info["default_branch"]
@@ -2184,6 +2268,8 @@ def build_observation(
                 pr_states[number] = "UNKNOWN"
     observation["pr_states"] = pr_states
     effective = policy["effective"]
+    if effective["security_source"] == "alerts":
+        observation["alerts"] = _fetch_alerts(ctx.repo, owner, name)
     if include_pr_files and (
         "stack" in effective["motions"] or "backlog" in effective["motions"]
     ):
@@ -2194,8 +2280,34 @@ def build_observation(
                 ledger, observation["open_prs"], tip, policy["policy_sha"], branch
             )["stale"]
         }
+        create_enabled = "create" in effective["motions"]
+        proposal_norm = normalize_title(proposal) if isinstance(proposal, str) else ""
+        open_alert_keys = {
+            key
+            for key in (alert_item_key(alert) for alert in observation["alerts"])
+            if key is not None
+        }
+        observation_health = evaluate_main_health(
+            effective,
+            policy["policy_sha"],
+            tip,
+            observation["check_runs"],
+            ledger,
+        )
         retryable_owned = set(stale_owned) | {
-            number for number in owned if parked_answered(f"pr:{number}", ledger)
+            number
+            for number in owned
+            if parked_answered(f"pr:{number}", ledger)
+            or _pr_origin_answered_ineligible(
+                ledger,
+                number,
+                policy=effective,
+                main_health=observation_health,
+                default_tip=tip,
+                create_enabled=create_enabled,
+                proposal_norm=proposal_norm,
+                open_alert_keys=open_alert_keys,
+            )
         }
         trusted = {author.lower() for author in effective["trusted_authors"]}
         pr_files: dict[int, list[str]] = {}
@@ -2215,8 +2327,6 @@ def build_observation(
                 continue
             pr_files[number] = _fetch_pr_files(ctx.repo, owner, name, number)
         observation["pr_files"] = pr_files
-    if effective["security_source"] == "alerts":
-        observation["alerts"] = _fetch_alerts(ctx.repo, owner, name)
     return observation
 
 
@@ -2452,14 +2562,7 @@ def select_next(
     stale_prs = {entry["pr"] for entry in gate_state["stale"]}
 
     def pr_origin_item_keys(number: int) -> set[str]:
-        keys: set[str] = set()
-        for row in ledger:
-            if row.get("event") != "job" or row.get("pr") != number:
-                continue
-            key = row.get("item_key")
-            if isinstance(key, str):
-                keys.add(key)
-        return keys
+        return _pr_origin_item_keys(ledger, number)
 
     def pr_origin_parked_unanswered(number: int) -> bool:
         return any(
@@ -2468,33 +2571,15 @@ def select_next(
         )
 
     def origin_item_eligible(item_key: str) -> bool:
-        if item_key.startswith("create:"):
-            return (
-                create_enabled
-                and bool(proposal_norm)
-                and create_item_key(proposal_norm) == item_key
-            )
-        if item_key.startswith("main-red:"):
-            if "main-red" not in policy["motions"]:
-                return False
-            if main_health.get("state") != "red":
-                return False
-            tip = main_health.get("tip") or default_tip
-            return item_key == f"main-red:{tip}"
-        if item_key.startswith("climb:"):
-            if "climb" not in policy["motions"]:
-                return False
-            return item_key in {
-                f"climb:{target.get('id')}"
-                for target in (policy.get("climb_targets") or [])
-            }
-        if item_key.startswith("security:alert:"):
-            return (
-                "security" in policy["motions"]
-                and policy.get("security_source") == "alerts"
-                and item_key in open_alert_keys
-            )
-        return True
+        return _origin_item_eligible(
+            item_key,
+            policy,
+            main_health,
+            default_tip,
+            create_enabled=create_enabled,
+            proposal_norm=proposal_norm,
+            open_alert_keys=open_alert_keys,
+        )
 
     def pr_origin_parked_answered(number: int) -> bool:
         return any(
@@ -2505,11 +2590,15 @@ def select_next(
         )
 
     def pr_origin_answered_ineligible(number: int) -> bool:
-        return any(
-            not key.startswith(("issue:", "pr:"))
-            and parked_answered(key, ledger)
-            and not origin_item_eligible(key)
-            for key in pr_origin_item_keys(number)
+        return _pr_origin_answered_ineligible(
+            ledger,
+            number,
+            policy=policy,
+            main_health=main_health,
+            default_tip=default_tip,
+            create_enabled=create_enabled,
+            proposal_norm=proposal_norm,
+            open_alert_keys=open_alert_keys,
         )
 
     def owned_open_pr_for_item(item_key: str) -> int | None:
@@ -4788,9 +4877,10 @@ class _DependencyPairs(dict):
         value: str,
         *,
         version: str | None = None,
+        descriptor: str = "",
     ) -> None:
         if scope in ("package", "snapshot"):
-            key = (scope, owner, version, section, entry, field)
+            key = (scope, owner, version, descriptor, section, entry, field)
         else:
             key = (scope, owner, section, entry, field)
         self.meta_values.setdefault(key, set()).add(value)
@@ -6164,11 +6254,15 @@ def _meta_values_have_major(old_meta_values, new_meta_values) -> bool:
         for key, values in (meta or {}).items():
             if (
                 isinstance(key, tuple)
-                and len(key) == 6
+                and len(key) in (6, 7)
                 and key[0] in ("package", "snapshot")
             ):
-                scope, owner, version, section, entry, field = key
-                package.setdefault((scope, owner), {}).setdefault(
+                if len(key) == 7:
+                    scope, owner, version, descriptor, section, entry, field = key
+                else:
+                    scope, owner, version, section, entry, field = key
+                    descriptor = ""
+                package.setdefault((scope, owner, descriptor), {}).setdefault(
                     version, {}
                 )[(section, entry, field)] = set(values or ())
             else:
@@ -7781,6 +7875,7 @@ def _parse_yarn_content(text: str):
     }
     header_indent = None
     metadata_indent = None
+    nested_indent = None
 
     def finish():
         nonlocal bad
@@ -7821,6 +7916,10 @@ def _parse_yarn_content(text: str):
             continue
         if metadata_indent is not None and indent <= metadata_indent:
             metadata_indent = None
+        if nested_indent is not None and indent > nested_indent:
+            continue
+        if nested_indent is not None and indent <= nested_indent:
+            nested_indent = None
         if stripped in ("integrity:", "checksum:"):
             bad = True
             continue
@@ -7837,9 +7936,13 @@ def _parse_yarn_content(text: str):
                 "dependenciesMeta",
                 "peerDependenciesMeta",
             )
-            if is_nested or (
-                header_indent is not None and indent > header_indent
-            ):
+            if is_nested:
+                if state["name"] is not None and indent != state["indent"] + 2:
+                    bad = True
+                nested_indent = indent
+                continue
+            if header_indent is not None and indent > header_indent:
+                bad = True
                 continue
             finish()
             header_indent = indent
@@ -7855,6 +7958,7 @@ def _parse_yarn_content(text: str):
             bad = True
             continue
         if indent != state["indent"] + 2:
+            bad = True
             continue
         resolved_match = _YARN_RESOLVED_RE.match(stripped)
         berry_resolution_match = _YARN_BERRY_RESOLUTION_RE.match(stripped)
@@ -8910,6 +9014,7 @@ def _record_pnpm_meta_entry_flow(
     raw: str,
     *,
     version: str | None = None,
+    descriptor: str = "",
 ) -> bool:
     fields = _pnpm_flow_map_raw_entries(raw)
     if fields is None:
@@ -8923,6 +9028,7 @@ def _record_pnpm_meta_entry_flow(
             field,
             _pnpm_meta_scalar_text(field_raw),
             version=version,
+            descriptor=descriptor,
         )
     return True
 
@@ -8936,11 +9042,19 @@ def _record_pnpm_meta_entry_value(
     raw: str,
     *,
     version: str | None = None,
+    descriptor: str = "",
 ) -> bool:
     stripped = raw.strip()
     if stripped.startswith("{"):
         return _record_pnpm_meta_entry_flow(
-            pairs, scope, owner, section, entry, stripped, version=version
+            pairs,
+            scope,
+            owner,
+            section,
+            entry,
+            stripped,
+            version=version,
+            descriptor=descriptor,
         )
     pairs.record_meta(
         scope,
@@ -8950,12 +9064,45 @@ def _record_pnpm_meta_entry_value(
         "",
         _pnpm_meta_scalar_text(stripped),
         version=version,
+        descriptor=descriptor,
     )
     return True
 
 
 def _pnpm_meta_scope(section: str | None) -> str:
     return "snapshot" if section == "snapshots" else "package"
+
+
+def _pnpm_package_meta_identity(key: str, version, descriptor_source) -> str:
+    """Descriptor identity for pnpm package/snapshot meta grouping."""
+    raw = _strip_pnpm_quotes(key)
+    text = raw[1:] if raw.startswith("/") else raw
+    raw_version = None
+    if text.startswith("@"):
+        slash = text.find("/")
+        if slash > 1:
+            rest = text[slash + 1 :]
+            candidates = [
+                pos for pos in (rest.find("/"), rest.find("@")) if pos != -1
+            ]
+            if candidates:
+                raw_version = rest[min(candidates) + 1 :]
+    else:
+        slash_at = text.find("/")
+        at_index = text.find("@")
+        if slash_at != -1 and (at_index == -1 or slash_at < at_index):
+            raw_version = text[slash_at + 1 :]
+        elif at_index != -1:
+            raw_version = text[at_index + 1 :]
+    source = descriptor_source or ""
+    if isinstance(raw_version, str):
+        base_text = _pnpm_strip_peer_suffix(raw_version)
+        if base_text and raw_version.startswith(base_text):
+            suffix = raw_version[len(base_text) :]
+            if suffix:
+                canonical = _canonical_lock_source(suffix) or suffix
+                return f"{source}|{canonical}" if source else canonical
+    return source
 
 
 def _record_pnpm_meta_direct_flow(
@@ -8966,6 +9113,7 @@ def _record_pnpm_meta_direct_flow(
     *,
     scope: str = "package",
     version: str | None = None,
+    descriptor: str = "",
 ) -> bool:
     entries = _pnpm_flow_map_raw_entries(raw)
     if entries is None:
@@ -8973,7 +9121,14 @@ def _record_pnpm_meta_direct_flow(
     for entry, raw_value in entries.items():
         if raw_value.startswith("{"):
             if not _record_pnpm_meta_entry_flow(
-                pairs, scope, owner, section, entry, raw_value, version=version
+                pairs,
+                scope,
+                owner,
+                section,
+                entry,
+                raw_value,
+                version=version,
+                descriptor=descriptor,
             ):
                 return False
         else:
@@ -8985,6 +9140,7 @@ def _record_pnpm_meta_direct_flow(
                 "",
                 _pnpm_meta_scalar_text(raw_value),
                 version=version,
+                descriptor=descriptor,
             )
     return True
 
@@ -9378,7 +9534,7 @@ def _parse_pnpm_content(text: str):
         nonlocal package_block_key, package_meta_current_entry
         finish_package_block()
         if current is not None:
-            name, version, _indent, provided = current
+            name, version, _indent, provided, _descriptor = current
             if current_key:
                 pairs.edges.setdefault(current_key, {})
             if name is not None:
@@ -10348,7 +10504,13 @@ def _parse_pnpm_content(text: str):
                     descriptor_provided = version is not None or not malformed
                 finish_package()
                 package_indent = indent
-                current = [name, version, indent, descriptor_provided]
+                current = [
+                    name,
+                    version,
+                    indent,
+                    descriptor_provided,
+                    _pnpm_package_meta_identity(key, version, descriptor_source),
+                ]
                 current_key = key
                 current_sources = (
                     [descriptor_source] if descriptor_source else []
@@ -10381,7 +10543,15 @@ def _parse_pnpm_content(text: str):
                         package_entry_seen.add(entry_key)
                     finish_package()
                     package_indent = indent
-                    current = [name, version, indent, True]
+                    current = [
+                        name,
+                        version,
+                        indent,
+                        True,
+                        _pnpm_package_meta_identity(
+                            inline_key, version, descriptor_source
+                        ),
+                    ]
                     current_key = _strip_pnpm_quotes(inline_key)
                     current_sources = (
                         [descriptor_source] if descriptor_source else []
@@ -10407,7 +10577,15 @@ def _parse_pnpm_content(text: str):
                                 package_entry_seen.add(entry_key)
                             finish_package()
                             package_indent = indent
-                            current = [name, version, indent, True]
+                            current = [
+                                name,
+                                version,
+                                indent,
+                                True,
+                                _pnpm_package_meta_identity(
+                                    inline_key, version, descriptor_source
+                                ),
+                            ]
                             current_key = _strip_pnpm_quotes(inline_key)
                             current_sources = (
                                 [descriptor_source] if descriptor_source else []
@@ -10447,6 +10625,7 @@ def _parse_pnpm_content(text: str):
                     elif key in _PNPM_PACKAGE_META_BLOCK_FIELDS:
                         owner = current[0] if current and current[0] else ""
                         version = current[1] if current and current[1] else None
+                        descriptor = current[4] if current else ""
                         scope = _pnpm_meta_scope(section)
                         if value.startswith("{"):
                             if not _record_pnpm_meta_direct_flow(
@@ -10456,6 +10635,7 @@ def _parse_pnpm_content(text: str):
                                 value,
                                 scope=scope,
                                 version=version,
+                                descriptor=descriptor,
                             ):
                                 bad = True
                         elif value:
@@ -10467,6 +10647,7 @@ def _parse_pnpm_content(text: str):
                                 "",
                                 _pnpm_meta_scalar_text(value),
                                 version=version,
+                                descriptor=descriptor,
                             )
                         else:
                             bad = True
@@ -10511,6 +10692,7 @@ def _parse_pnpm_content(text: str):
                         package_meta_current_entry = entry_key
                         owner = current[0] if current and current[0] else ""
                         version = current[1] if current and current[1] else None
+                        descriptor = current[4] if current else ""
                         scope = _pnpm_meta_scope(section)
                         if not _record_pnpm_meta_entry_value(
                             pairs,
@@ -10520,6 +10702,7 @@ def _parse_pnpm_content(text: str):
                             entry_key,
                             value,
                             version=version,
+                            descriptor=descriptor,
                         ):
                             bad = True
                     continue
@@ -10539,6 +10722,7 @@ def _parse_pnpm_content(text: str):
                         package_meta_children_seen.add(child_key)
                         owner = current[0] if current and current[0] else ""
                         version = current[1] if current and current[1] else None
+                        descriptor = current[4] if current else ""
                         pairs.record_meta(
                             _pnpm_meta_scope(section),
                             owner,
@@ -10547,6 +10731,7 @@ def _parse_pnpm_content(text: str):
                             child_key,
                             _pnpm_meta_scalar_text(value),
                             version=version,
+                            descriptor=descriptor,
                         )
                     continue
                 if (
@@ -12965,7 +13150,9 @@ def cmd_select(ctx: Context, args):
     policy = ctx.policy()
     root = ctx.state_root()
     ledger = read_ledger(root)
-    observation = build_observation(ctx, policy, ledger)
+    observation = build_observation(
+        ctx, policy, ledger, proposal=getattr(args, "proposal", None)
+    )
     main_health = evaluate_main_health(
         policy["effective"],
         policy["policy_sha"],
@@ -13797,7 +13984,9 @@ def cmd_dry_run(ctx: Context, args):
     now = utcnow()
     lease = state.get("lease")
     held = lease is not None and lease_is_live(lease, now)
-    observation = build_observation(ctx, policy, ledger)
+    observation = build_observation(
+        ctx, policy, ledger, proposal=getattr(args, "proposal", None)
+    )
     main_health = evaluate_main_health(
         policy["effective"],
         policy["policy_sha"],
