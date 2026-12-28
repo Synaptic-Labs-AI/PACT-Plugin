@@ -2278,3 +2278,97 @@ class TestRound29CommandPins:
         mutated = text.replace(ROUND29_LEASE_RELEASE_CLAUSE, "", 1)
         assert mutated != text
         assert _round29_lease_release_violations(mutated)
+
+
+ROUND36_STEP5_SAME_JOB_DEFINITION = (
+    'Where a later step says "the same `job` call", it means the call\'s '
+    "core fields (`--token`, `--item`, `--motion`, `--title`, `--worktree`) "
+    "plus the stage flags given in that step."
+)
+ROUND36_STEP5_OMITS_FLAGS = (
+    "All such calls update the existing job and omit `--opens-pr` and "
+    "`--branch` (the job keeps its recorded `opens_pr: true`); a "
+    "reviewed-stage call (`--stage reviewed`) must omit `--opens-pr`, "
+    "because `--opens-pr` with `--pr` exits 2."
+)
+ROUND36_REVIEWED_RECORD_OMITS = (
+    "The reviewed record omits `--opens-pr` and `--branch` (it updates the "
+    "existing job and keeps its recorded `opens_pr: true`)."
+)
+ROUND36_RESUME_REVIEWED_OMITS = (
+    "Every reviewed-stage `job` record in this bullet omits `--opens-pr` and "
+    "`--branch` (it updates the existing job and keeps its recorded "
+    "`opens_pr: true`)."
+)
+ROUND36_REVIEWED_RECORD_LINE_MARKERS = (
+    "`review --head` exit 1 with `moved_head` or `moved_base` writes no receipt",
+    "Record `stage: reviewed`, the PR number, the reviewed head, the reviewed base",
+    "`check --pr` exit 1 with `moved_base` —",
+    "`check --pr` exit 1 with `missing_recorded_base` —",
+    "Run `python3 \"{plugin_root}/scripts/auto_mode.py\" review --token <t> --pr <n> --head <reviewed-head>",
+    "`review --head` exit 1 with `missing_recorded_base` —",
+    "`deny` whose `reasons` include `moved_head` or `moved_base` —",
+)
+
+
+def _round36_command_violations(text: str) -> list[str]:
+    problems: list[str] = []
+    step5 = _numbered_step(text, 5)
+    if ROUND36_STEP5_SAME_JOB_DEFINITION not in step5:
+        problems.append("step 5 same-job definition missing")
+    if ROUND36_STEP5_OMITS_FLAGS not in step5:
+        problems.append("step 5 same-job flag omission missing")
+    if text.count(ROUND36_REVIEWED_RECORD_OMITS) != 7:
+        problems.append("reviewed-record omission sentence count is not 7")
+    for marker in ROUND36_REVIEWED_RECORD_LINE_MARKERS:
+        line = _line_containing(text, marker)
+        if ROUND36_REVIEWED_RECORD_OMITS not in line:
+            problems.append(
+                f"reviewed-record omission missing on line: {marker!r}"
+            )
+    if text.count(ROUND36_RESUME_REVIEWED_OMITS) != 1:
+        problems.append("resume reviewed omission sentence missing or repeated")
+    resume_line = _line_containing(
+        text, "- `reviewed` — continue at step 8 from the publish step"
+    )
+    if ROUND36_RESUME_REVIEWED_OMITS not in resume_line:
+        problems.append("resume reviewed omission missing on reviewed bullet")
+    return problems
+
+
+class TestRound36CommandPins:
+    def test_round36_command_prose_is_pinned(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        assert _round36_command_violations(text) == []
+
+    def test_deleting_round36_step5_definition_reds(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace(ROUND36_STEP5_SAME_JOB_DEFINITION, "", 1)
+        assert mutated != text
+        assert "step 5 same-job definition missing" in (
+            _round36_command_violations(mutated)
+        )
+
+    def test_deleting_round36_step5_flag_omission_reds(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace(ROUND36_STEP5_OMITS_FLAGS, "", 1)
+        assert mutated != text
+        assert "step 5 same-job flag omission missing" in (
+            _round36_command_violations(mutated)
+        )
+
+    def test_deleting_round36_reviewed_record_omission_reds(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace(ROUND36_REVIEWED_RECORD_OMITS, "", 1)
+        assert mutated != text
+        assert "reviewed-record omission sentence count is not 7" in (
+            _round36_command_violations(mutated)
+        )
+
+    def test_deleting_round36_resume_omission_reds(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace(ROUND36_RESUME_REVIEWED_OMITS, "", 1)
+        assert mutated != text
+        assert "resume reviewed omission sentence missing or repeated" in (
+            _round36_command_violations(mutated)
+        )

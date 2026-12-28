@@ -18696,6 +18696,617 @@ foo@1.1.1:
             False,
         )
 
+    def test_round36_b_pnpm_catalog_source_provenance(self):
+        def lock(value):
+            return (
+                "lockfileVersion: '9.0'\n"
+                "catalogs:\n"
+                "  default:\n"
+                f"    foo: {value}\n"
+            )
+
+        def multi(entries):
+            lines = ["lockfileVersion: '9.0'", "catalogs:", "  default:"]
+            for key, value in entries:
+                lines.append(f"    {key}: {value}")
+            return "\n".join(lines) + "\n"
+
+        for old_value, new_value in (
+            ("npm:bar@1.0.0", "npm:baz@1.0.0"),
+            ("^1.0.0", "npm:bar@1.0.0"),
+            ("npm:bar@1.0.0", "^1.0.0"),
+            (
+                "patch:pkg@1.0.0#../a.patch",
+                "patch:pkg@1.0.0#../b.patch",
+            ),
+            ("github:owner/repo#v1", "github:other/repo#v1"),
+        ):
+            old, new = lock(old_value), lock(new_value)
+            for left, right in ((old, new), (new, old)):
+                classes = self._classify(
+                    self._content_facts("pnpm-lock.yaml", left, right)
+                )
+                assert "major_updates" in classes, (
+                    old_value,
+                    new_value,
+                    classes,
+                )
+                assert "unclassified" not in classes, (
+                    old_value,
+                    new_value,
+                    classes,
+                )
+        for old_value, new_value in (
+            ("npm:bar@1.0.0", "npm:bar@1.1.0"),
+            ("patch:pkg@1.0.0#../a.patch", "patch:pkg@1.1.0#../a.patch"),
+            ("1.0.0", "1.1.0"),
+            ("^1.0.0", "1.0.0"),
+        ):
+            old, new = lock(old_value), lock(new_value)
+            for left, right in ((old, new), (new, old)):
+                assert (
+                    self._classify(
+                        self._content_facts("pnpm-lock.yaml", left, right)
+                    )
+                    == []
+                ), (old_value, new_value)
+        reordered_old = multi(
+            [("foo", "npm:bar@1.0.0"), ("baz", "^1.0.0")]
+        )
+        reordered_new = multi(
+            [("baz", "^1.0.0"), ("foo", "npm:bar@1.0.0")]
+        )
+        for left, right in (
+            (reordered_old, reordered_new),
+            (reordered_new, reordered_old),
+        ):
+            assert (
+                self._classify(
+                    self._content_facts("pnpm-lock.yaml", left, right)
+                )
+                == []
+            )
+
+    def test_round36_c_pnpm_edge_version_literal_only(self):
+        def lock(react_version, edge, base_version="18.2.0"):
+            return (
+                "lockfileVersion: '9.0'\n"
+                "importers:\n  .:\n    dependencies:\n"
+                "      react:\n        specifier: ^18.2.0\n"
+                f"        version: {react_version}\n"
+                "      react-dom:\n        specifier: ^18.2.0\n"
+                f"        version: {base_version}(react@{react_version})\n"
+                "packages:\n"
+                f"  react@{react_version}: {{}}\n"
+                f"  react-dom@{base_version}(react@{react_version}):\n"
+                "    peerDependencies:\n      react: ^18.2.0\n"
+                "snapshots:\n"
+                f"  react@{react_version}: {{}}\n"
+                f"  react-dom@{base_version}(react@{react_version}):\n"
+                "    dependencies:\n"
+                f"      react: {edge}\n"
+            )
+
+        old = lock("18.2.0", "18.2.0")
+        for edge in ("18.2.1", "v18.2.1", "18.2.1+build.1"):
+            new = lock("18.2.1", edge)
+            for left, right in ((old, new), (new, old)):
+                assert (
+                    self._classify(
+                        self._content_facts("pnpm-lock.yaml", left, right)
+                    )
+                    == []
+                ), edge
+        for edge in (
+            "npm:evil@18.2.1",
+            "^18.2.1",
+            "~18.2.1",
+            ">=18.2.1",
+            "file:../evil",
+            "link:../evil",
+            "18.2.1-beta",
+            "18.2.1 || 18.2.2",
+        ):
+            new = lock("18.2.1", edge)
+            for left, right in ((old, new), (new, old)):
+                classes = self._classify(
+                    self._content_facts("pnpm-lock.yaml", left, right)
+                )
+                assert "unclassified" in classes, (edge, classes)
+                assert "major_updates" not in classes, (edge, classes)
+        tail_old = lock("18.2.0", "18.2.0|patch_hash=abc")
+        tail_same = lock("18.2.1", "18.2.1|patch_hash=abc")
+        for left, right in ((tail_old, tail_same), (tail_same, tail_old)):
+            assert (
+                self._classify(
+                    self._content_facts("pnpm-lock.yaml", left, right)
+                )
+                == []
+            )
+        for edge in ("18.2.1|patch_hash=def", "18.2.1|evil"):
+            new = lock("18.2.1", edge)
+            for left, right in ((tail_old, new), (new, tail_old)):
+                classes = self._classify(
+                    self._content_facts("pnpm-lock.yaml", left, right)
+                )
+                assert "unclassified" in classes, (edge, classes)
+
+    def test_round36_d_pnpm_digit_leading_peer_names(self):
+        def importer(value):
+            return (
+                "lockfileVersion: '9.0'\n"
+                "importers:\n  .:\n    dependencies:\n      foo:\n"
+                "        specifier: ^1.0.0\n"
+                f"        version: {value}\n"
+            )
+
+        def key_lock(key, section="packages"):
+            return (
+                "lockfileVersion: '9.0'\n"
+                f"{section}:\n  {key}: {{}}\n"
+            )
+
+        for old_value, new_value in (
+            (
+                "1.0.0(3d-force-graph@18)",
+                "1.0.0(2captcha@18)",
+            ),
+            ("1.0.0(3d-force-graph@18)", "1.0.0"),
+            (
+                "1.0.0(@scope/3d@18)",
+                "1.0.0(@scope/4d@18)",
+            ),
+        ):
+            old, new = importer(old_value), importer(new_value)
+            for left, right in ((old, new), (new, old)):
+                classes = self._classify(
+                    self._content_facts("pnpm-lock.yaml", left, right)
+                )
+                assert "major_updates" in classes, (
+                    old_value,
+                    new_value,
+                    classes,
+                )
+                assert "unclassified" not in classes, (
+                    old_value,
+                    new_value,
+                    classes,
+                )
+        for old_value, new_value in (
+            (
+                "1.0.0(3d-force-graph@18)",
+                "1.0.0(3d-force-graph@19)",
+            ),
+            ("1.0.0(foo~bar@18)", "1.0.0(foo~bar@19)"),
+        ):
+            old, new = importer(old_value), importer(new_value)
+            for left, right in ((old, new), (new, old)):
+                assert (
+                    self._classify(
+                        self._content_facts("pnpm-lock.yaml", left, right)
+                    )
+                    == []
+                ), (old_value, new_value)
+        for section in ("packages", "snapshots"):
+            for old_key, new_key in (
+                (
+                    "foo@1.0.0(3d-force-graph@18)",
+                    "foo@1.0.0(2captcha@18)",
+                ),
+                ("foo@1.0.0(3d-force-graph@18)", "foo@1.0.0"),
+            ):
+                old = key_lock(old_key, section)
+                new = key_lock(new_key, section)
+                for left, right in ((old, new), (new, old)):
+                    classes = self._classify(
+                        self._content_facts(
+                            "pnpm-lock.yaml", left, right
+                        )
+                    )
+                    assert "major_updates" in classes, (
+                        section,
+                        old_key,
+                        new_key,
+                        classes,
+                    )
+                    assert "unclassified" not in classes, (
+                        section,
+                        old_key,
+                        new_key,
+                        classes,
+                    )
+
+    def test_round36_e_pnpm_patch_hash_unified_parser(self):
+        def importer(value):
+            return (
+                "lockfileVersion: '9.0'\n"
+                "importers:\n  .:\n    dependencies:\n      foo:\n"
+                "        specifier: ^1.0.0\n"
+                f"        version: {value}\n"
+            )
+
+        def key_lock(key, section="packages"):
+            return (
+                "lockfileVersion: '9.0'\n"
+                f"{section}:\n  {key}: {{}}\n"
+            )
+
+        assert auto_mode._pnpm_patch_hash_sources(
+            "18.2.0(react@18)(patch_hash=abc )"
+        ) == ["patch_hash=abc"]
+        assert auto_mode._pnpm_patch_hash_sources(
+            "18.2.0( patch_hash=abc )"
+        ) == ["patch_hash=abc"]
+        assert auto_mode._pnpm_is_patch_hash_inner("patch_hash=abc ")
+        assert auto_mode._pnpm_strip_descriptor_peer_suffix(
+            "file:../lib(react@18)(patch_hash=abc )"
+        ) == "file:../lib(patch_hash=abc)"
+        assert auto_mode._pnpm_normalize_descriptor_peer_suffix(
+            "file:../lib(react@18)(patch_hash=abc )"
+        ) == "file:../lib(react@__peer__)(patch_hash=abc)"
+        assert auto_mode._pnpm_package_header_info(
+            "foo@1.0.0(react@18)(patch_hash=abc )"
+        ) == auto_mode._pnpm_package_header_info(
+            "foo@1.0.0(react@18)(patch_hash=abc)"
+        )
+        for old, new in (
+            (
+                importer("18.2.0(react@18)(patch_hash=abc )"),
+                importer("18.2.0(react@18)(patch_hash=xyz )"),
+            ),
+            (
+                importer("file:../lib(react@18)(patch_hash=abc )"),
+                importer("file:../lib(react@18)(patch_hash=xyz )"),
+            ),
+            (
+                key_lock("foo@1.0.0(react@18)(patch_hash=abc )"),
+                key_lock("foo@1.0.0(react@18)(patch_hash=xyz )"),
+            ),
+            (
+                key_lock(
+                    "foo@1.0.0(react@18)(patch_hash=abc )",
+                    "snapshots",
+                ),
+                key_lock(
+                    "foo@1.0.0(react@18)(patch_hash=xyz )",
+                    "snapshots",
+                ),
+            ),
+        ):
+            for left, right in ((old, new), (new, old)):
+                classes = self._classify(
+                    self._content_facts("pnpm-lock.yaml", left, right)
+                )
+                assert "major_updates" in classes, classes
+                assert "unclassified" not in classes, classes
+        for old, new in (
+            (
+                importer("18.2.0(react@18)(patch_hash=abc )"),
+                importer("18.2.0(react@18)(patch_hash=abc)"),
+            ),
+            (
+                importer("file:../lib(react@18)(patch_hash=abc )"),
+                importer("file:../lib(react@18)(patch_hash=abc)"),
+            ),
+            (
+                key_lock("foo@1.0.0(react@18)(patch_hash=abc )"),
+                key_lock("foo@1.0.0(react@18)(patch_hash=abc)"),
+            ),
+        ):
+            for left, right in ((old, new), (new, old)):
+                assert (
+                    self._classify(
+                        self._content_facts("pnpm-lock.yaml", left, right)
+                    )
+                    == []
+                )
+
+    def test_round36_f_uv_distribution_prefix_on_bump(self):
+        def uv_lock(version, wheels, package="foo"):
+            lines = [
+                "version = 1\n[[package]]\n",
+                f'name = "{package}"\n',
+                f'version = "{version}"\n',
+                'source = { registry = "https://pypi.org/simple" }\n',
+                f'sdist = {{ url = "https://files.pythonhosted.org/'
+                f'{package.replace("-", "_")}-{version}.tar.gz", '
+                f'hash = "sha256:S{version}", size = 1 }}\n',
+                "wheels = [\n",
+            ]
+            for index, (host, filename) in enumerate(wheels):
+                lines.append(
+                    f'    {{ url = "{host}/{filename}", '
+                    f'hash = "sha256:H{version}-{index}", size = 1 }},\n'
+                )
+            lines.append("]\n")
+            return "".join(lines)
+
+        host = "https://files.pythonhosted.org"
+        old = uv_lock(
+            "1.0.0",
+            [
+                (host, "foo-1.0.0-linux.whl"),
+                (host, "foo-1.0.0-mac.whl"),
+            ],
+        )
+        good_added = uv_lock(
+            "1.0.1",
+            [
+                (host, "foo-1.0.1-linux.whl"),
+                (host, "foo-1.0.1-mac.whl"),
+                (host, "foo-1.0.1-win.whl"),
+            ],
+        )
+        evil_added = uv_lock(
+            "1.0.1",
+            [
+                (host, "foo-1.0.1-linux.whl"),
+                (host, "foo-1.0.1-mac.whl"),
+                (host, "evil-1.0.1-win.whl"),
+            ],
+        )
+        good_dropped = uv_lock(
+            "1.0.1",
+            [(host, "foo-1.0.1-linux.whl")],
+        )
+        for tag, new in (
+            ("added platform wheel", good_added),
+            ("dropped platform wheel", good_dropped),
+        ):
+            for left, right in ((old, new), (new, old)):
+                assert (
+                    self._classify(
+                        self._content_facts("uv.lock", left, right)
+                    )
+                    == []
+                ), (tag, right)
+        for left, right in (
+            (old, evil_added),
+            (evil_added, old),
+        ):
+            classes = self._classify(
+                self._content_facts("uv.lock", left, right)
+            )
+            assert "major_updates" in classes, classes
+            assert "unclassified" not in classes, classes
+        old_with_evil = uv_lock(
+            "1.0.0",
+            [
+                (host, "foo-1.0.0-linux.whl"),
+                (host, "evil-1.0.0-win.whl"),
+            ],
+        )
+        dropped_evil = uv_lock(
+            "1.0.1",
+            [(host, "foo-1.0.1-linux.whl")],
+        )
+        for left, right in (
+            (old_with_evil, dropped_evil),
+            (dropped_evil, old_with_evil),
+        ):
+            classes = self._classify(
+                self._content_facts("uv.lock", left, right)
+            )
+            assert "major_updates" in classes, classes
+            assert "unclassified" not in classes, classes
+        hyphen_old = uv_lock(
+            "2.0.0",
+            [(host, "foo_bar-2.0.0-linux.whl")],
+            package="foo-bar",
+        )
+        hyphen_new = uv_lock(
+            "2.0.1",
+            [
+                (host, "foo_bar-2.0.1-linux.whl"),
+                (host, "foo_bar-2.0.1-win.whl"),
+            ],
+            package="foo-bar",
+        )
+        for left, right in (
+            (hyphen_old, hyphen_new),
+            (hyphen_new, hyphen_old),
+        ):
+            assert (
+                self._classify(
+                    self._content_facts("uv.lock", left, right)
+                )
+                == []
+            )
+
+    def test_round36_g_artifact_allowance_scoped_to_uv(self):
+        def npm_lock(entries):
+            packages = {"": {"name": "x"}}
+            for index, (version, resolved) in enumerate(entries):
+                path = (
+                    "node_modules/foo"
+                    if index == 0
+                    else f"node_modules/a{index}/node_modules/foo"
+                )
+                packages[path] = {
+                    "version": version,
+                    "resolved": resolved,
+                    "integrity": f"sha512-{index}",
+                }
+            return json.dumps(
+                {"name": "x", "lockfileVersion": 3, "packages": packages}
+            )
+
+        host = "https://files.pythonhosted.org"
+        crafted_old = npm_lock(
+            [("1.0.0", f"artifact:{host}/foo-1.0.0-linux.whl")]
+        )
+        crafted_new = npm_lock(
+            [
+                ("1.0.1", f"artifact:{host}/foo-1.0.1-linux.whl"),
+                ("1.0.1", f"artifact:{host}/foo-1.0.1-win.whl"),
+            ]
+        )
+        for left, right in (
+            (crafted_old, crafted_new),
+            (crafted_new, crafted_old),
+        ):
+            classes = self._classify(
+                self._content_facts("package-lock.json", left, right)
+            )
+            assert "major_updates" in classes, classes
+            assert "unclassified" not in classes, classes
+        plain_old = npm_lock(
+            [("1.0.0", f"{host}/foo-1.0.0-linux.whl")]
+        )
+        plain_new = npm_lock(
+            [
+                ("1.0.1", f"{host}/foo-1.0.1-linux.whl"),
+                ("1.0.1", f"{host}/foo-1.0.1-win.whl"),
+            ]
+        )
+        for left, right in (
+            (plain_old, plain_new),
+            (plain_new, plain_old),
+        ):
+            classes = self._classify(
+                self._content_facts("package-lock.json", left, right)
+            )
+            assert "major_updates" in classes, classes
+        parsed_npm, bad = auto_mode._parse_npm_lock_content(
+            crafted_old
+        )
+        assert bad is False
+        assert parsed_npm.uv_artifact_provenance is False
+        uv_old = (
+            "version = 1\n[[package]]\n"
+            'name = "foo"\nversion = "1.0.0"\n'
+            'source = { registry = "https://pypi.org/simple" }\n'
+            f'sdist = {{ url = "{host}/foo-1.0.0.tar.gz", '
+            'hash = "sha256:S1", size = 1 }\n'
+            "wheels = [\n"
+            f'    {{ url = "{host}/foo-1.0.0-linux.whl", '
+            'hash = "sha256:H1", size = 1 },\n'
+            "]\n"
+        )
+        uv_new = (
+            "version = 1\n[[package]]\n"
+            'name = "foo"\nversion = "1.0.1"\n'
+            'source = { registry = "https://pypi.org/simple" }\n'
+            f'sdist = {{ url = "{host}/foo-1.0.1.tar.gz", '
+            'hash = "sha256:S2", size = 1 }\n'
+            "wheels = [\n"
+            f'    {{ url = "{host}/foo-1.0.1-linux.whl", '
+            'hash = "sha256:H2", size = 1 },\n'
+            f'    {{ url = "{host}/foo-1.0.1-win.whl", '
+            'hash = "sha256:H3", size = 1 },\n'
+            "]\n"
+        )
+        parsed_uv, bad = auto_mode._parse_poetry_lock_content(
+            uv_old, uv=True
+        )
+        assert bad is False
+        assert parsed_uv.uv_artifact_provenance is True
+        for left, right in ((uv_old, uv_new), (uv_new, uv_old)):
+            assert (
+                self._classify(
+                    self._content_facts("uv.lock", left, right)
+                )
+                == []
+            )
+
+    def test_round36_h_pnpm_empty_scalar_header_rejected(self):
+        base = (
+            "lockfileVersion: '9.0'\n"
+            "packages:\n"
+            "  foo@1.0.0: {}\n"
+        )
+        for header in (
+            "pnpmfileChecksum:",
+            "packageExtensionsChecksum:",
+            "untrackedPnpmfileReadPackageHook:",
+        ):
+            malformed = (
+                "lockfileVersion: '9.0'\n"
+                f"{header}\n"
+                "packages:\n"
+                "  foo@1.0.0: {}\n"
+            )
+            assert auto_mode._parse_pnpm_content(malformed)[1] is True, header
+            for left, right in (
+                (base, malformed),
+                (malformed, base),
+            ):
+                classes = self._classify(
+                    self._content_facts("pnpm-lock.yaml", left, right)
+                )
+                assert "unclassified" in classes, (header, classes)
+
+    def test_round36_i_editable_requirement_directory_change_major(self):
+        for old_line, new_line in (
+            ("-e ../libA", "-e ../libB"),
+            ("-e ../libA", "-e ../libC/pkg"),
+            ("--editable=../libA", "--editable=../libB"),
+        ):
+            for left, right in ((old_line, new_line), (new_line, old_line)):
+                classes = self._classify(
+                    self._content_facts(
+                        "requirements.txt", left + "\n", right + "\n"
+                    )
+                )
+                assert "major_updates" in classes, (
+                    left,
+                    right,
+                    classes,
+                )
+                assert "unclassified" not in classes, (
+                    left,
+                    right,
+                    classes,
+                )
+        old_combo = "django==4.2\n-e ../libA\n"
+        new_combo = "django==4.2\n-e ../libB\n"
+        for left, right in (
+            (old_combo, new_combo),
+            (new_combo, old_combo),
+        ):
+            classes = self._classify(
+                self._content_facts("requirements.txt", left, right)
+            )
+            assert "major_updates" in classes, classes
+            assert "unclassified" not in classes, classes
+        for old_line, new_line in (
+            ("-e ../libA", "-e ../libA/"),
+            ("-e ./a/pkg", "-e a/pkg"),
+        ):
+            for left, right in ((old_line, new_line), (new_line, old_line)):
+                assert (
+                    self._classify(
+                        self._content_facts(
+                            "requirements.txt", left + "\n", right + "\n"
+                        )
+                    )
+                    == []
+                ), (left, right)
+        old_doc = (
+            '[project]\nname = "x"\n'
+            'dependencies = ["-e ../libA"]\n'
+        )
+        new_doc = (
+            '[project]\nname = "x"\n'
+            'dependencies = ["-e ../libB"]\n'
+        )
+        for left, right in ((old_doc, new_doc), (new_doc, old_doc)):
+            classes = self._classify(
+                self._content_facts("app/pyproject.toml", left, right)
+            )
+            assert "major_updates" in classes, classes
+            assert "unclassified" not in classes, classes
+        git_old = (
+            "-e git+https://github.com/good/requests.git#egg=foo\n"
+        )
+        git_new = (
+            "-e git+https://github.com/good/requests.git#egg=bar\n"
+        )
+        classes = self._classify(
+            self._content_facts("requirements.txt", git_old, git_new)
+        )
+        assert "unclassified" in classes, classes
+
 
 class TestCollectDiffFactsFailClosed:
     class _Proc:
@@ -19161,3 +19772,152 @@ class TestRound35FMutationGaps:
         }
         assert sorted(number for number, _fields in queried) == [9, 10, 11]
         assert all(fields == "state,mergedAt" for _number, fields in queried)
+
+
+class TestRound36KMutationGaps:
+    def test_round36_k_a_patch_hash_snapshot_peer_bump(self):
+        def lock(react_version, peer_version, patch_hash="abc"):
+            key = (
+                f"react-dom@18.2.0(react@{peer_version})"
+                f"(patch_hash={patch_hash})"
+            )
+            return (
+                "lockfileVersion: '9.0'\n"
+                "importers:\n  .:\n    dependencies:\n"
+                "      react:\n        specifier: ^18.2.0\n"
+                f"        version: {react_version}\n"
+                "      react-dom:\n        specifier: ^18.2.0\n"
+                f"        version: {key}\n"
+                "packages:\n"
+                f"  react@{react_version}: {{}}\n"
+                f"  {key}: {{}}\n"
+                "snapshots:\n"
+                f"  react@{react_version}: {{}}\n"
+                f"  {key}:\n"
+                "    dependencies:\n"
+                f"      react: {react_version}\n"
+            )
+
+        old = lock("18.2.0", "18.2.0", "abc")
+        bumped = lock("18.2.1", "18.2.1", "abc")
+        for left, right in ((old, bumped), (bumped, old)):
+            assert auto_mode._parse_pnpm_content(left)[1] is False
+            assert auto_mode._parse_pnpm_content(right)[1] is False
+            classes = auto_mode.classify_boundary(
+                _content_facts("pnpm-lock.yaml", left, right), _policy()
+            )
+            assert classes == [], classes
+
+        patch_changed = lock("18.2.1", "18.2.1", "def")
+        for left, right in ((old, patch_changed), (patch_changed, old)):
+            classes = auto_mode.classify_boundary(
+                _content_facts("pnpm-lock.yaml", left, right), _policy()
+            )
+            assert "major_updates" in classes, classes
+            assert "unclassified" not in classes, classes
+
+    def test_round36_k_b_simultaneous_base_and_peer_bump(self):
+        def lock(base_version, peer_version, edge):
+            return (
+                "lockfileVersion: '9.0'\n"
+                "packages:\n"
+                f"  react@{peer_version}: {{}}\n"
+                f"  react-dom@{base_version}(react@{peer_version}): {{}}\n"
+                "snapshots:\n"
+                f"  react@{peer_version}: {{}}\n"
+                f"  react-dom@{base_version}(react@{peer_version}):\n"
+                "    dependencies:\n"
+                f"      react: {edge}\n"
+            )
+
+        old = lock("18.2.0", "18.2.0", "18.2.0")
+        bumped = lock("18.2.1", "18.2.1", "18.2.1")
+        for left, right in ((old, bumped), (bumped, old)):
+            assert auto_mode._parse_pnpm_content(left)[1] is False
+            assert auto_mode._parse_pnpm_content(right)[1] is False
+            classes = auto_mode.classify_boundary(
+                _content_facts("pnpm-lock.yaml", left, right), _policy()
+            )
+            assert "unclassified" in classes, classes
+
+    def test_round36_k_c_uv_wheel_scheme_change_on_bump(self):
+        def uv_lock(version, wheel_specs):
+            lines = [
+                "version = 1\n[[package]]\nname = \"foo\"\n",
+                f'version = "{version}"\n',
+                'source = { registry = "https://pypi.org/simple" }\n',
+                f'sdist = {{ url = "https://files.pythonhosted.org/foo-{version}.tar.gz", '
+                f'hash = "sha256:S{version}", size = 1 }}\n',
+                "wheels = [\n",
+            ]
+            for index, (host, filename) in enumerate(wheel_specs):
+                lines.append(
+                    f'    {{ url = "{host}/{filename}", '
+                    f'hash = "sha256:H{version}-{index}", size = 1 }},\n'
+                )
+            lines.append("]\n")
+            return "".join(lines)
+
+        https = "https://files.pythonhosted.org"
+        http = "http://files.pythonhosted.org"
+        base = uv_lock(
+            "1.0.0",
+            [(https, "foo-1.0.0-linux.whl"), (https, "foo-1.0.0-mac.whl")],
+        )
+        added_other_scheme = uv_lock(
+            "1.0.1",
+            [
+                (https, "foo-1.0.1-linux.whl"),
+                (https, "foo-1.0.1-mac.whl"),
+                (http, "foo-1.0.1-win.whl"),
+            ],
+        )
+        for left, right in (
+            (base, added_other_scheme),
+            (added_other_scheme, base),
+        ):
+            assert auto_mode._parse_poetry_lock_content(left, uv=True)[1] is False
+            assert auto_mode._parse_poetry_lock_content(right, uv=True)[1] is False
+            classes = auto_mode.classify_boundary(
+                _content_facts("uv.lock", left, right), _policy()
+            )
+            assert "major_updates" in classes, classes
+            assert "unclassified" not in classes, classes
+
+        old_with_other_scheme = uv_lock(
+            "1.0.0",
+            [(https, "foo-1.0.0-linux.whl"), (http, "foo-1.0.0-win.whl")],
+        )
+        dropped_other_scheme = uv_lock(
+            "1.0.1", [(https, "foo-1.0.1-linux.whl")]
+        )
+        for left, right in (
+            (old_with_other_scheme, dropped_other_scheme),
+            (dropped_other_scheme, old_with_other_scheme),
+        ):
+            assert auto_mode._parse_poetry_lock_content(left, uv=True)[1] is False
+            assert auto_mode._parse_poetry_lock_content(right, uv=True)[1] is False
+            classes = auto_mode.classify_boundary(
+                _content_facts("uv.lock", left, right), _policy()
+            )
+            assert "major_updates" in classes, classes
+            assert "unclassified" not in classes, classes
+
+    def test_round36_k_d_empty_quoted_override_value(self):
+        base = (
+            "lockfileVersion: '9.0'\n"
+            "overrides:\n  foo: '1.0.0'\n"
+            "packages:\n  foo@1.0.0: {}\n"
+        )
+        empty = (
+            "lockfileVersion: '9.0'\n"
+            "overrides:\n  foo: ''\n"
+            "packages:\n  foo@1.0.0: {}\n"
+        )
+        assert auto_mode._parse_pnpm_content(base)[1] is False
+        assert auto_mode._parse_pnpm_content(empty)[1] is True
+        for left, right in ((base, empty), (empty, base)):
+            classes = auto_mode.classify_boundary(
+                _content_facts("pnpm-lock.yaml", left, right), _policy()
+            )
+            assert "unclassified" in classes, classes

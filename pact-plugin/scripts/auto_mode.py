@@ -4004,10 +4004,19 @@ def _manifest_pairs_for_lines(lines, kind: str):
             if kind == "requirements"
             else None
         )
+        editable_path = (
+            _editable_path_provenance(line)
+            if kind == "requirements"
+            else None
+        )
         for name, version in parsed:
             pairs.setdefault(name, []).append(version)
             if source:
                 pairs.record_source(name, version, source)
+            if editable_path:
+                pairs.editable_provenance.setdefault(name, set()).add(
+                    editable_path
+                )
             for digest in hashes:
                 pairs.record_hash(name, version, digest)
     if kind == "go_mod" and go_block is not None:
@@ -4253,6 +4262,8 @@ class _DependencyPairs(dict):
         self.override_refs: dict[str, set[str]] = {}
         self.override_links: dict[str, set[tuple]] = {}
         self.source_tables: dict[str, str] = {}
+        self.editable_provenance: dict[str, set[str]] = {}
+        self.uv_artifact_provenance = False
 
     def record_source(self, name: str, version, source: str | None) -> None:
         if not source:
@@ -4406,6 +4417,9 @@ def _provenance_maps_match(old_map, new_map) -> bool:
     return True
 
 
+_SOURCE_VERSION_MARKER = "<version>"
+
+
 def _normalize_source_version_tokens(source: str, versions) -> str:
     text = source
     tokens = sorted(
@@ -4422,7 +4436,7 @@ def _normalize_source_version_tokens(source: str, versions) -> str:
     for token in tokens:
         text = re.sub(
             rf"(?<![0-9.])(?:[vV])?{re.escape(token)}(?![0-9])",
-            "<version>",
+            _SOURCE_VERSION_MARKER,
             text,
         )
     return text
@@ -4452,10 +4466,63 @@ def _lock_artifact_scheme_host(source: str):
     return scheme, netloc
 
 
-def _version_bump_sources_match(old_sources, new_sources) -> bool:
+def _lock_artifact_distribution_prefix(source: str):
+    """Distribution-name prefix of an artifact basename, ignoring platform tags."""
+    if not isinstance(source, str) or not source.startswith("artifact:"):
+        return None
+    try:
+        parsed = urlsplit(source[len("artifact:") :])
+    except ValueError:
+        return None
+    basename = (parsed.path or "").rsplit("/", 1)[-1]
+    if not basename:
+        return None
+    if _SOURCE_VERSION_MARKER in basename:
+        prefix = basename.split(_SOURCE_VERSION_MARKER, 1)[0]
+    else:
+        parts = basename.split("-")
+        cut = None
+        for index in range(1, len(parts)):
+            if re.match(r"^\d+(?:\.\d+)+", parts[index]):
+                cut = index
+        if cut is None:
+            return None
+        prefix = "-".join(parts[:cut])
+    prefix = prefix.rstrip("-_")
+    if not prefix:
+        return None
+    return re.sub(r"[-_.]+", "_", prefix.lower())
+
+
+def _version_bump_artifacts_allowed(extras, existing_artifacts) -> bool:
+    if not extras or not existing_artifacts:
+        return False
+    hosts = {
+        _lock_artifact_scheme_host(source)
+        for source in existing_artifacts
+    } - {None}
+    distributions = {
+        _lock_artifact_distribution_prefix(source)
+        for source in existing_artifacts
+    } - {None}
+    if not hosts or not distributions:
+        return False
+    for extra in extras:
+        if _lock_artifact_scheme_host(extra) not in hosts:
+            return False
+        if _lock_artifact_distribution_prefix(extra) not in distributions:
+            return False
+    return True
+
+
+def _version_bump_sources_match(
+    old_sources, new_sources, *, allow_artifact_membership: bool = True
+) -> bool:
     """Version-changed provenance: allow artifact membership on existing hosts."""
     if _source_sets_match(old_sources, new_sources):
         return True
+    if not allow_artifact_membership:
+        return False
     old_set = set(old_sources or ())
     new_set = set(new_sources or ())
     if not old_set or not new_set:
@@ -4472,22 +4539,10 @@ def _version_bump_sources_match(old_sources, new_sources) -> bool:
         return False
     if old_artifacts <= new_artifacts:
         extras = new_artifacts - old_artifacts
-        existing = {
-            _lock_artifact_scheme_host(source) for source in old_artifacts
-        } - {None}
-        return all(
-            _lock_artifact_scheme_host(extra) in existing
-            for extra in extras
-        )
+        return _version_bump_artifacts_allowed(extras, old_artifacts)
     if new_artifacts <= old_artifacts:
         extras = old_artifacts - new_artifacts
-        existing = {
-            _lock_artifact_scheme_host(source) for source in new_artifacts
-        } - {None}
-        return all(
-            _lock_artifact_scheme_host(extra) in existing
-            for extra in extras
-        )
+        return _version_bump_artifacts_allowed(extras, new_artifacts)
     return False
 
 
@@ -4525,8 +4580,12 @@ def _catalog_tables_have_major(old_value, new_value) -> bool:
                 continue
             if not isinstance(old_spec, str) or not isinstance(new_spec, str):
                 return True
-            old_ok, old_version = _version_from_spec(old_spec)
-            new_ok, new_version = _version_from_spec(new_spec)
+            old_ok, old_version, old_sources = _pnpm_value_identity(
+                old_spec
+            )
+            new_ok, new_version, new_sources = _pnpm_value_identity(
+                new_spec
+            )
             if (
                 old_ok
                 and new_ok
@@ -4536,6 +4595,20 @@ def _catalog_tables_have_major(old_value, new_value) -> bool:
                 if _versions_have_major_increase(
                     [old_version], [new_version]
                 ):
+                    return True
+                old_normalized = {
+                    _normalize_source_version_tokens(
+                        source, {old_version}
+                    )
+                    for source in old_sources
+                }
+                new_normalized = {
+                    _normalize_source_version_tokens(
+                        source, {new_version}
+                    )
+                    for source in new_sources
+                }
+                if old_normalized != new_normalized:
                     return True
                 continue
             return True
@@ -4698,6 +4771,17 @@ def _requirement_item_source(item) -> str | None:
     return None
 
 
+def _editable_path_provenance(item) -> str | None:
+    source = _requirement_item_source(item)
+    if not source:
+        return None
+    if "://" in source or re.match(
+        r"^[A-Za-z][A-Za-z0-9+.\-]*:", source
+    ):
+        return None
+    return source
+
+
 def _edge_snapshot_name(snapshot_key) -> str | None:
     if not isinstance(snapshot_key, str) or not snapshot_key:
         return None
@@ -4830,15 +4914,25 @@ def _pnpm_key_peer_parts(key):
     return parts
 
 
+_PNPM_EDGE_PATCH_TAIL_RE = re.compile(
+    r"^patch_hash=[^()\s]+$", re.IGNORECASE
+)
+
+
+def _pnpm_literal_peer_version(text):
+    if not isinstance(text, str):
+        return None
+    if _PNPM_PEER_VERSION_RE.fullmatch(text) is None:
+        return None
+    core = text[1:] if text[:1] in ("v", "V") else text
+    return core.split("+", 1)[0]
+
+
 def _pnpm_edge_version_matches(left, right) -> bool:
-    if left == right:
-        return True
-    left_ok, left_version = _version_from_spec(left)
-    right_ok, right_version = _version_from_spec(right)
+    left_version = _pnpm_literal_peer_version(left)
+    right_version = _pnpm_literal_peer_version(right)
     return (
-        left_ok
-        and right_ok
-        and left_version is not None
+        left_version is not None
         and right_version is not None
         and left_version == right_version
     )
@@ -4851,6 +4945,8 @@ def _pnpm_edge_peer_marker(value, peer_version):
     if not _pnpm_edge_version_matches(version_part, peer_version):
         return None
     if separator:
+        if _PNPM_EDGE_PATCH_TAIL_RE.fullmatch(tail) is None:
+            return None
         return f"{_PNPM_PEER_VERSION_MARKER}|{tail}"
     return _PNPM_PEER_VERSION_MARKER
 
@@ -4990,6 +5086,10 @@ def _compare_dependency_maps(old_pairs, new_pairs, *, strict_identity: bool = Fa
     new_hashes = getattr(new_pairs, "hashes", None) or {}
     old_edges = getattr(old_pairs, "edges", None) or {}
     new_edges = getattr(new_pairs, "edges", None) or {}
+    allow_artifact_membership = bool(
+        getattr(old_pairs, "uv_artifact_provenance", False)
+        and getattr(new_pairs, "uv_artifact_provenance", False)
+    )
     for dep_name, new_raw in new_pairs.items():
         old_raw = old_pairs.get(dep_name)
         if old_raw is None:
@@ -5117,6 +5217,7 @@ def _compare_dependency_maps(old_pairs, new_pairs, *, strict_identity: bool = Fa
                             new_normalized_by_version.get(
                                 new_version, set()
                             ),
+                            allow_artifact_membership=allow_artifact_membership,
                         ):
                             major = True
                             break
@@ -5127,6 +5228,7 @@ def _compare_dependency_maps(old_pairs, new_pairs, *, strict_identity: bool = Fa
                     _normalized_flat_sources(
                         new_dep_sources, new_version_tokens
                     ),
+                    allow_artifact_membership=allow_artifact_membership,
                 ):
                     major = True
     old_override_refs = getattr(old_pairs, "override_refs", None) or {}
@@ -5241,7 +5343,23 @@ def _compare_dependency_maps(old_pairs, new_pairs, *, strict_identity: bool = Fa
         old_versionless_only - set(new_pairs)
         and set(new_pairs) - set(old_pairs)
     ):
-        unparseable = True
+        old_editable = getattr(old_pairs, "editable_provenance", None) or {}
+        new_editable = getattr(new_pairs, "editable_provenance", None) or {}
+        removed_editable = old_versionless_only - set(new_pairs)
+        added_names = set(new_pairs) - set(old_pairs)
+        if all(
+            name in old_editable for name in removed_editable
+        ) and all(name in new_editable for name in added_names):
+            old_paths = set().union(
+                *(old_editable[name] for name in removed_editable)
+            )
+            new_paths = set().union(
+                *(new_editable[name] for name in added_names)
+            )
+            if old_paths != new_paths:
+                major = True
+        else:
+            unparseable = True
     for snapshot_key in set(old_edges) & set(new_edges):
         if old_edges[snapshot_key] != new_edges[snapshot_key]:
             unparseable = True
@@ -6522,9 +6640,11 @@ def _strip_pnpm_quotes(text: str) -> str:
     return value
 
 
-_PNPM_PEER_NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9._-]*$")
+_PNPM_PEER_NAME_RE = re.compile(
+    r"^(?=[A-Za-z0-9._~+\-]*[A-Za-z])[A-Za-z0-9][A-Za-z0-9._~+\-]*$"
+)
 _PNPM_SCOPED_PEER_NAME_RE = re.compile(
-    r"^@[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$"
+    r"^@[A-Za-z0-9._~+\-]+/[A-Za-z0-9][A-Za-z0-9._~+\-]*$"
 )
 _PNPM_PEER_VERSION_RE = re.compile(
     r"^[vV]?(?:\d+(?:\.\d+)*|[A-Za-z][A-Za-z0-9_.-]*)"
@@ -6586,8 +6706,9 @@ def _pnpm_strip_descriptor_peer_suffix(version_text: str) -> str:
             if popped is None:
                 break
             start, inner = popped
-            if _pnpm_is_patch_hash_inner(inner):
-                preserved.append(scan[start:])
+            patch_value = _pnpm_patch_hash_value(inner)
+            if patch_value is not None:
+                preserved.append(f"(patch_hash={patch_value})")
                 scan = scan[:start]
                 continue
             if _pnpm_peer_suffix_parts(inner) is None:
@@ -6621,8 +6742,9 @@ def _pnpm_normalize_descriptor_peer_suffix(version_text: str) -> str:
         if popped is None:
             break
         start, inner = popped
-        if _pnpm_is_patch_hash_inner(inner):
-            preserved.append(scan[start:])
+        patch_value = _pnpm_patch_hash_value(inner)
+        if patch_value is not None:
+            preserved.append(f"(patch_hash={patch_value})")
             scan = scan[:start]
             continue
         parts = _pnpm_peer_suffix_parts(inner)
@@ -6648,28 +6770,35 @@ def _pnpm_normalize_descriptor_peer_suffix(version_text: str) -> str:
     return scan + "".join(reversed(preserved))
 
 
-_PNPM_PATCH_HASH_RE = re.compile(r"\(patch_hash=([^()\s]+)\)", re.IGNORECASE)
-_PNPM_PATCH_HASH_INNER_RE = re.compile(
-    r"patch_hash=[^()\s]+", re.IGNORECASE
+_PNPM_PATCH_HASH_VALUE_RE = re.compile(
+    r"patch_hash=([^()\s]+)", re.IGNORECASE
 )
+_PNPM_PAREN_GROUP_RE = re.compile(r"\(([^()]*)\)")
 _PNPM_ALIAS_NAME_RE = re.compile(
     r"^(?:@[A-Za-z0-9][A-Za-z0-9._-]*/)?[A-Za-z0-9][A-Za-z0-9._-]*$"
 )
 
 
+def _pnpm_patch_hash_value(inner: str):
+    match = _PNPM_PATCH_HASH_VALUE_RE.fullmatch(inner.strip())
+    if match is None:
+        return None
+    return match.group(1)
+
+
 def _pnpm_is_patch_hash_inner(inner: str) -> bool:
-    return _PNPM_PATCH_HASH_INNER_RE.fullmatch(inner.strip()) is not None
+    return _pnpm_patch_hash_value(inner) is not None
 
 
 def _pnpm_patch_hash_sources(text: str) -> list[str]:
     if not isinstance(text, str):
         return []
-    return sorted(
-        {
-            f"patch_hash={match}"
-            for match in _PNPM_PATCH_HASH_RE.findall(text)
-        }
-    )
+    found = set()
+    for inner in _PNPM_PAREN_GROUP_RE.findall(text):
+        value = _pnpm_patch_hash_value(inner)
+        if value is not None:
+            found.add(f"patch_hash={value}")
+    return sorted(found)
 
 
 def _pnpm_peer_identity(version_text: str) -> str:
@@ -7198,6 +7327,8 @@ def _parse_pnpm_content(text: str):
                 key_norm = key.lower()
                 if key_norm in _PNPM_TOP_KEYS:
                     section = key_norm
+                    if key_norm in _PNPM_SCALAR_SECTIONS:
+                        bad = True
                     if key_norm in _PNPM_FLAT_TOP_SECTIONS:
                         saw_flat_top_section = True
                     if key_norm in _PNPM_TOP_DEP_SECTIONS:
@@ -8103,9 +8234,14 @@ def _parse_toml_content(text: str):
                     bad = True
                     continue
                 source = _requirement_item_source(item)
+                editable_path = _editable_path_provenance(item)
                 for name, version in parsed:
                     pairs.setdefault(name, []).append(version)
                     pairs.record_source(name, version, source)
+                    if editable_path:
+                        pairs.editable_provenance.setdefault(
+                            name, set()
+                        ).add(editable_path)
             elif isinstance(item, dict):
                 if set(item.keys()) <= {"include-group"} and isinstance(
                     item.get("include-group"), str
@@ -8391,6 +8527,7 @@ def _parse_poetry_lock_content(text: str, *, uv: bool = False):
     pairs = _DependencyPairs()
     bad = False
     if uv:
+        pairs.uv_artifact_provenance = True
         uv_version = doc.get("version")
         if (
             not package_present
