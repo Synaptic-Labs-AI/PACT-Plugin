@@ -1651,7 +1651,7 @@ ROUND9_COMMAND_REMOVED_SENTENCES = (
 )
 ROUND9_CHANGELOG_INSTRUCTION_TESTS_LITERALS = (
     "The former `instruction-tests` check is removed",
-    "removing it also drops the F15 non-`.md` fail-closed limitation",
+    "removing it also drops the old check's non-`.md` fail-closed limitation",
 )
 ROUND9_CHANGELOG_POLICY_LITERALS = (
     "with one check, `lint-gate`",

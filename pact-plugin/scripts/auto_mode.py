@@ -3573,6 +3573,88 @@ def _parse_requirement_include_line(text: str) -> str | None:
     return None
 
 
+_REQUIREMENT_OPTION_ALIASES = {
+    "-i": "--index-url",
+    "--index-url": "--index-url",
+    "--extra-index-url": "--extra-index-url",
+    "-f": "--find-links",
+    "--find-links": "--find-links",
+    "--trusted-host": "--trusted-host",
+}
+_REQUIREMENT_VALUE_OPTIONS = frozenset(
+    {
+        "--index-url",
+        "--extra-index-url",
+        "--find-links",
+        "--trusted-host",
+    }
+)
+
+
+def _parse_requirements_option_line(text: str):
+    """(is_option, ok, canonical_token) for one requirements option line."""
+    stripped = _strip_requirement_comment(text.strip()).strip()
+    if not stripped:
+        return False, True, None
+    stripped = stripped.rstrip("\\").strip()
+    if not stripped.startswith("-"):
+        return False, True, None
+    if stripped in ("-", "-e", "--editable"):
+        return False, True, None
+    if _parse_requirement_include_line(stripped) is not None:
+        return False, True, None
+    if _parse_editable_requirement(stripped) is not None:
+        return False, True, None
+    if re.match(r"^-{1,2}[A-Za-z]", stripped) is None:
+        return False, True, None
+    if stripped.startswith("--"):
+        body = stripped[2:]
+        if "=" in body:
+            option_part, value = body.split("=", 1)
+            value = value.strip()
+            has_value = True
+        else:
+            parts = body.split(None, 1)
+            option_part = parts[0]
+            value = parts[1].strip() if len(parts) > 1 else None
+            has_value = len(parts) > 1
+        option_part = option_part.strip().lower()
+        if not option_part:
+            return True, False, None
+        option = "--" + option_part
+        if option in _REQUIREMENT_OPTION_ALIASES:
+            option = _REQUIREMENT_OPTION_ALIASES[option]
+    else:
+        short = stripped[:2].lower()
+        rest = stripped[2:]
+        if short in ("-i", "-f"):
+            option = _REQUIREMENT_OPTION_ALIASES[short]
+            if rest.startswith("="):
+                value = rest[1:].strip()
+                has_value = True
+            elif rest:
+                value = rest.strip()
+                has_value = True
+            else:
+                value = None
+                has_value = False
+        else:
+            parts = stripped.split(None, 1)
+            option = parts[0].lower()
+            value = parts[1].strip() if len(parts) > 1 else None
+            has_value = len(parts) > 1
+    if has_value:
+        if not value:
+            return True, False, None
+        canonical_value = _canonical_lock_source(value) or value
+    else:
+        canonical_value = None
+    if option in _REQUIREMENT_VALUE_OPTIONS and canonical_value is None:
+        return True, False, None
+    token = option if canonical_value is None else f"{option}={canonical_value}"
+    return True, True, token
+
+
 def _parse_manifest_line(line: str, kind: str, path: str | None = None):
     """(pairs, ok) for one go.mod/go.sum/requirements line.
 
@@ -3695,7 +3777,18 @@ def _manifest_pairs_for_lines(lines, kind: str, path: str | None = None):
     )
     unparseable = False
     go_block = None
+    requirement_options = []
     for line in lines:
+        if kind == "requirements":
+            is_option, option_ok, option_token = (
+                _parse_requirements_option_line(line)
+            )
+            if is_option:
+                if not option_ok:
+                    unparseable = True
+                else:
+                    requirement_options.append(option_token)
+                continue
         if kind == "go_mod":
             stripped = line.strip()
             if go_block is not None:
@@ -3741,12 +3834,17 @@ def _manifest_pairs_for_lines(lines, kind: str, path: str | None = None):
                 pairs.record_source(name, version, source)
     if kind == "go_mod" and go_block is not None:
         unparseable = True
-    if kind == "requirements" and not pairs:
-        if not any(
-            line.strip() and not line.strip().startswith("#")
-            for line in lines
-        ):
-            unparseable = True
+    if kind == "requirements":
+        if requirement_options:
+            pairs.source_tables["requirements.options"] = json.dumps(
+                sorted(requirement_options), separators=(",", ":")
+            )
+        if not pairs and not requirement_options:
+            if not any(
+                line.strip() and not line.strip().startswith("#")
+                for line in lines
+            ):
+                unparseable = True
     return pairs, unparseable
 
 
@@ -4000,6 +4098,11 @@ class _DependencyPairs(dict):
 def _canonical_lock_source_text(text: str) -> str:
     """Canonical text for a source string; URL scheme and host case-folded."""
     value = text.strip()
+    lowered = value.lower()
+    if lowered.startswith("workspace:"):
+        rest = lowered[len("workspace:") :].strip()
+        if rest in ("*", "^", "~"):
+            return "workspace:*"
     scheme_sep = value.find("://")
     if scheme_sep <= 0:
         return value
@@ -4112,6 +4215,89 @@ def _provenance_maps_match(old_map, new_map) -> bool:
     return True
 
 
+def _normalize_source_version_tokens(source: str, versions) -> str:
+    text = source
+    tokens = sorted(
+        {
+            str(value)
+            for value in versions
+            if isinstance(value, str)
+            and value
+            and _UNBOUNDED_MARKER not in value
+        },
+        key=len,
+        reverse=True,
+    )
+    for token in tokens:
+        text = re.sub(
+            rf"(?<![0-9A-Za-z]){re.escape(token)}(?![0-9A-Za-z])",
+            "<version>",
+            text,
+        )
+    return text
+
+
+def _normalized_flat_sources(source_map, versions) -> set[str]:
+    normalized = set()
+    for values in source_map.values():
+        for source in values:
+            normalized.add(
+                _normalize_source_version_tokens(source, versions)
+            )
+    return normalized
+
+
+def _catalog_tables_have_major(old_value, new_value) -> bool:
+    if old_value is None and new_value is None:
+        return False
+    if old_value is None:
+        old_value = "{}"
+    if new_value is None:
+        new_value = "{}"
+    if old_value == new_value:
+        return False
+    try:
+        old_table = json.loads(old_value)
+        new_table = json.loads(new_value)
+    except (TypeError, json.JSONDecodeError, RecursionError):
+        return True
+    if not isinstance(old_table, dict) or not isinstance(new_table, dict):
+        return True
+    if set(old_table) != set(new_table):
+        return True
+    for group in old_table:
+        old_packages = old_table[group]
+        new_packages = new_table[group]
+        if not isinstance(old_packages, dict) or not isinstance(
+            new_packages, dict
+        ):
+            return True
+        if set(old_packages) != set(new_packages):
+            return True
+        for package in old_packages:
+            old_spec = old_packages[package]
+            new_spec = new_packages[package]
+            if old_spec == new_spec:
+                continue
+            if not isinstance(old_spec, str) or not isinstance(new_spec, str):
+                return True
+            old_ok, old_version = _version_from_spec(old_spec)
+            new_ok, new_version = _version_from_spec(new_spec)
+            if (
+                old_ok
+                and new_ok
+                and old_version is not None
+                and new_version is not None
+            ):
+                if _versions_have_major_increase(
+                    [old_version], [new_version]
+                ):
+                    return True
+                continue
+            return True
+    return False
+
+
 def _alias_self_free_sources(dep_name, dep_sources):
     # npm aliases normalize the pair key to the alias target, so an
     # `npm:<dep_name>` source is redundant with the key and matches a plain
@@ -4166,6 +4352,7 @@ def _inline_dep_source(spec):
         "subdirectory",
         "path",
         "registry",
+        "source",
     ):
         if key in spec:
             value = spec[key]
@@ -4174,7 +4361,8 @@ def _inline_dep_source(spec):
                 continue
             fields[key] = value
     if not any(
-        key in fields for key in ("git", "url", "path", "registry")
+        key in fields
+        for key in ("git", "url", "path", "registry", "source")
     ):
         return None, bad
     return _canonical_lock_source(fields), bad
@@ -4476,6 +4664,26 @@ def _compare_dependency_maps(old_pairs, new_pairs, *, strict_identity: bool = Fa
                     versionless_sources, versioned_sources
                 ):
                     major = True
+            if not major:
+                old_version_tokens = old_set | {
+                    key
+                    for key in old_dep_sources
+                    if isinstance(key, str)
+                }
+                new_version_tokens = new_set | {
+                    key
+                    for key in new_dep_sources
+                    if isinstance(key, str)
+                }
+                if not _source_sets_match(
+                    _normalized_flat_sources(
+                        old_dep_sources, old_version_tokens
+                    ),
+                    _normalized_flat_sources(
+                        new_dep_sources, new_version_tokens
+                    ),
+                ):
+                    major = True
     old_override_refs = getattr(old_pairs, "override_refs", None) or {}
     new_override_refs = getattr(new_pairs, "override_refs", None) or {}
     for target in set(old_override_refs) | set(new_override_refs):
@@ -4517,7 +4725,21 @@ def _compare_dependency_maps(old_pairs, new_pairs, *, strict_identity: bool = Fa
             major = True
     old_source_tables = getattr(old_pairs, "source_tables", None) or {}
     new_source_tables = getattr(new_pairs, "source_tables", None) or {}
-    if old_source_tables != new_source_tables:
+    old_catalogs = old_source_tables.get("catalogs")
+    new_catalogs = new_source_tables.get("catalogs")
+    old_other_tables = {
+        key: value
+        for key, value in old_source_tables.items()
+        if key != "catalogs"
+    }
+    new_other_tables = {
+        key: value
+        for key, value in new_source_tables.items()
+        if key != "catalogs"
+    }
+    if old_other_tables != new_other_tables:
+        major = True
+    if _catalog_tables_have_major(old_catalogs, new_catalogs):
         major = True
     old_versioned = {
         name for name, values in old_pairs.items() if any(v is not None for v in values)
@@ -4541,25 +4763,22 @@ def _compare_dependency_maps(old_pairs, new_pairs, *, strict_identity: bool = Fa
         removed_declared = set(old_declared_targets) - set(new_declared_targets)
         added_declared = set(new_declared_targets) - set(old_declared_targets)
         if removed_declared and added_declared:
-            removed_targets = set().union(
-                *(old_declared_targets[key] for key in removed_declared)
-            )
-            added_targets = set().union(
-                *(new_declared_targets[key] for key in added_declared)
-            )
-            if removed_targets.isdisjoint(added_targets):
-                old_alias = any(
-                    target != key
-                    for key in removed_declared
-                    for target in old_declared_targets[key]
-                )
-                new_alias = any(
-                    target != key
-                    for key in added_declared
-                    for target in new_declared_targets[key]
-                )
-                if old_alias or new_alias:
-                    unparseable = True
+            removed_alias_targets = set()
+            for removed_key in removed_declared:
+                removed_targets = old_declared_targets[removed_key]
+                if any(target != removed_key for target in removed_targets):
+                    removed_alias_targets.update(removed_targets)
+            added_alias_targets = set()
+            for added_key in added_declared:
+                added_targets = new_declared_targets[added_key]
+                if any(target != added_key for target in added_targets):
+                    added_alias_targets.update(added_targets)
+            if (
+                removed_alias_targets
+                and added_alias_targets
+                and added_alias_targets != removed_alias_targets
+            ):
+                unparseable = True
     new_versionless_only = {
         name for name, values in new_pairs.items() if all(v is None for v in values)
     }
@@ -4884,7 +5103,7 @@ def _parse_npm_content(text: str):
         # versionless.
         pairs.setdefault(target_key, []).append(None)
 
-    def add_overrides(table, parent=None):
+    def add_overrides(table, parent=None, *, top_level=True):
         nonlocal bad
         if not isinstance(table, dict):
             bad = True
@@ -4911,9 +5130,13 @@ def _parse_npm_content(text: str):
                 if _npm_dollar_reference(value):
                     add_dollar_ref(name, value)
                 else:
-                    add_dep(name, value, override_for=name)
+                    add_dep(
+                        name,
+                        value,
+                        override_for=name if top_level else None,
+                    )
             elif isinstance(value, dict):
-                add_overrides(value, parent=name)
+                add_overrides(value, parent=name, top_level=False)
             else:
                 bad = True
 
@@ -5793,37 +6016,107 @@ def _strip_pnpm_quotes(text: str) -> str:
     return value
 
 
+_PNPM_PEER_NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9._-]*$")
+_PNPM_SCOPED_PEER_NAME_RE = re.compile(
+    r"^@[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$"
+)
+_PNPM_PEER_VERSION_RE = re.compile(
+    r"^[vV]?\d+(?:\.\d+){0,2}(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$"
+)
+_PNPM_PEER_VERSION_MARKER = "__peer__"
+
+
+def _pnpm_peer_suffix_parts(content: str):
+    peer, sep, version = content.rpartition("@")
+    if not sep or not peer or not version:
+        return None
+    if (
+        _PNPM_PEER_NAME_RE.fullmatch(peer) is None
+        and _PNPM_SCOPED_PEER_NAME_RE.fullmatch(peer) is None
+    ):
+        return None
+    if _PNPM_PEER_VERSION_RE.fullmatch(version) is None:
+        return None
+    return peer, version
+
+
+def _pnpm_pop_trailing_parenthetical(text: str):
+    if not text.endswith(")"):
+        return None
+    depth = 0
+    start = None
+    for index in range(len(text) - 1, -1, -1):
+        char = text[index]
+        if char == ")":
+            depth += 1
+        elif char == "(":
+            depth -= 1
+            if depth == 0:
+                start = index
+                break
+    if start is None or start == 0:
+        return None
+    return start, text[start + 1 : -1]
+
+
 def _pnpm_strip_descriptor_peer_suffix(version_text: str) -> str:
     """Strip a trailing peer suffix from a protocol/git-host descriptor."""
     text = _strip_pnpm_quotes(version_text)
     while True:
         changed = False
         while text.endswith(")"):
-            depth = 0
-            start = None
-            for index in range(len(text) - 1, -1, -1):
-                char = text[index]
-                if char == ")":
-                    depth += 1
-                elif char == "(":
-                    depth -= 1
-                    if depth == 0:
-                        start = index
-                        break
-            if start is None or start == 0:
+            popped = _pnpm_pop_trailing_parenthetical(text)
+            if popped is None:
                 break
-            if "@" not in text[start + 1 : -1]:
+            start, inner = popped
+            if _pnpm_peer_suffix_parts(inner) is None:
                 break
             text = text[:start].strip()
             changed = True
         last_underscore = text.rfind("_")
         if last_underscore > 0:
             tail = text[last_underscore + 1 :]
-            if "@" in tail and "/" not in tail:
+            if "/" not in tail and _pnpm_peer_suffix_parts(tail) is not None:
                 text = text[:last_underscore].strip()
                 changed = True
         if not changed:
             return text
+
+
+def _pnpm_normalize_descriptor_peer_suffix(version_text: str) -> str:
+    """Keep peer identity but normalize peer versions for descriptor compare."""
+    text = _strip_pnpm_quotes(version_text)
+    peer_groups = []
+    end = len(text)
+    while end > 0 and text[end - 1] == ")":
+        popped = _pnpm_pop_trailing_parenthetical(text[:end])
+        if popped is None:
+            break
+        start, inner = popped
+        parts = _pnpm_peer_suffix_parts(inner)
+        if parts is None:
+            break
+        peer_groups.append(parts[0])
+        end = start
+    if peer_groups:
+        text = text[:end] + "".join(
+            f"({peer}@{_PNPM_PEER_VERSION_MARKER})"
+            for peer in reversed(peer_groups)
+        )
+    last_underscore = text.rfind("_")
+    if last_underscore > 0:
+        tail = text[last_underscore + 1 :]
+        if "/" not in tail:
+            parts = _pnpm_peer_suffix_parts(tail)
+            if parts is not None:
+                text = (
+                    text[:last_underscore]
+                    + "_"
+                    + parts[0]
+                    + "@"
+                    + _PNPM_PEER_VERSION_MARKER
+                )
+    return text
 
 
 def _pnpm_strip_peer_suffix(version_text: str) -> str:
@@ -5851,6 +6144,16 @@ def _pnpm_dep_value_source(value: str) -> str | None:
     if _pnpm_protocol_version_text(text):
         return _canonical_lock_source(text)
     return None
+
+
+def _pnpm_catalog_spec(value: str) -> str:
+    text = _strip_pnpm_quotes(value)
+    source = _manifest_url_source(text)
+    if source is None:
+        source = _pnpm_dep_value_source(text)
+    if source:
+        return source
+    return _canonical_lock_source(text) or text
 
 
 def _pnpm_bare_package_name(key: str) -> str | None:
@@ -5964,6 +6267,7 @@ def _pnpm_package_header_info(key: str):
         return None, None, False, False, None
     has_at = False
     slash_shape = False
+    raw_version_text = None
     if text.startswith("@"):
         first_slash = text.find("/")
         if first_slash <= 1:
@@ -5978,7 +6282,8 @@ def _pnpm_package_header_info(key: str):
         sep_index = min(candidates)
         name = scope + "/" + rest[:sep_index]
         sep = rest[sep_index]
-        version_text = rest[sep_index + 1 :]
+        raw_version_text = rest[sep_index + 1 :]
+        version_text = raw_version_text
         if sep == "/":
             slash_shape = True
             version_text = _pnpm_strip_peer_suffix(version_text)
@@ -6012,7 +6317,14 @@ def _pnpm_package_header_info(key: str):
                 ):
                     host_repo, _, revision = git_version_text.rpartition("/")
                     if host_repo and revision:
-                        full_descriptor = f"{name.lower()}/{git_version_text}"
+                        descriptor_version_text = (
+                            _pnpm_normalize_descriptor_peer_suffix(
+                                raw_version_text
+                            )
+                        )
+                        full_descriptor = (
+                            f"{name.lower()}/{descriptor_version_text}"
+                        )
                         return (
                             f"{name.lower()}/{host_repo}".lower(),
                             None,
@@ -6027,7 +6339,8 @@ def _pnpm_package_header_info(key: str):
         elif at_index != -1:
             has_at = True
             name = text[:at_index]
-            version_text = text[at_index + 1 :]
+            raw_version_text = text[at_index + 1 :]
+            version_text = raw_version_text
         else:
             return None, None, False, False, None
     name = name.strip().lower()
@@ -6045,7 +6358,12 @@ def _pnpm_package_header_info(key: str):
         return name, None, True, True, None
     descriptor_source = None
     if _pnpm_protocol_version_text(version_text):
-        descriptor_source = _canonical_lock_source(version_text)
+        descriptor_version_text = _pnpm_normalize_descriptor_peer_suffix(
+            raw_version_text
+            if raw_version_text is not None
+            else version_text
+        )
+        descriptor_source = _canonical_lock_source(descriptor_version_text)
     return name, version, True, False, descriptor_source
 
 
@@ -6090,6 +6408,8 @@ def _parse_pnpm_content(text: str):
     top_dep_indent = None
     top_meta_indent = None
     catalog_indent = None
+    catalog_group = None
+    catalogs_table = {}
     top_dep_entry = None
     patched_entry = None
     patched_indent = None
@@ -6177,6 +6497,7 @@ def _parse_pnpm_content(text: str):
             top_dep_indent = None
             top_meta_indent = None
             catalog_indent = None
+            catalog_group = None
             patched_indent = None
             if stripped.endswith(":"):
                 key = _strip_pnpm_quotes(stripped[:-1])
@@ -6593,15 +6914,20 @@ def _parse_pnpm_content(text: str):
 
         if section == "catalogs":
             if stripped.endswith(":"):
-                name = _strip_pnpm_quotes(stripped[:-1])
+                name = _strip_pnpm_quotes(stripped[:-1]).strip()
                 if not name:
                     bad = True
                 elif catalog_indent is None or indent == catalog_indent:
                     catalog_indent = indent
+                    catalog_group = name
                 else:
                     bad = True
                 continue
-            if catalog_indent is None or indent != catalog_indent + 2:
+            if (
+                catalog_indent is None
+                or catalog_group is None
+                or indent != catalog_indent + 2
+            ):
                 bad = True
                 continue
             if not _pnpm_map_entry_ok(stripped):
@@ -6618,6 +6944,9 @@ def _parse_pnpm_content(text: str):
                 bad = True
                 continue
             pairs.setdefault(catalog_key, []).append(catalog_version)
+            catalogs_table.setdefault(catalog_group, {})[
+                catalog_key
+            ] = _pnpm_catalog_spec(catalog_value)
             continue
 
         if section in _PNPM_SCALAR_SECTIONS:
@@ -6831,6 +7160,15 @@ def _parse_pnpm_content(text: str):
             bad = True
         if lockfile_major < 9 and saw_snapshots:
             bad = True
+    if catalogs_table:
+        pairs.source_tables["catalogs"] = json.dumps(
+            {
+                group: dict(sorted(entries.items()))
+                for group, entries in sorted(catalogs_table.items())
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+        )
     if not pairs:
         bad = True
     return pairs, bad
@@ -6892,6 +7230,11 @@ def _uv_pyproject_source(entry):
     return _uv_pyproject_source_entry(entry)
 
 
+_PYPROJECT_INDEX_IDENTITY_KEYS = frozenset(
+    {"name", "url", "priority", "default", "explicit"}
+)
+
+
 def _pyproject_index_table_identity(value):
     """Canonical identity for [[tool.poetry.source]] / [[tool.uv.index]]."""
     if isinstance(value, dict):
@@ -6904,6 +7247,8 @@ def _pyproject_index_table_identity(value):
     for item in entries:
         if not isinstance(item, dict):
             return None, True
+        if set(item) - _PYPROJECT_INDEX_IDENTITY_KEYS:
+            return None, True
         name = item.get("name")
         url = item.get("url")
         if (
@@ -6913,12 +7258,31 @@ def _pyproject_index_table_identity(value):
             or not url.strip()
         ):
             return None, True
-        normalized.append(
-            {"name": name.strip(), "url": _canonical_lock_source(url)}
-        )
+        entry = {
+            "name": name.strip(),
+            "url": _canonical_lock_source(url),
+        }
+        if "priority" in item:
+            priority = item.get("priority")
+            if not isinstance(priority, str) or not priority.strip():
+                return None, True
+            entry["priority"] = priority.strip()
+        for key in ("default", "explicit"):
+            if key in item:
+                flag = item.get(key)
+                if not isinstance(flag, bool):
+                    return None, True
+                entry[key] = flag
+        normalized.append(entry)
     if not normalized:
         return None, False
-    normalized.sort(key=lambda entry: (entry["name"], entry["url"] or ""))
+    normalized.sort(
+        key=lambda entry: (
+            entry["name"],
+            entry["url"] or "",
+            json.dumps(entry, sort_keys=True, separators=(",", ":")),
+        )
+    )
     return (
         json.dumps(normalized, sort_keys=True, separators=(",", ":")),
         False,
@@ -7363,8 +7727,11 @@ def _pipfile_source(spec):
     return _canonical_lock_source(fields), bad
 
 
+_PIPFILE_SOURCE_TABLE_KEYS = frozenset({"name", "url", "verify_ssl"})
+
+
 def _pipfile_source_table_identity(doc):
-    """Canonical identity for a Pipfile [[source]] table (name + url)."""
+    """Canonical identity for a Pipfile [[source]] table."""
     raw = doc.get("source")
     if raw is None:
         return None, False
@@ -7373,6 +7740,8 @@ def _pipfile_source_table_identity(doc):
     entries = []
     for item in raw:
         if not isinstance(item, dict):
+            return None, True
+        if set(item) - _PIPFILE_SOURCE_TABLE_KEYS:
             return None, True
         name = item.get("name")
         url = item.get("url")
@@ -7383,12 +7752,25 @@ def _pipfile_source_table_identity(doc):
             or not url.strip()
         ):
             return None, True
-        entries.append(
-            {"name": name.strip(), "url": _canonical_lock_source(url)}
-        )
+        entry = {
+            "name": name.strip(),
+            "url": _canonical_lock_source(url),
+        }
+        if "verify_ssl" in item:
+            verify_ssl = item.get("verify_ssl")
+            if not isinstance(verify_ssl, bool):
+                return None, True
+            entry["verify_ssl"] = verify_ssl
+        entries.append(entry)
     if not entries:
         return None, False
-    entries.sort(key=lambda entry: (entry["name"], entry["url"] or ""))
+    entries.sort(
+        key=lambda entry: (
+            entry["name"],
+            entry["url"] or "",
+            json.dumps(entry, sort_keys=True, separators=(",", ":")),
+        )
+    )
     return json.dumps(entries, sort_keys=True, separators=(",", ":")), False
 
 
@@ -7561,6 +7943,14 @@ def _analyse_manifest_content_pair(
         strict_identity=kind in ("go_mod", "go_sum", "npm_lock"),
     )
     if kind in ("poetry_lock", "uv_lock") and old_pairs and not new_pairs:
+        bad = True
+    if (
+        kind == "requirements"
+        and old_text is None
+        and getattr(new_pairs, "source_tables", {}).get(
+            "requirements.options"
+        )
+    ):
         bad = True
     return major, bad or disjoint
 
