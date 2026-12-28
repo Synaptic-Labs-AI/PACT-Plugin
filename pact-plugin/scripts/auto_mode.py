@@ -5637,9 +5637,15 @@ def _inline_dep_source(spec):
                 bad = True
                 continue
             fields[key] = value
+    if "workspace" in spec:
+        workspace = spec["workspace"]
+        if not isinstance(workspace, bool):
+            bad = True
+        elif workspace:
+            fields["workspace"] = True
     if not any(
         key in fields
-        for key in ("git", "url", "path", "registry", "source")
+        for key in ("git", "url", "path", "registry", "source", "workspace")
     ):
         return None, bad
     return _canonical_lock_source(fields), bad
@@ -6235,6 +6241,88 @@ def _pnpm_peer_bump_key_identity(
     if not peers:
         return None
     return (name, version, tuple(sorted(peers)))
+
+
+def _pnpm_peer_key_change_edge_present(
+    old_edges,
+    new_edges,
+    old_keys,
+    new_keys,
+    header_cache=None,
+    peer_cache=None,
+) -> bool:
+    """True when a peer-version-only key move has a matching peer edge."""
+    old_only = sorted(set(old_keys) - set(new_keys))
+    new_only = sorted(set(new_keys) - set(old_keys))
+    if not old_only or not new_only:
+        return False
+    old_groups: dict[tuple, list[str]] = {}
+    new_groups: dict[tuple, list[str]] = {}
+    for key in old_only:
+        identity = _pnpm_peer_bump_key_identity(
+            key,
+            header_cache=header_cache,
+            peer_cache=peer_cache,
+        )
+        if identity is not None:
+            old_groups.setdefault(identity, []).append(key)
+    for key in new_only:
+        identity = _pnpm_peer_bump_key_identity(
+            key,
+            header_cache=header_cache,
+            peer_cache=peer_cache,
+        )
+        if identity is not None:
+            new_groups.setdefault(identity, []).append(key)
+    attempts = 0
+    for identity in set(old_groups) & set(new_groups):
+        old_group = old_groups[identity]
+        new_group = new_groups[identity]
+        if (
+            len(old_group) > _PNPM_PEER_BUMP_GROUP_LIMIT
+            or len(new_group) > _PNPM_PEER_BUMP_GROUP_LIMIT
+        ):
+            return True
+        old_info = [
+            (
+                key,
+                dict(_pnpm_key_peer_parts(key, cache=peer_cache)),
+                {
+                    dependency.lower()
+                    for dependency in old_edges.get(key, {})
+                },
+            )
+            for key in old_group
+        ]
+        new_info = [
+            (
+                key,
+                dict(_pnpm_key_peer_parts(key, cache=peer_cache)),
+                {
+                    dependency.lower()
+                    for dependency in new_edges.get(key, {})
+                },
+            )
+            for key in new_group
+        ]
+        for old_key, old_peers, old_deps in old_info:
+            for new_key, new_peers, new_deps in new_info:
+                attempts += 1
+                if attempts > _PNPM_PEER_BUMP_ATTEMPT_LIMIT:
+                    return True
+                if set(old_peers) != set(new_peers):
+                    continue
+                changed = [
+                    peer
+                    for peer in old_peers
+                    if old_peers[peer] != new_peers[peer]
+                ]
+                if len(changed) != 1:
+                    continue
+                peer = changed[0].lower()
+                if peer in old_deps or peer in new_deps:
+                    return True
+    return False
 
 
 def _edge_key_sets_explained_by_peer_bump(
@@ -6860,11 +6948,19 @@ def _compare_dependency_maps(old_pairs, new_pairs, *, strict_identity: bool = Fa
         new_edges, header_cache=header_cache
     )
     for name in set(old_edge_groups) & set(new_edge_groups):
-        if (
-            old_edge_keys[name] != new_edge_keys[name]
-            and old_edge_groups[name] != new_edge_groups[name]
-        ):
-            if not _edge_key_sets_explained_by_peer_bump(
+        if old_edge_keys[name] != new_edge_keys[name]:
+            peer_key_edge_present = _pnpm_peer_key_change_edge_present(
+                old_edges,
+                new_edges,
+                old_edge_keys[name],
+                new_edge_keys[name],
+                header_cache=header_cache,
+                peer_cache=peer_cache,
+            )
+            if (
+                old_edge_groups[name] != new_edge_groups[name]
+                or peer_key_edge_present
+            ) and not _edge_key_sets_explained_by_peer_bump(
                 old_edges,
                 new_edges,
                 old_edge_keys[name],
@@ -9635,8 +9731,7 @@ def _pnpm_value_identity(value: str):
 
 
 def _pnpm_resolution_balance_ok(inner: str) -> bool:
-    brace = 0
-    bracket = 0
+    stack: list[str] = []
     index = 0
     length = len(inner)
     while index < length:
@@ -9661,20 +9756,18 @@ def _pnpm_resolution_balance_ok(inner: str) -> bool:
                     break
                 index += 1
             continue
-        if char == "{":
-            brace += 1
+        if char in "{[":
+            stack.append(char)
         elif char == "}":
-            if brace == 0:
+            if not stack or stack[-1] != "{":
                 return False
-            brace -= 1
-        elif char == "[":
-            bracket += 1
+            stack.pop()
         elif char == "]":
-            if bracket == 0:
+            if not stack or stack[-1] != "[":
                 return False
-            bracket -= 1
+            stack.pop()
         index += 1
-    return brace == 0 and bracket == 0
+    return not stack
 
 
 def _pnpm_resolution_source(value: str) -> str | None:
@@ -10154,6 +10247,38 @@ def _parse_pnpm_content(text: str):
                 continue
             key = match.group(1).strip().lower()
             value = match.group(3).strip()
+            if (
+                key in _PNPM_IMPORTER_META_SECTIONS
+                and importer_indent is not None
+                and indent == importer_indent + 2
+                and value
+            ):
+                finish_dep()
+                if deps_section_indent is not None and indent <= deps_section_indent:
+                    deps_section_indent = None
+                    dep_entry_indent = None
+                if key in importer_child_seen:
+                    bad = True
+                else:
+                    importer_child_seen.add(key)
+                    entries = _pnpm_flow_map_raw_entries(value)
+                    if entries is None or not _record_pnpm_meta_direct_flow(
+                        pairs,
+                        importer_name or "",
+                        key,
+                        value,
+                        scope="importer",
+                    ):
+                        bad = True
+                    else:
+                        for entry_key in entries:
+                            importer_meta_entries.append((key, entry_key))
+                importer_other_indent = None
+                importer_other_name = None
+                importer_meta_headers_seen.clear()
+                importer_meta_children_seen.clear()
+                importer_meta_current_entry = None
+                continue
             if re.fullmatch(r"\{\s*\}", value) and (
                 importer_indent is None or indent <= importer_indent
             ):
@@ -10898,7 +11023,7 @@ def _parse_pnpm_content(text: str):
                                 descriptor=descriptor,
                             ):
                                 bad = True
-                        elif value:
+                        elif value and _pnpm_resolution_balance_ok(value):
                             pairs.record_meta(
                                 scope,
                                 owner,
@@ -12397,6 +12522,7 @@ def _parse_poetry_lock_content(text: str, *, uv: bool = False):
         return {}, True
     pairs = _DependencyPairs()
     bad = False
+    metadata_files: dict[str, list[str]] = {}
     if uv:
         pairs.uv_artifact_provenance = True
         uv_version = doc.get("version")
@@ -12429,6 +12555,37 @@ def _parse_poetry_lock_content(text: str, *, uv: bool = False):
         )
         if not packages and not has_poetry_evidence:
             bad = True
+        if isinstance(metadata, dict) and "files" in metadata:
+            raw_metadata_files = metadata.get("files")
+            if not isinstance(raw_metadata_files, dict):
+                bad = True
+            else:
+                for raw_name, raw_entries in raw_metadata_files.items():
+                    if not isinstance(raw_name, str) or not raw_name.strip():
+                        bad = True
+                        continue
+                    if not isinstance(raw_entries, list):
+                        bad = True
+                        continue
+                    dist_key = _python_dist_name(raw_name)
+                    bucket = metadata_files.setdefault(dist_key, [])
+                    for item in raw_entries:
+                        if not isinstance(item, dict):
+                            bad = True
+                            continue
+                        digest = item.get("hash")
+                        if not isinstance(digest, str) or not digest.strip():
+                            bad = True
+                            continue
+                        file_name = item.get("file")
+                        if file_name is not None and (
+                            not isinstance(file_name, str)
+                            or not file_name.strip()
+                        ):
+                            bad = True
+                            continue
+                        if digest.strip() not in bucket:
+                            bucket.append(digest.strip())
     for entry in packages:
         if not isinstance(entry, dict):
             bad = True
@@ -12502,6 +12659,9 @@ def _parse_poetry_lock_content(text: str, *, uv: bool = False):
                 or size < 0
             ):
                 bad = True
+        for digest in metadata_files.get(key, []):
+            if digest not in files_hashes:
+                files_hashes.append(digest)
         if is_local:
             pairs.setdefault(key, []).append(None)
             pairs.record_source(key, None, source_identity)
@@ -14305,11 +14465,7 @@ def cmd_gate(ctx: Context, args):
     base_sha = _gh_base_tip(
         ctx.repo, info["owner"], info["repo"], base_ref, code="gh_unreadable"
     )
-    if not _has_commit(ctx.repo, head_sha):
-        raise FactError(
-            "ref_unreadable",
-            f"PR head {head_sha} is not available locally; fetch the job branch before gating",
-        )
+    _ensure_commit_local(ctx.repo, head_sha, f"refs/pull/{pr}/head")
     _ensure_commit_local(ctx.repo, base_sha, base_ref)
     merge_bases = _merge_bases(ctx.repo, base_sha, head_sha)
     diff_facts = _collect_diff_facts(ctx.repo, merge_bases, head_sha)

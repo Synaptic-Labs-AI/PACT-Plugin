@@ -806,6 +806,19 @@ class TestSelectionFlows:
         proc, payload = h.run("select", "--token", token)
         assert proc.returncode == 2 and payload["error"] == "usage"
 
+    def test_park_accepts_access_needs(self, tmp_path):
+        repo, main_sha = _setup_repo(tmp_path)
+        h = Harness(tmp_path, repo, _state(main_sha))
+        token, _ = _begin(h)
+        proc, payload = h.run(
+            "park", "--token", token, "--item", "issue:1", "--needs", "access",
+            "--tried", "fetch", "--recommendation", "grant access",
+            "--reason", "fetch failed",
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert payload["parked"] is True
+        assert payload["needs"] == "access"
+
     def test_ae4_main_red_before_bugs(self, tmp_path):
         repo, main_sha = _setup_repo(tmp_path)
         bug = {"number": 3, "title": "Bug", "labels": [{"name": "bug"}]}
@@ -1897,14 +1910,54 @@ class TestCheckReviewGate:
         receipts = [row for row in h.ledger_rows() if row["event"] == "receipt"]
         assert receipts[0]["pr"] == 0 and receipts[0]["head_sha"] == head_sha
 
-    def test_gate_refuses_local_missing_head(self, tmp_path):
+    def test_gate_refuses_unfetchable_head(self, tmp_path):
         repo, base_sha, head_sha = _feat_repo(tmp_path)
+        remote = tmp_path / "remote.git"
+        subprocess.run(["git", "init", "--bare", str(remote)], check=True, capture_output=True)
+        _git(repo, "remote", "add", "origin", str(remote))
+        _git(repo, "push", "origin", "main", "feat")
         missing_head = "b" * 40
         h = Harness(tmp_path, repo, _pr_state(base_sha, missing_head))
         token, _ = _begin(h)
         proc, payload = h.run("gate", "--token", token, "--pr", 12)
         assert proc.returncode == 3
         assert payload["error"] == "ref_unreadable"
+
+    def test_gate_fetches_live_head_and_denies_moved_head(self, tmp_path):
+        repo, base_sha, head_sha = _feat_repo(tmp_path)
+        remote = tmp_path / "remote.git"
+        subprocess.run(["git", "init", "--bare", str(remote)], check=True, capture_output=True)
+        _git(repo, "remote", "add", "origin", str(remote))
+        _git(repo, "push", "origin", "main", "feat")
+        h = Harness(tmp_path, repo, _pr_state(base_sha, head_sha))
+        token, _ = _begin(h)
+        proc, payload = h.run("check", "--token", token, "--pr", 12)
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        review_doc = tmp_path / "review.md"
+        review_doc.write_text("Reviewed.\n", encoding="utf-8")
+        proc, payload = h.run(
+            "review", "--token", token, "--pr", 12, "--head", head_sha,
+            "--base", base_sha, "--verdict", "merge-ready",
+            "--review-doc", str(review_doc),
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+
+        other = tmp_path / "other"
+        subprocess.run(["git", "clone", "-b", "feat", str(remote), str(other)], check=True, capture_output=True)
+        _git(other, "config", "user.name", "Other")
+        _git(other, "config", "user.email", "other@example.com")
+        _write(other, "src/a.txt", "moved head\n")
+        new_head = _commit(other, "advance head")
+        _git(other, "push", "origin", "feat")
+        assert _git(repo, "cat-file", "-e", f"{new_head}^{{commit}}", check=False).returncode != 0
+
+        h.set_state(_pr_state(base_sha, new_head))
+        proc, payload = h.run("gate", "--token", token, "--pr", 12)
+        assert proc.returncode == 1, (proc.stdout, proc.stderr)
+        assert payload["decision"] == "deny"
+        assert "moved_head" in payload["reasons"]
+        assert payload["head_sha"] == new_head
+        assert _git(repo, "cat-file", "-e", f"{new_head}^{{commit}}", check=False).returncode == 0
 
     def test_gate_denies_untrusted_author(self, tmp_path):
         repo, base_sha, head_sha = _feat_repo(tmp_path)

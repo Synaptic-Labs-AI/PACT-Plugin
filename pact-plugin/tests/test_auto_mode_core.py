@@ -33998,3 +33998,747 @@ class TestRound55RemediationB:
             assert auto_mode.classify_motion(candidate, policy) == [
                 "backlog"
             ], files
+
+
+class TestRound56Remediation:
+    def _classify(self, path, old, new):
+        return auto_mode.classify_boundary(
+            _content_facts(path, old, new), _policy()
+        )
+
+    def _pnpm_lock(self, body):
+        return "lockfileVersion: '9.0'\n" + body
+
+    def test_round56_cross_nested_flow_balance(self):
+        for text in ("{[}]", "{a: {[}]}", "{a: [}]}", "{a: [x}"):
+            assert auto_mode._pnpm_resolution_balance_ok(text) is False, text
+        for text in ("{a: {b: [x]}}", '"[{]"', "{a: '[x]'}", "{}"):
+            assert auto_mode._pnpm_resolution_balance_ok(text) is True, text
+        good = self._pnpm_lock(
+            "packages:\n  foo@1.0.0:\n    dependenciesMeta: "
+            "{bar: {injected: true}}\n"
+        )
+        bad_docs = (
+            self._pnpm_lock(
+                "packages:\n  foo@1.0.0:\n    dependenciesMeta:\n"
+                "      bar:\n        injected: {[}]\n"
+            ),
+            self._pnpm_lock(
+                "snapshots:\n  foo@1.0.0:\n    dependenciesMeta:\n"
+                "      bar: {a: {[}]}\n"
+            ),
+            self._pnpm_lock(
+                "packages:\n  foo@1.0.0:\n    dependenciesMeta: "
+                "{bar: {a: {[}]}}\n"
+            ),
+            self._pnpm_lock(
+                "importers:\n  .:\n    dependencies:\n      foo:\n"
+                "        specifier: ^1.0.0\n        version: 1.0.0\n"
+                "    dependenciesMeta:\n      foo:\n"
+                "        injected: {[}]\n"
+                "packages:\n  foo@1.0.0: {}\n"
+            ),
+            self._pnpm_lock(
+                "importers:\n  .:\n    dependencies:\n      foo:\n"
+                "        specifier: ^1.0.0\n        version: 1.0.0\n"
+                "    dependenciesMeta:\n"
+                "      foo: {a: [}]}\n"
+                "packages:\n  foo@1.0.0: {}\n"
+            ),
+        )
+        for doc in bad_docs:
+            assert auto_mode._parse_pnpm_content(doc)[1] is True, doc
+            assert self._classify("pnpm-lock.yaml", doc, doc) == [
+                "unclassified"
+            ], doc
+            for left, right in ((good, doc), (doc, good)):
+                assert "unclassified" in self._classify(
+                    "pnpm-lock.yaml", left, right
+                ), doc
+
+    def test_round56_metadata_field_header_balance(self):
+        for section in ("packages", "snapshots"):
+            for field in ("dependenciesMeta", "peerDependenciesMeta"):
+                for value in ("[x", "{[}"):
+                    doc = self._pnpm_lock(
+                        f"{section}:\n  foo@1.0.0:\n    {field}: {value}\n"
+                    )
+                    assert auto_mode._parse_pnpm_content(doc)[1] is True, (
+                        section,
+                        field,
+                        value,
+                    )
+                    assert self._classify(
+                        "pnpm-lock.yaml", doc, doc
+                    ) == ["unclassified"], (section, field, value)
+                for value in ("true", "[x]", "false", '"true"'):
+                    doc = self._pnpm_lock(
+                        f"{section}:\n  foo@1.0.0:\n    {field}: {value}\n"
+                    )
+                    assert auto_mode._parse_pnpm_content(doc)[1] is False, (
+                        section,
+                        field,
+                        value,
+                    )
+                    assert self._classify(
+                        "pnpm-lock.yaml", doc, doc
+                    ) == [], (section, field, value)
+
+    def test_round56_importer_inline_flow_metadata(self):
+        def importer(doc):
+            return self._pnpm_lock(
+                "importers:\n  .:\n    dependencies:\n      foo:\n"
+                "        specifier: ^1.0.0\n        version: 1.0.0\n"
+                + doc
+                + "packages:\n  foo@1.0.0: {}\n"
+            )
+
+        for doc in (
+            "    dependenciesMeta: {foo: {injected: true}}\n",
+            "    dependenciesMeta: {}\n",
+            "    peerDependenciesMeta: {foo: {injected: true}}\n",
+            "    peerDependenciesMeta: {}\n",
+            "    dependenciesMeta: {foo: true}\n",
+        ):
+            text = importer(doc)
+            assert auto_mode._parse_pnpm_content(text)[1] is False, doc
+            assert self._classify("pnpm-lock.yaml", text, text) == [], doc
+        for doc in (
+            "    dependenciesMeta: {foo: {injected: true}}}\n",
+            "    dependenciesMeta: {foo: {injected: [x}}\n",
+            "    dependenciesMeta: {foo: {injected: {[}}}}\n",
+            "    dependenciesMeta: [x\n",
+            "    dependenciesMeta: {bar: {injected: true}}\n",
+            "    peerDependenciesMeta: {foo: {a: [}]}\n",
+        ):
+            text = importer(doc)
+            assert auto_mode._parse_pnpm_content(text)[1] is True, doc
+            assert self._classify("pnpm-lock.yaml", text, text) == [
+                "unclassified"
+            ], doc
+
+    def test_round56_poetry_metadata_files_hashes(self):
+        def poetry(
+            metadata_hash,
+            lock_version="2.0",
+            per_pkg_hash=None,
+            metadata_table=True,
+        ):
+            files_line = (
+                f'files = [{{file = "Django-4.2.tar.gz", hash = '
+                f'"sha256:{per_pkg_hash}"}}]\n'
+                if per_pkg_hash is not None
+                else ""
+            )
+            table = (
+                "[metadata.files]\n"
+                "django = [{file = \"Django-4.2.tar.gz\", hash = "
+                f"\"sha256:{metadata_hash}\"}}]\n"
+                if metadata_table
+                else ""
+            )
+            return (
+                '[[package]]\nname = "django"\nversion = "4.2"\n'
+                'description = ""\noptional = false\n'
+                'python-versions = "*"\n'
+                + files_line
+                + "[metadata]\n"
+                + f'lock-version = "{lock_version}"\n'
+                + 'python-versions = "*"\ncontent-hash = "x"\n'
+                + table
+            )
+
+        for version in ("2.0", "2.1"):
+            old = poetry("aaa", lock_version=version)
+            new = poetry("bbb", lock_version=version)
+            assert auto_mode._parse_poetry_lock_content(old)[1] is False
+            assert auto_mode._parse_poetry_lock_content(new)[1] is False
+            assert self._classify("poetry.lock", old, old) == []
+            for left, right in ((old, new), (new, old)):
+                classes = self._classify("poetry.lock", left, right)
+                assert "major_updates" in classes, (version, classes)
+                assert "unclassified" not in classes, (version, classes)
+        # Per-package files hash comparison stays intact.
+        per_old = poetry("same", per_pkg_hash="ppp", metadata_table=False)
+        per_new = poetry("same", per_pkg_hash="qqq", metadata_table=False)
+        assert "major_updates" in self._classify(
+            "poetry.lock", per_old, per_new
+        )
+        assert "major_updates" in self._classify(
+            "poetry.lock", per_new, per_old
+        )
+        # Malformed metadata.files entries fail closed.
+        for bad_table in (
+            '[metadata.files]\ndjango = "bad"\n',
+            "[metadata.files]\ndjango = [{file = \"x\", hash = \"\"}]\n",
+            "[metadata.files]\ndjango = [{file = \"x\"}]\n",
+        ):
+            bad = poetry("aaa", metadata_table=False) + bad_table
+            assert auto_mode._parse_poetry_lock_content(bad)[1] is True
+            assert self._classify("poetry.lock", bad, bad) == [
+                "unclassified"
+            ]
+
+    def test_round56_cargo_workspace_inheritance(self):
+        def cargo(dep_line, workspace_dep=None):
+            ws = (
+                "[workspace.dependencies]\n"
+                f"foo = {workspace_dep}\n"
+                if workspace_dep is not None
+                else ""
+            )
+            return (
+                '[package]\nname = "x"\nversion = "0.1.0"\n\n'
+                + ws
+                + "[dependencies]\n"
+                + dep_line
+                + "\n"
+            )
+
+        workspace = cargo("foo = { workspace = true }")
+        explicit = cargo('foo = "2.0.0"')
+        patch = cargo('foo = "2.0.1"')
+        assert self._classify("Cargo.toml", workspace, workspace) == []
+        assert self._classify("Cargo.toml", explicit, patch) == []
+        for left, right in (
+            (workspace, explicit),
+            (explicit, workspace),
+            (workspace, patch),
+        ):
+            classes = self._classify("Cargo.toml", left, right)
+            assert "major_updates" in classes, (left, right, classes)
+            assert "unclassified" not in classes, (left, right, classes)
+        ws_true = cargo(
+            "foo = { workspace = true }", workspace_dep='"2.0.0"'
+        )
+        ws_explicit = cargo('foo = "2.0.0"', workspace_dep='"2.0.0"')
+        ws_major = cargo(
+            "foo = { workspace = true }", workspace_dep='"3.0.0"'
+        )
+        assert self._classify("Cargo.toml", ws_true, ws_true) == []
+        classes = self._classify("Cargo.toml", ws_true, ws_explicit)
+        assert "major_updates" in classes, classes
+        assert "unclassified" not in classes, classes
+        classes = self._classify("Cargo.toml", ws_true, ws_major)
+        assert "major_updates" in classes, classes
+        assert "unclassified" not in classes, classes
+
+    def test_round56_pnpm_snapshot_stale_peer_edge(self):
+        def lock(section, peer, edge):
+            return self._pnpm_lock(
+                f"{section}:\n"
+                f"  foo@1.0.0(react@{peer}):\n"
+                "    dependencies:\n"
+                f"      react: {edge}\n"
+            )
+
+        for section in ("packages", "snapshots"):
+            old = lock(section, "18.2.0", "18.2.0")
+            moved = lock(section, "18.3.0", "18.3.0")
+            stale = lock(section, "18.3.0", "18.2.0")
+            wrong = lock(section, "18.3.0", "18.4.0")
+            major_stale = lock(section, "19.0.0", "18.2.0")
+            for doc in (old, moved, stale, wrong, major_stale):
+                assert auto_mode._parse_pnpm_content(doc)[1] is False, doc
+            assert self._classify("pnpm-lock.yaml", old, moved) == [], section
+            for doc in (stale, wrong, major_stale):
+                for left, right in ((old, doc), (doc, old)):
+                    assert self._classify(
+                        "pnpm-lock.yaml", left, right
+                    ) == ["unclassified"], (section, doc)
+            assert self._classify("pnpm-lock.yaml", old, old) == []
+
+    def test_round56_flow_map_per_entry_raw_balance_pin(self):
+        base = (
+            "importers:\n  .:\n    dependencies:\n      foo:\n"
+            "        specifier: ^1.0.0\n        version: 1.0.0\n"
+        )
+        tail = "packages:\n  foo@1.0.0: {}\n"
+        for doc in (
+            self._pnpm_lock(
+                "packages:\n  foo@1.0.0:\n    dependenciesMeta: "
+                "{a: x}, b: z{}\n"
+            ),
+            self._pnpm_lock(
+                "packages:\n  foo@1.0.0:\n    dependenciesMeta:\n"
+                "      bar: {a: x}, b: z{}\n"
+            ),
+            self._pnpm_lock(
+                "snapshots:\n  foo@1.0.0:\n    dependenciesMeta:\n"
+                "      bar: {a: x}, b: z{}\n"
+            ),
+            self._pnpm_lock(
+                base
+                + "    dependenciesMeta:\n      foo: {a: x}, b: z{}\n"
+                + tail
+            ),
+        ):
+            assert auto_mode._parse_pnpm_content(doc)[1] is True, doc
+            assert self._classify("pnpm-lock.yaml", doc, doc) == [
+                "unclassified"
+            ], doc
+        good = self._pnpm_lock(
+            "packages:\n  foo@1.0.0:\n    dependenciesMeta: "
+            "{a: x, b: y}\n"
+        )
+        assert auto_mode._parse_pnpm_content(good)[1] is False
+        assert self._classify("pnpm-lock.yaml", good, good) == []
+        assert "access" in auto_mode.PARK_NEEDS
+
+class TestRound56RemediationB:
+    def _classify(self, path, old, new):
+        return auto_mode.classify_boundary(
+            _content_facts(path, old, new), _policy()
+        )
+
+    def _lock9(self, body):
+        return "lockfileVersion: '9.0'\n" + body
+
+    def test_round56_b_cross_nested_flow_balance(self):
+        for text in (
+            "{[}]",
+            "{a: {[}]}",
+            "{a: [}]}",
+            "{a: [x}",
+            "[{]",
+        ):
+            assert auto_mode._pnpm_resolution_balance_ok(text) is False, text
+        for text in (
+            "{a: [b]}",
+            "{a: {b: [c]}}",
+            "[{a: [b]}]",
+            '"{[}]"',
+            "{a: '[}]'}",
+            "{}",
+            "[]",
+        ):
+            assert auto_mode._pnpm_resolution_balance_ok(text) is True, text
+
+        def importer_block(value):
+            return self._lock9(
+                "importers:\n  .:\n    dependencies:\n      foo:\n"
+                "        specifier: ^1.0.0\n        version: 1.0.0\n"
+                "    dependenciesMeta:\n      foo:\n"
+                f"        injected: {value}\n"
+                "packages:\n  foo@1.0.0: {}\n"
+            )
+
+        def package_block(section, value):
+            return self._lock9(
+                f"{section}:\n  foo@1.0.0:\n    dependenciesMeta:\n"
+                "      bar:\n"
+                f"        injected: {value}\n"
+            )
+
+        for make_good, make_bad in (
+            (
+                lambda: importer_block("{a: [b]}"),
+                lambda v: importer_block(v),
+            ),
+            (
+                lambda: package_block("packages", "{a: {b: [c]}}"),
+                lambda v: package_block("packages", v),
+            ),
+            (
+                lambda: package_block("snapshots", "{a: [b]}"),
+                lambda v: package_block("snapshots", v),
+            ),
+        ):
+            good = make_good()
+            assert auto_mode._parse_pnpm_content(good)[1] is False, good
+            assert self._classify("pnpm-lock.yaml", good, good) == [], good
+            for value in ("{[}]", "{a: {[}]}", "{a: [}]}"):
+                bad = make_bad(value)
+                assert auto_mode._parse_pnpm_content(bad)[1] is True, (
+                    value,
+                    bad,
+                )
+                assert self._classify(
+                    "pnpm-lock.yaml", bad, bad
+                ) == ["unclassified"], value
+                for left, right in ((good, bad), (bad, good)):
+                    assert "unclassified" in self._classify(
+                        "pnpm-lock.yaml", left, right
+                    ), value
+        flow_good = self._lock9(
+            "packages:\n  foo@1.0.0:\n    dependenciesMeta: "
+            "{bar: {injected: {a: [b]}}}\n"
+        )
+        assert auto_mode._parse_pnpm_content(flow_good)[1] is False
+        for bad_flow in (
+            "packages:\n  foo@1.0.0:\n    dependenciesMeta: "
+            "{bar: {injected: {[}]}}\n",
+            "snapshots:\n  foo@1.0.0:\n    dependenciesMeta: "
+            "{bar: {injected: {a: {[}]}}}\n",
+        ):
+            bad = self._lock9(bad_flow)
+            assert auto_mode._parse_pnpm_content(bad)[1] is True, bad_flow
+            assert self._classify(
+                "pnpm-lock.yaml", bad, bad
+            ) == ["unclassified"], bad_flow
+
+    def test_round56_b_metadata_field_header_balance(self):
+        for section in ("packages", "snapshots"):
+            for field in ("dependenciesMeta", "peerDependenciesMeta"):
+                good = self._lock9(
+                    f"{section}:\n  foo@1.0.0:\n    {field}: true\n"
+                )
+                assert auto_mode._parse_pnpm_content(good)[1] is False
+                assert self._classify("pnpm-lock.yaml", good, good) == []
+                for value in ("false", "[x]", '"true"', "{a: 1}"):
+                    doc = self._lock9(
+                        f"{section}:\n  foo@1.0.0:\n    {field}: {value}\n"
+                    )
+                    assert auto_mode._parse_pnpm_content(doc)[1] is False, (
+                        section,
+                        field,
+                        value,
+                    )
+                    assert self._classify(
+                        "pnpm-lock.yaml", doc, doc
+                    ) == [], (section, field, value)
+                for value in ("[x", "{[}", "[a"):
+                    bad = self._lock9(
+                        f"{section}:\n  foo@1.0.0:\n    {field}: {value}\n"
+                    )
+                    assert auto_mode._parse_pnpm_content(bad)[1] is True, (
+                        section,
+                        field,
+                        value,
+                    )
+                    assert self._classify(
+                        "pnpm-lock.yaml", bad, bad
+                    ) == ["unclassified"], (section, field, value)
+                    for left, right in ((good, bad), (bad, good)):
+                        assert "unclassified" in self._classify(
+                            "pnpm-lock.yaml", left, right
+                        ), (section, field, value)
+
+    def test_round56_b_importer_inline_flow_metadata(self):
+        def importer(meta_line):
+            return self._lock9(
+                "importers:\n  .:\n    dependencies:\n      foo:\n"
+                "        specifier: ^1.0.0\n        version: 1.0.0\n"
+                f"    {meta_line}\n"
+                "packages:\n  foo@1.0.0: {}\n"
+            )
+
+        valid_docs = (
+            "dependenciesMeta: {foo: {injected: true}}",
+            "dependenciesMeta: {foo: {injected: {a: [b]}}}",
+            "dependenciesMeta: {foo: true}",
+            "dependenciesMeta: {}",
+            "peerDependenciesMeta: {foo: {injected: false}}",
+            "peerDependenciesMeta: {}",
+        )
+        for line in valid_docs:
+            doc = importer(line)
+            assert auto_mode._parse_pnpm_content(doc)[1] is False, line
+            assert self._classify("pnpm-lock.yaml", doc, doc) == [], line
+        first = importer("dependenciesMeta: {foo: {injected: true}}")
+        changed = importer("dependenciesMeta: {foo: {injected: false}}")
+        for left, right in ((first, changed), (changed, first)):
+            classes = self._classify("pnpm-lock.yaml", left, right)
+            assert "major_updates" in classes, classes
+            assert "unclassified" not in classes, classes
+
+        bad_docs = (
+            "dependenciesMeta: {foo: {injected: true}}}",
+            "dependenciesMeta: {foo: {injected: [x}}",
+            "dependenciesMeta: {foo: {injected: {[}]}}",
+            "dependenciesMeta: [x",
+            "dependenciesMeta: {bar: {injected: true}}",
+            "peerDependenciesMeta: {foo: {injected: true}}}",
+        )
+        good = importer("dependenciesMeta: {foo: {injected: true}}")
+        for line in bad_docs:
+            bad = importer(line)
+            assert auto_mode._parse_pnpm_content(bad)[1] is True, line
+            assert self._classify(
+                "pnpm-lock.yaml", bad, bad
+            ) == ["unclassified"], line
+            for left, right in ((good, bad), (bad, good)):
+                assert "unclassified" in self._classify(
+                    "pnpm-lock.yaml", left, right
+                ), line
+
+    def test_round56_b_poetry_metadata_files(self):
+        def poetry(version, metadata_hash, package_files=None, lock_version="2.0"):
+            files_line = ""
+            if package_files is not None:
+                files_line = (
+                    "files = ["
+                    + ", ".join(
+                        f'{{file = "{name}", hash = "{digest}"}}'
+                        for name, digest in package_files
+                    )
+                    + "]\n"
+                )
+            metadata_lines = ""
+            if metadata_hash is not None:
+                metadata_lines = (
+                    "[metadata.files]\n"
+                    "flask = [\n"
+                    f'    {{file = "flask-{version}.tar.gz", hash = "{metadata_hash}"}},\n'
+                    "]\n"
+                )
+            return (
+                '[[package]]\nname = "flask"\nversion = "' + version + '"\n'
+                + files_line
+                + "[metadata]\n"
+                + f'lock-version = "{lock_version}"\n'
+                + 'python-versions = "*"\ncontent-hash = "x"\n'
+                + metadata_lines
+            )
+
+        for lock_version in ("1.1", "2.0", "2.1"):
+            old = poetry("2.0.0", "sha256:aaa", lock_version=lock_version)
+            new = poetry("2.0.0", "sha256:bbb", lock_version=lock_version)
+            assert auto_mode._parse_poetry_lock_content(old)[1] is False
+            assert auto_mode._parse_poetry_lock_content(new)[1] is False
+            assert self._classify("poetry.lock", old, old) == []
+            for left, right in ((old, new), (new, old)):
+                classes = self._classify("poetry.lock", left, right)
+                assert "major_updates" in classes, (lock_version, classes)
+                assert "unclassified" not in classes, (lock_version, classes)
+            bump = poetry("2.0.1", "sha256:ccc", lock_version=lock_version)
+            for left, right in ((old, bump), (bump, old)):
+                assert self._classify("poetry.lock", left, right) == [], (
+                    lock_version,
+                    left,
+                    right,
+                )
+
+        per_old = poetry("2.0.0", None, package_files=[("flask-2.0.0.tar.gz", "ppp")])
+        per_new = poetry("2.0.0", None, package_files=[("flask-2.0.0.tar.gz", "qqq")])
+        for left, right in ((per_old, per_new), (per_new, per_old)):
+            classes = self._classify("poetry.lock", left, right)
+            assert "major_updates" in classes, classes
+            assert "unclassified" not in classes, classes
+
+        combined_old = poetry(
+            "2.0.0", "sha256:aaa", package_files=[("flask-2.0.0.tar.gz", "ppp")]
+        )
+        combined_new = poetry(
+            "2.0.0", "sha256:bbb", package_files=[("flask-2.0.0.tar.gz", "ppp")]
+        )
+        for left, right in ((combined_old, combined_new), (combined_new, combined_old)):
+            classes = self._classify("poetry.lock", left, right)
+            assert "major_updates" in classes, classes
+
+        for bad_table in (
+            '[metadata.files]\nflask = "not-a-list"\n',
+            '[metadata.files]\nflask = ["not-a-map"]\n',
+            '[metadata.files]\nflask = [{file = "flask-2.0.0.tar.gz"}]\n',
+            '[metadata.files]\nflask = [{file = "flask-2.0.0.tar.gz", hash = ""}]\n',
+        ):
+            bad = poetry("2.0.0", None) + bad_table
+            assert auto_mode._parse_poetry_lock_content(bad)[1] is True, bad_table
+            assert self._classify(
+                "poetry.lock", bad, bad
+            ) == ["unclassified"], bad_table
+
+    def test_round56_b_cargo_workspace_inheritance(self):
+        def cargo(dep_line, workspace_dep=None):
+            workspace = (
+                "[workspace.dependencies]\n"
+                f"foo = {workspace_dep}\n\n"
+                if workspace_dep is not None
+                else ""
+            )
+            return (
+                '[package]\nname = "app"\nversion = "0.1.0"\n\n'
+                + workspace
+                + "[dependencies]\n"
+                + dep_line
+                + "\n"
+            )
+
+        workspace = cargo("foo = { workspace = true }")
+        explicit = cargo('foo = "2.0.0"')
+        explicit_patch = cargo('foo = "2.0.1"')
+        assert self._classify("Cargo.toml", workspace, workspace) == []
+        for left, right in (
+            (explicit, explicit_patch),
+            (explicit_patch, explicit),
+        ):
+            assert self._classify("Cargo.toml", left, right) == []
+        for left, right in (
+            (workspace, explicit),
+            (explicit, workspace),
+        ):
+            classes = self._classify("Cargo.toml", left, right)
+            assert "major_updates" in classes, (left, right, classes)
+            assert "unclassified" not in classes, (left, right, classes)
+        ws_declared = cargo(
+            "foo = { workspace = true }", workspace_dep='"2.0.0"'
+        )
+        ws_explicit = cargo('foo = "2.0.0"', workspace_dep='"2.0.0"')
+        ws_major = cargo(
+            "foo = { workspace = true }", workspace_dep='"3.0.0"'
+        )
+        assert self._classify("Cargo.toml", ws_declared, ws_declared) == []
+        for left, right in (
+            (ws_declared, ws_explicit),
+            (ws_explicit, ws_declared),
+            (ws_declared, ws_major),
+        ):
+            classes = self._classify("Cargo.toml", left, right)
+            assert "major_updates" in classes, (left, right, classes)
+            assert "unclassified" not in classes, (left, right, classes)
+        bad_workspace = cargo('foo = { workspace = "yes" }')
+        assert auto_mode._parse_cargo_content(bad_workspace)[1] is True
+        classes = self._classify("Cargo.toml", explicit, bad_workspace)
+        assert "unclassified" in classes, classes
+
+    def test_round56_b_pnpm_snapshot_peer_edge(self):
+        def lock(section, peer, edge):
+            return self._lock9(
+                f"{section}:\n"
+                f"  foo@1.0.0(react@{peer}):\n"
+                "    dependencies:\n"
+                f"      react: {edge}\n"
+            )
+
+        for section in ("packages", "snapshots"):
+            old = lock(section, "18.2.0", "18.2.0")
+            moved = lock(section, "18.3.0", "18.3.0")
+            stale = lock(section, "18.3.0", "18.2.0")
+            wrong = lock(section, "18.3.0", "18.4.0")
+            major_stale = lock(section, "19.0.0", "18.2.0")
+            for doc in (old, moved, stale, wrong, major_stale):
+                assert auto_mode._parse_pnpm_content(doc)[1] is False, doc
+            assert self._classify("pnpm-lock.yaml", old, moved) == [], section
+            assert self._classify(
+                "pnpm-lock.yaml", moved, old
+            ) == [], section
+            for bad in (stale, wrong, major_stale):
+                for left, right in ((old, bad), (bad, old)):
+                    assert self._classify(
+                        "pnpm-lock.yaml", left, right
+                    ) == ["unclassified"], (section, bad)
+            assert self._classify("pnpm-lock.yaml", old, old) == []
+
+    def test_round56_b_gate_fetches_head_and_unfetchable(self, monkeypatch, tmp_path):
+        root = tmp_path / "state"
+        old_head = "a" * 40
+        new_head = "b" * 40
+        base_sha = "c" * 40
+        policy_sha = "d" * 40
+        effective = _policy()
+        ledger = [
+            {
+                "v": 1,
+                "event": "receipt",
+                "kind": "review",
+                "pr": 12,
+                "head_sha": old_head,
+                "base_sha": base_sha,
+                "policy_sha": policy_sha,
+                "verdict": "merge-ready",
+                "at": T0,
+            }
+        ]
+
+        class Args:
+            pass
+
+        args = Args()
+        args.pr = 12
+        args.token = "tok"
+
+        class Ctx:
+            repo = tmp_path
+
+            def policy(self):
+                return {"effective": effective, "policy_sha": policy_sha}
+
+            def state_root(self):
+                return root
+
+            def repo_info(self):
+                return {"owner": "owner", "repo": "repo", "default_branch": "main"}
+
+        calls = []
+        fail = [False]
+
+        def fake_ensure(repo, sha, ref_name):
+            calls.append((sha, ref_name))
+            if sha == new_head and fail[0]:
+                raise auto_mode.FactError("ref_unreadable", "fetch failed")
+
+        merged_calls = []
+
+        def fake_merge_bases(repo, base, head):
+            merged_calls.append((base, head))
+            return [base]
+
+        monkeypatch.setattr(auto_mode, "_require_lease_readonly", lambda *a, **k: None)
+        monkeypatch.setattr(auto_mode, "_record_rows_with_lease", lambda *a, **k: None)
+        monkeypatch.setattr(auto_mode, "read_ledger", lambda r: list(ledger))
+        monkeypatch.setattr(
+            auto_mode,
+            "_gh_pr_view",
+            lambda *a, **k: {
+                "headRefOid": new_head,
+                "baseRefName": "main",
+                "author": {"login": "michael-wojcik"},
+            },
+        )
+        monkeypatch.setattr(auto_mode, "_gh_base_tip", lambda *a, **k: base_sha)
+        monkeypatch.setattr(auto_mode, "_ensure_commit_local", fake_ensure)
+        monkeypatch.setattr(auto_mode, "_merge_bases", fake_merge_bases)
+        monkeypatch.setattr(
+            auto_mode, "_collect_diff_facts", lambda *a, **k: _facts()
+        )
+
+        payload, rc = auto_mode.cmd_gate(Ctx(), args)
+        assert calls == [(new_head, "refs/pull/12/head"), (base_sha, "main")]
+        assert rc == 1 and payload["decision"] == "deny"
+        assert payload["reasons"] == ["moved_head"], payload
+
+        calls.clear()
+        merged_calls.clear()
+        fail[0] = True
+        with pytest.raises(auto_mode.FactError) as excinfo:
+            auto_mode.cmd_gate(Ctx(), args)
+        assert excinfo.value.code == "ref_unreadable"
+        assert calls == [(new_head, "refs/pull/12/head")]
+        assert merged_calls == []
+
+    def test_round56_b_flow_map_per_entry_raw_balance(self):
+        base = (
+            "importers:\n  .:\n    dependencies:\n      foo:\n"
+            "        specifier: ^1.0.0\n        version: 1.0.0\n"
+        )
+        tail = "packages:\n  foo@1.0.0: {}\n"
+        for doc in (
+            self._lock9(
+                "packages:\n  foo@1.0.0:\n    dependenciesMeta: "
+                "{a: x}, b: z{}\n"
+            ),
+            self._lock9(
+                "packages:\n  foo@1.0.0:\n    dependenciesMeta:\n"
+                "      bar: {a: x}, b: z{}\n"
+            ),
+            self._lock9(
+                "snapshots:\n  foo@1.0.0:\n    dependenciesMeta:\n"
+                "      bar: {a: x}, b: z{}\n"
+            ),
+            self._lock9(
+                base + "    dependenciesMeta:\n      foo: {a: x}, b: z{}\n" + tail
+            ),
+            self._lock9(
+                "packages:\n  foo@1.0.0:\n    dependenciesMeta: "
+                "{p: q}, r: s{}\n"
+            ),
+        ):
+            assert auto_mode._parse_pnpm_content(doc)[1] is True, doc
+            assert self._classify(
+                "pnpm-lock.yaml", doc, doc
+            ) == ["unclassified"], doc
+        good = self._lock9(
+            "packages:\n  foo@1.0.0:\n    dependenciesMeta: {a: x, b: y}\n"
+        )
+        assert auto_mode._parse_pnpm_content(good)[1] is False
+        assert self._classify("pnpm-lock.yaml", good, good) == []

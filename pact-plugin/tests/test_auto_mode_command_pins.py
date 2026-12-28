@@ -385,7 +385,7 @@ class TestArgumentModesAndScriptSurface:
             'python3 "{plugin_root}/scripts/auto_mode.py" gate --token <t> --pr <n>',
             'python3 "{plugin_root}/scripts/auto_mode.py" park --token <t> --item "<key>"',
             'python3 "{plugin_root}/scripts/auto_mode.py" park --token <t> --item "<key>" --needs boundary --reason="<reasons>"',
-            'python3 "{plugin_root}/scripts/auto_mode.py" park --token <t> --item "<key>" --needs <boundary|owner>',
+            'python3 "{plugin_root}/scripts/auto_mode.py" park --token <t> --item "<key>" --needs <boundary|owner|access>',
             'python3 "{plugin_root}/scripts/auto_mode.py" job-end --token <t> --job <job_id>',
             'python3 "{plugin_root}/scripts/auto_mode.py" digest',
             'python3 "{plugin_root}/scripts/auto_mode.py" end --token <t>',
@@ -748,8 +748,9 @@ class TestRound2CommandPins:
         block = _numbered_step(COMMAND.read_text(encoding="utf-8"), 4)
         assert "git fetch origin refs/pull/<n>/head" in block
         assert (
-            "the script never fetches a PR head, and `check --pr` exits 3 "
-            "`ref_unreadable` while the head commit is absent"
+            "`check --pr` does not fetch a PR head and exits 3 "
+            "`ref_unreadable` while the head commit is absent (only `gate` "
+            "fetches a locally absent live PR head itself)"
         ) in block
         assert 'reuse it — `git -C "<path>" checkout --detach <head_sha>`' in block
 
@@ -1252,7 +1253,7 @@ EQUALS_FORM_LITERALS = (
     'Orchestrator-authored option text — the `--proposal`, `--tried` and `--recommendation` values — is passed in the equals form as a quoted-heredoc or file-read substitution, never as a plain double-quoted string: choose a quoted delimiter line that does not occur in the text (start from `PACT_AUTO_MODE_TEXT_EOF` and while any line equals it, append a suffix until none does), or write the text to a file with a file tool and pass `--flag="$(cat "<path>")"`.',
     ORCHESTRATOR_TEXT_HEREDOC_BLOCK,
     'with `--tried` and `--recommendation` passed in the shell-safe equals form of the orchestrator-authored option-text rule (quoted heredoc or file read; use `--needs owner` when no `boundary:` reason is present)',
-    'with `--tried` and `--recommendation` in the shell-safe equals form of the orchestrator-authored option-text rule (use `boundary` for a boundary refusal or boundary judgment, `owner` otherwise)',
+    'with `--tried` and `--recommendation` in the shell-safe equals form of the orchestrator-authored option-text rule (use `boundary` for a boundary refusal or boundary judgment, `access` for a fetch, fork or write-access failure, `owner` otherwise)',
     '--text="$(cat "<path>")"',
     '--title="$(cat "<path>")"',
 )
@@ -2619,3 +2620,87 @@ class TestRound51CommandPins:
         problems = _round51_prose_violations(mutated)
         assert "step 7 all-workflow backlog boundary write stop missing" in problems
         assert "step 7 before-start and completion backlog skip missing" not in problems
+
+
+ROUND56_GATE_EXIT3_SENTENCE = (
+    "`gate` fetches a locally absent live PR head itself before deciding, so a "
+    "`gate` exit 3 `ref_unreadable` means the live head could not be fetched at all."
+)
+ROUND56_STEP4_HEAD_SENTENCE = (
+    "`check --pr` does not fetch a PR head and exits 3 `ref_unreadable` while the "
+    "head commit is absent (only `gate` fetches a locally absent live PR head itself)"
+)
+ROUND56_STEP8_HEAD_SENTENCE = (
+    "the gate fetches a locally absent live PR head itself (by SHA, then "
+    "`refs/pull/<n>/head`) before deciding, so an unfetchable head is exit 3 "
+    "`ref_unreadable` and stops under the exit-3 rule"
+)
+ROUND56_PARK_NEEDS_TOKEN = "--needs <boundary|owner|access>"
+ROUND56_PARK_NEEDS_SENTENCE = (
+    "(use `boundary` for a boundary refusal or boundary judgment, `access` for a "
+    "fetch, fork or write-access failure, `owner` otherwise)"
+)
+ROUND56_PROSE_LITERALS = (
+    ROUND56_GATE_EXIT3_SENTENCE,
+    ROUND56_STEP4_HEAD_SENTENCE,
+    ROUND56_STEP8_HEAD_SENTENCE,
+    ROUND56_PARK_NEEDS_TOKEN,
+    ROUND56_PARK_NEEDS_SENTENCE,
+)
+
+
+def _round56_command_violations(text: str) -> list[str]:
+    problems: list[str] = []
+    exit3_line = _line_containing(text, "A non-JSON exit 1 is unreadable too")
+    if ROUND56_GATE_EXIT3_SENTENCE not in exit3_line:
+        problems.append("exit 3 gate fetch sentence missing from exit-3 bullet")
+    step4 = _numbered_step(text, 4)
+    if ROUND56_STEP4_HEAD_SENTENCE not in step4:
+        problems.append("step 4 check --pr head fetch sentence missing")
+    deny_line = _line_containing(
+        text, "`deny` whose `reasons` include `moved_head` or `moved_base`"
+    )
+    if ROUND56_STEP8_HEAD_SENTENCE not in deny_line:
+        problems.append("step 8 moved-head gate fetch sentence missing")
+    park_line = _line_containing(
+        text, "a boundary you judge beyond auto-mode — run"
+    )
+    if ROUND56_PARK_NEEDS_TOKEN not in park_line:
+        problems.append("park --needs token missing access")
+    if ROUND56_PARK_NEEDS_SENTENCE not in park_line:
+        problems.append("park --needs access explanation missing")
+    if "never fetches a PR head" in text:
+        problems.append("old gate-never-fetches prose present")
+    if "--needs <boundary|owner>" in text:
+        problems.append("old park --needs boundary|owner token present")
+    return problems
+
+
+class TestRound56CommandPins:
+    def test_round56_command_prose_is_pinned(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        assert _round56_command_violations(text) == []
+
+    @pytest.mark.parametrize("literal", ROUND56_PROSE_LITERALS)
+    def test_deleting_round56_literal_reds(self, literal):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace(literal, "", 1)
+        assert mutated != text
+        assert _round56_command_violations(mutated)
+
+    def test_restoring_old_never_fetches_and_owner_only_prose_reds(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace(
+            ROUND56_STEP4_HEAD_SENTENCE,
+            "the script never fetches a PR head, and `check --pr` exits 3 "
+            "`ref_unreadable` while the head commit is absent",
+            1,
+        ).replace(
+            ROUND56_PARK_NEEDS_TOKEN, "--needs <boundary|owner>", 1
+        )
+        assert mutated != text
+        problems = _round56_command_violations(mutated)
+        assert "step 4 check --pr head fetch sentence missing" in problems
+        assert "park --needs token missing access" in problems
+        assert "old gate-never-fetches prose present" in problems
+        assert "old park --needs boundary|owner token present" in problems
