@@ -384,20 +384,10 @@ ALPHABET_FLOOR = frozenset(path for path in DECLARED_CARRIERS if path.endswith("
 # marker inside CLAUDE.md and not a route to the store. No token above reaches
 # it, so it is a NON-MEMBER by a correct predicate.
 POPULATION_EXEMPTIONS: dict = {
-    "scripts/auto_mode.py": (
-        "not an instruction surface: its three route-token hits are inert "
-        "data, not store routes — the R11 boundary classifier's globs list "
-        "pact-plugin/scripts/archive_pin.py and "
-        "pact-plugin/skills/pact-memory/scripts/**, and its gh issue/pr list "
-        "calls pass --limit. RESIDUAL BLIND SPOT (arm 3): this whole-file "
-        "exemption hides scripts/auto_mode.py from the token arms, so a "
-        "future store-reaching call added to this file would not be reported "
-        "by them. A NON_ROUTE_INVOCATIONS carve-out cannot replace this "
-        "entry: that map is file-global, and carving --limit would idle a "
-        "ROUTE_TOKEN (the must-do-work arm reddens) while carving "
-        "archive_pin.py would hide the tool's real name; re-check this file "
-        "whenever its route-token hits change."
-    ),
+    # Empty today: scripts/auto_mode.py's known inert route-token hits are
+    # carried by FILE_NON_ROUTE_LITERALS and guarded by the dedicated
+    # TestTheAutoModeNarrowGuard arms, so a new route added to that file is
+    # visible to the token arms rather than hidden by a whole-file exemption.
 }
 
 # EXACT INVOCATIONS THAT NAME A ROUTE TOKEN AND DO NOT REACH THE STORE.
@@ -423,6 +413,81 @@ def without_non_route_invocations(text: str) -> str:
     for invocation in NON_ROUTE_INVOCATIONS:
         text = re.sub(re.escape(normalised(invocation)) + r"(?![\w-])", " ", text)
     return text
+
+
+# PER-FILE LITERAL CARVE-OUTS. Exact inert snippets that name a route token
+# without reaching the store. Unlike NON_ROUTE_INVOCATIONS (file-global), these
+# apply only to the named file, so the same literal elsewhere still selects and
+# a future real store route in this file still selects. Each entry states its
+# expected occurrence count and cause; the dedicated auto_mode arms below fail
+# on a count drift OR on any remaining selector token, so the guard cannot be
+# silently widened by adding a new route.
+FILE_NON_ROUTE_LITERALS: dict[str, tuple[tuple[str, int, str], ...]] = {
+    "scripts/auto_mode.py": (
+        (
+            '"pact-plugin/skills/pact-memory/scripts/**"',
+            1,
+            "boundary classifier glob string, not a store import",
+        ),
+        (
+            '"pact-plugin/scripts/archive_pin.py"',
+            1,
+            "boundary classifier glob string, not an archive_pin invocation",
+        ),
+        (
+            '"issue", "list", "--state", "open", "--limit", "1000"',
+            1,
+            "gh issue list pagination flag, not the memory CLI",
+        ),
+        (
+            '"pr", "list", "--state", "open", "--limit", "200"',
+            1,
+            "gh pr list pagination flag, not the memory CLI",
+        ),
+        (
+            '"pr", "list", "--state", "open", "--limit", "1000"',
+            1,
+            "gh pr list pagination flag, not the memory CLI",
+        ),
+    ),
+}
+
+
+def without_file_non_route_literals(name: str, text: str) -> str:
+    """Normalised `text` with matching per-file inert literals removed."""
+    text = normalised(text)
+    for literal, count, _cause in FILE_NON_ROUTE_LITERALS.get(name, ()):
+        needle = normalised(literal)
+        if text.count(needle) == count:
+            text = text.replace(needle, " ")
+    return text
+
+
+def store_route_tokens_in_text(name: str, text: str) -> list[str]:
+    """Selecting tokens remaining in `text` after this file's literal carve-outs."""
+    cleaned = without_file_non_route_literals(name, text)
+    return sorted(token for token in SELECTING_TOKENS if carries(cleaned, token))
+
+
+def file_non_route_literal_faults(root: Path) -> dict:
+    """Count/cause faults for the per-file inert literal carve-outs."""
+    faults = {}
+    for name, entries in FILE_NON_ROUTE_LITERALS.items():
+        text = read_carrier(root, name)
+        if not text.strip():
+            faults[name] = "file is absent or empty"
+            continue
+        norm = normalised(text)
+        for literal, count, cause in entries:
+            if not str(cause).strip():
+                faults[f"{name}:{literal}"] = "states no cause"
+                continue
+            actual = norm.count(normalised(literal))
+            if actual != count:
+                faults[f"{name}:{literal}"] = (
+                    f"expected {count} occurrence(s), found {actual}"
+                )
+    return faults
 
 # A FLOOR ON THE SIZE OF THE SOURCE REGION, and it closes a hole in arm 1.
 # EMPTY REGIONS AGREE WITH EACH OTHER. An edit that empties the block in each
@@ -839,6 +904,7 @@ def files_reaching_the_store(root: Path, tokens: dict, ignore_bar: bool = False)
         if ignore_bar:
             text = strip_marked_regions(text)
         text = without_non_route_invocations(text)
+        text = without_file_non_route_literals(relative_name(path, root), text)
         hits = sorted(token for token in tokens if carries(text, token))
         if hits:
             selected[relative_name(path, root)] = hits
@@ -1510,6 +1576,54 @@ class TestEachStoreReachingSurfaceCarriesTheBar:
         )
         assert not idle, f"no instruction surface names these: {idle}."
         assert not bare, f"these entries state no cause: {bare}."
+
+
+class TestTheAutoModeNarrowGuard:
+    """Dedicated guard for scripts/auto_mode.py, replacing its whole-file exemption.
+
+    FILE_NON_ROUTE_LITERALS removes only the exact current inert snippets from
+    that file. Any new store route, or a duplicate/missing inert literal, is
+    left in the text and reddens this arm; the silence arm also sees it because
+    POPULATION_EXEMPTIONS holds no entry for the file.
+    """
+
+    def test_auto_mode_contains_no_store_route_tokens(self):
+        name = "scripts/auto_mode.py"
+        text = read_carrier(PLUGIN_DIR, name)
+        assert text.strip(), (
+            f"{name} is absent or empty, so this arm would pass on nothing."
+        )
+        faults = file_non_route_literal_faults(PLUGIN_DIR)
+        assert not faults, (
+            f"the per-file inert literal carve-outs are stale: {faults}. "
+            "Re-read the file's route-token hits and update "
+            "FILE_NON_ROUTE_LITERALS with the exact literal, count and cause."
+        )
+        assert store_route_tokens_in_text(name, text) == [], (
+            "scripts/auto_mode.py contains an uncarved store-route token. "
+            "A real store route must be reported, not hidden by a whole-file "
+            "exemption; only inert literals belong in FILE_NON_ROUTE_LITERALS."
+        )
+        selected = files_reaching_the_store(PLUGIN_DIR, SELECTING_TOKENS)
+        assert name not in selected, (
+            f"arm 3 still selects {name} on {selected.get(name)}; its inert "
+            "literals must be the only hits and must be carved per-file."
+        )
+
+    def test_auto_mode_guard_reds_when_new_route_or_duplicate_literal_added(
+        self,
+    ):
+        name = "scripts/auto_mode.py"
+        text = read_carrier(PLUGIN_DIR, name)
+        assert text.strip()
+        with_route = text + "\nSTORE = 'memory.db'\n"
+        assert "memory.db" in store_route_tokens_in_text(
+            name, with_route
+        )
+        duplicate = text + '\n"pact-plugin/scripts/archive_pin.py"\n'
+        assert "archive_pin.py" in store_route_tokens_in_text(
+            name, duplicate
+        )
 
 
 class TestTheAlphabetDoesNotSelectItself:

@@ -25,7 +25,7 @@ rules = [
   "Every PR is reviewed with /PACT:peer-review until merge-ready.",
   "No AI attribution in commits, PRs, issues or releases; attribution is solely the repository owner.",
   "docs/ working artifacts stay untracked; never commit docs/.",
-  "A plugin version bump lands with its change in the same PR (the five release files plus a CHANGELOG section); release-file and version-bump changes are boundary:releases and always parked for the owner, never auto-merged.",
+  "A plugin version bump lands with its change in the same PR (the seven release files: the marketplace and plugin manifests, the release workflow, the release-notes check script, both READMEs, and CHANGELOG.md with a CHANGELOG section); release-file and version-bump changes are boundary:releases and always parked for the owner, never auto-merged.",
   "A protocol edit mirrors the identical change into pact-plugin/protocols/pact-protocols.md in the same commit.",
 ]
 main_red_local_checks = true

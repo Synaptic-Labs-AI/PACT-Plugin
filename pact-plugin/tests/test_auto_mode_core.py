@@ -28564,3 +28564,1008 @@ class TestRound48RemediationB:
             assert (
                 auto_mode._yaml_comment_stripped(line) == expected
             ), line
+
+
+class TestRound49Remediation:
+    def _classify(self, path, old, new):
+        return auto_mode.classify_boundary(
+            _content_facts(path, old, new), _policy()
+        )
+
+    def test_round49_a_per_entry_content_hash_tokens(self):
+        def yarn(entries):
+            return "".join(
+                f'foo@{selector}:\n'
+                f'  version "{version}"\n'
+                f'  resolved "{url}"\n'
+                for selector, version, url in entries
+            )
+
+        old_multi = yarn(
+            (
+                ("^1.0.0", "1.0.0", "https://host/x-2.0.0.tgz#rev1"),
+                ("^2.0.0", "2.0.0", "https://host/x-2.0.0.tgz#rev9"),
+            )
+        )
+        new_multi = yarn(
+            (
+                ("^1.0.0", "1.0.1", "https://host/x-2.0.0.tgz#rev2"),
+                ("^2.0.0", "2.0.0", "https://host/x-2.0.0.tgz#rev9"),
+            )
+        )
+        for left, right in ((old_multi, new_multi), (new_multi, old_multi)):
+            classes = self._classify("yarn.lock", left, right)
+            assert "major_updates" in classes, classes
+            assert "unclassified" not in classes, classes
+
+        old_single = yarn(
+            (("^1.0.0", "1.0.0", "https://host/x-2.0.0.tgz#rev1"),)
+        )
+        new_single = yarn(
+            (("^1.0.0", "1.0.1", "https://host/x-2.0.0.tgz#rev2"),)
+        )
+        for left, right in (
+            (old_single, new_single),
+            (new_single, old_single),
+        ):
+            assert "major_updates" in self._classify(
+                "yarn.lock", left, right
+            )
+
+        old_registry = yarn(
+            (
+                ("^1.0.0", "1.0.0", "https://host/x-1.0.0.tgz#aaaa"),
+                ("^2.0.0", "2.0.0", "https://host/x-2.0.0.tgz#zzzz"),
+            )
+        )
+        new_registry = yarn(
+            (
+                ("^1.0.0", "1.0.1", "https://host/x-1.0.1.tgz#bbbb"),
+                ("^2.0.0", "2.0.0", "https://host/x-2.0.0.tgz#zzzz"),
+            )
+        )
+        for left, right in (
+            (old_registry, new_registry),
+            (new_registry, old_registry),
+        ):
+            assert self._classify("yarn.lock", left, right) == []
+
+        def npm_lock(first_version, first_url, second_url):
+            return json.dumps(
+                {
+                    "lockfileVersion": 3,
+                    "packages": {
+                        "node_modules/foo": {
+                            "version": first_version,
+                            "resolved": first_url,
+                            "integrity": "sha512-a",
+                        },
+                        "node_modules/bar/node_modules/foo": {
+                            "version": "2.0.0",
+                            "resolved": second_url,
+                            "integrity": "sha512-b",
+                        },
+                    },
+                }
+            )
+
+        npm_old = npm_lock(
+            "1.0.0",
+            "https://host/x-2.0.0.tgz#rev1",
+            "https://host/x-2.0.0.tgz#rev9",
+        )
+        npm_new = npm_lock(
+            "1.0.1",
+            "https://host/x-2.0.0.tgz#rev2",
+            "https://host/x-2.0.0.tgz#rev9",
+        )
+        for left, right in ((npm_old, npm_new), (npm_new, npm_old)):
+            classes = self._classify("package-lock.json", left, right)
+            assert "major_updates" in classes, classes
+            assert "unclassified" not in classes, classes
+
+        def pnpm_lock(first_version, first_rev):
+            return (
+                "lockfileVersion: '9.0'\n"
+                "packages:\n"
+                f"  foo@{first_version}:\n"
+                "    resolution: "
+                f"{{tarball: https://host/x-2.0.0.tgz#{first_rev}}}\n"
+                "  foo@2.0.0:\n"
+                "    resolution: "
+                "{tarball: https://host/x-2.0.0.tgz#rev9}\n"
+            )
+
+        pnpm_old = pnpm_lock("1.0.0", "rev1")
+        pnpm_new = pnpm_lock("1.0.1", "rev2")
+        for left, right in ((pnpm_old, pnpm_new), (pnpm_new, pnpm_old)):
+            classes = self._classify("pnpm-lock.yaml", left, right)
+            assert "major_updates" in classes, classes
+            assert "unclassified" not in classes, classes
+
+    def test_round49_a_legacy_none_integrity_comparison(self):
+        def v2(protocol, legacy_integrity, package_resolved=None):
+            return json.dumps(
+                {
+                    "lockfileVersion": 2,
+                    "packages": {
+                        "node_modules/foo": {
+                            "version": "1.0.0",
+                            "resolved": package_resolved or protocol,
+                            "integrity": "sha512-p",
+                        }
+                    },
+                    "dependencies": {
+                        "foo": {
+                            "version": protocol,
+                            "resolved": protocol,
+                            "integrity": legacy_integrity,
+                        }
+                    },
+                }
+            )
+
+        for protocol in (
+            "git+https://github.com/o/r.git#rev1",
+            "file:../foo",
+        ):
+            old = v2(protocol, "sha512-p")
+            new = v2(protocol, "sha512-q")
+            assert auto_mode._parse_npm_lock_content(old)[1] is False
+            assert auto_mode._parse_npm_lock_content(new)[1] is False
+            for left, right in ((old, new), (new, old)):
+                classes = self._classify(
+                    "package-lock.json", left, right
+                )
+                assert "major_updates" in classes, (protocol, classes)
+                assert "unclassified" not in classes, (protocol, classes)
+
+        old_nonmatch = v2(
+            "file:../foo", "sha512-p", "file:/abs/evil/foo"
+        )
+        new_nonmatch = v2(
+            "file:../foo", "sha512-q", "file:/abs/evil/foo"
+        )
+        for left, right in (
+            (old_nonmatch, new_nonmatch),
+            (new_nonmatch, old_nonmatch),
+        ):
+            assert "major_updates" in self._classify(
+                "package-lock.json", left, right
+            )
+
+        old_versioned = json.dumps(
+            {
+                "lockfileVersion": 2,
+                "packages": {
+                    "node_modules/foo": {
+                        "version": "1.0.0",
+                        "resolved": "https://r/foo-1.0.0.tgz",
+                        "integrity": "sha512-p",
+                    }
+                },
+                "dependencies": {
+                    "foo": {
+                        "version": "1.0.0",
+                        "resolved": "https://r/foo-1.0.0.tgz",
+                        "integrity": "sha512-p",
+                    }
+                },
+            }
+        )
+        versioned_doc = json.loads(old_versioned)
+        versioned_doc["dependencies"]["foo"]["integrity"] = "sha512-q"
+        new_versioned = json.dumps(versioned_doc)
+        assert new_versioned != old_versioned
+        assert auto_mode._parse_npm_lock_content(old_versioned)[1] is False
+        assert auto_mode._parse_npm_lock_content(new_versioned)[1] is False
+        for left, right in (
+            (old_versioned, new_versioned),
+            (new_versioned, old_versioned),
+        ):
+            assert "major_updates" in self._classify(
+                "package-lock.json", left, right
+            )
+
+        v2_integrity = v2("file:../foo", "sha512-p")
+        v3 = json.dumps(
+            {
+                "lockfileVersion": 3,
+                "packages": {
+                    "node_modules/foo": {
+                        "version": "1.0.0",
+                        "resolved": "file:../foo",
+                        "integrity": "sha512-p",
+                    }
+                },
+            }
+        )
+        for left, right in ((v2_integrity, v3), (v3, v2_integrity)):
+            assert self._classify(
+                "package-lock.json", left, right
+            ) == []
+
+    def test_round49_a_package_meta_version_alignment(self):
+        def lock9(body):
+            return "lockfileVersion: '9.0'\n" + body
+
+        def two_versions(first, second):
+            return lock9(
+                "packages:\n"
+                "  foo@1.0.0:\n"
+                "    resolution: {integrity: a}\n"
+                "    dependenciesMeta:\n"
+                "      bar:\n"
+                f"        injected: {first}\n"
+                "  foo@1.0.1:\n"
+                "    resolution: {integrity: b}\n"
+                "    dependenciesMeta:\n"
+                "      bar:\n"
+                f"        injected: {second}\n"
+            )
+
+        old = two_versions("true", "false")
+        new = two_versions("false", "true")
+        for left, right in ((old, new), (new, old)):
+            classes = self._classify("pnpm-lock.yaml", left, right)
+            assert "major_updates" in classes, classes
+            assert "unclassified" not in classes, classes
+
+        old_add = lock9(
+            "packages:\n"
+            "  foo@1.0.0:\n"
+            "    resolution: {integrity: a}\n"
+            "    dependenciesMeta:\n"
+            "      bar:\n"
+            "        injected: true\n"
+            "  foo@1.0.1:\n"
+            "    resolution: {integrity: b}\n"
+        )
+        new_add = lock9(
+            "packages:\n"
+            "  foo@1.0.0:\n"
+            "    resolution: {integrity: a}\n"
+            "    dependenciesMeta:\n"
+            "      bar:\n"
+            "        injected: true\n"
+            "  foo@1.0.1:\n"
+            "    resolution: {integrity: b}\n"
+            "    dependenciesMeta:\n"
+            "      bar:\n"
+            "        injected: true\n"
+        )
+        for left, right in ((old_add, new_add), (new_add, old_add)):
+            assert "major_updates" in self._classify(
+                "pnpm-lock.yaml", left, right
+            )
+
+        bump_old = lock9(
+            "packages:\n"
+            "  foo@1.0.0:\n"
+            "    resolution: {integrity: a}\n"
+            "    dependenciesMeta:\n"
+            "      bar:\n"
+            "        injected: true\n"
+        )
+        bump_new = lock9(
+            "packages:\n"
+            "  foo@1.0.1:\n"
+            "    resolution: {integrity: a}\n"
+            "    dependenciesMeta:\n"
+            "      bar:\n"
+            "        injected: true\n"
+        )
+        for left, right in ((bump_old, bump_new), (bump_new, bump_old)):
+            classes = self._classify("pnpm-lock.yaml", left, right)
+            assert classes == [], classes
+
+        reordered_old = lock9(
+            "packages:\n"
+            "  foo@1.0.0:\n"
+            "    dependenciesMeta:\n"
+            "      baz:\n"
+            "        injected: true\n"
+            "      bar:\n"
+            "        injected: true\n"
+        )
+        reordered_new = lock9(
+            "packages:\n"
+            "  foo@1.0.0:\n"
+            "    dependenciesMeta:\n"
+            "      bar:\n"
+            "        injected: true\n"
+            "      baz:\n"
+            "        injected: true\n"
+        )
+        assert self._classify(
+            "pnpm-lock.yaml", reordered_old, reordered_new
+        ) == []
+
+        inline_old = lock9(
+            "packages:\n"
+            "  foo@1.0.0:\n"
+            "    dependenciesMeta:\n"
+            "      bar:\n"
+            "        injected: true\n"
+        )
+        inline_new = lock9(
+            "packages:\n"
+            "  foo@1.0.0:\n"
+            "    dependenciesMeta: {bar: {injected: true}}\n"
+        )
+        assert self._classify(
+            "pnpm-lock.yaml", inline_old, inline_new
+        ) == []
+
+        quoted = lock9(
+            "packages:\n"
+            "  foo@1.0.0:\n"
+            "    dependenciesMeta:\n"
+            "      'bar':\n"
+            "        injected: 'true'\n"
+        )
+        plain = lock9(
+            "packages:\n"
+            "  foo@1.0.0:\n"
+            "    dependenciesMeta:\n"
+            "      bar:\n"
+            "        injected: true\n"
+        )
+        assert self._classify("pnpm-lock.yaml", quoted, plain) == []
+
+        importer_old = lock9(
+            "importers:\n  .:\n"
+            "    dependencies:\n"
+            "      foo:\n"
+            "        specifier: ^1.0.0\n"
+            "        version: 1.0.0\n"
+            "    dependenciesMeta:\n"
+            "      foo:\n"
+            "        injected: true\n"
+        )
+        importer_new = importer_old.replace(
+            "injected: true", "injected: false"
+        )
+        for left, right in (
+            (importer_old, importer_new),
+            (importer_new, importer_old),
+        ):
+            assert "major_updates" in self._classify(
+                "pnpm-lock.yaml", left, right
+            )
+
+    def test_round49_a_render_digest_stale_heading(self):
+        base = {
+            "generated_at": T0,
+            "policy_sha": "a" * 40,
+            "policy_tip": "b" * 40,
+            "merge_ready": [],
+            "parked_for_other": [],
+            "in_flight": [],
+            "main_health": {
+                "state": "green",
+                "tip": "c" * 40,
+                "failing_checks": [],
+            },
+        }
+        stale = {
+            "pr": 6,
+            "item_key": "pr:6",
+            "title": "Stale",
+            "reasons": ["moved_head"],
+            "gated_head_sha": "h" * 40,
+            "gated_base_sha": "g" * 40,
+            "gated_policy_sha": "p" * 40,
+        }
+        text = auto_mode.render_digest(
+            {**base, "stale_merge_ready": [stale]}
+        )
+        assert "## Stale merge-ready (re-gate needed)" in text
+        merge_heading = text.index(
+            "## Merge-ready (open pull requests parked for the owner's merge)"
+        )
+        stale_heading = text.index(
+            "## Stale merge-ready (re-gate needed)"
+        )
+        stale_line = text.index("- STALE PR #6")
+        assert merge_heading < stale_heading < stale_line
+        between = text[merge_heading:stale_heading]
+        assert "- STALE PR #6" not in between
+        assert "- None." in between
+
+        fresh = {
+            "pr": 5,
+            "item_key": "pr:5",
+            "title": "Fresh",
+            "url": "https://x/pull/5",
+        }
+        text = auto_mode.render_digest(
+            {
+                **base,
+                "merge_ready": [fresh],
+                "stale_merge_ready": [stale],
+            }
+        )
+        assert text.index("- PR #5:") < text.index(
+            "## Stale merge-ready (re-gate needed)"
+        )
+        assert "## Stale merge-ready (re-gate needed)" in text
+
+        empty_text = auto_mode.render_digest(base)
+        assert "## Stale merge-ready (re-gate needed)" not in empty_text
+        assert empty_text.count("- None.") == 3
+
+    def test_round49_a_gh_queries_omit_unused_fields(self, monkeypatch):
+        calls = []
+
+        def fake_gh_json(repo, args, *, code, timeout):
+            calls.append(list(args))
+            if args[:2] == ["issue", "list"]:
+                return []
+            return [
+                {
+                    "number": 12,
+                    "title": "Fix",
+                    "author": {"login": "michael-wojcik"},
+                    "labels": [],
+                    "headRefOid": "h" * 40,
+                    "baseRefOid": "b" * 40,
+                    "headRefName": "feat",
+                    "baseRefName": "main",
+                }
+            ]
+
+        monkeypatch.setattr(auto_mode, "_gh_json", fake_gh_json)
+        assert auto_mode._fetch_open_issues(Path(".")) == []
+        prs = auto_mode._fetch_open_prs(Path("."))
+        assert len(prs) == 1
+        assert "baseRefOid" not in prs[0]
+        issue_args = calls[0]
+        issue_fields = issue_args[issue_args.index("--json") + 1]
+        assert "createdAt" not in issue_fields
+        assert issue_fields == "number,title,labels"
+        pr_args = calls[1]
+        pr_fields = pr_args[pr_args.index("--json") + 1]
+        assert "baseRefOid" not in pr_fields
+        assert pr_fields == (
+            "number,title,author,labels,headRefOid,"
+            "headRefName,baseRefName"
+        )
+
+
+class TestRound49RemediationB:
+    def _classify(self, path, old, new):
+        return auto_mode.classify_boundary(
+            _content_facts(path, old, new), _policy()
+        )
+
+    def test_round49_b_yarn_multiversion_hash_tokens(self):
+        def yarn(entries):
+            return "".join(
+                f'foo@{selector}:\n'
+                f'  version "{version}"\n'
+                f'  resolved "{url}"\n'
+                for selector, version, url in entries
+            )
+
+        def assert_major(old, new):
+            for left, right in ((old, new), (new, old)):
+                classes = self._classify("yarn.lock", left, right)
+                assert "major_updates" in classes, classes
+                assert "unclassified" not in classes, classes
+
+        def assert_clean(old, new):
+            for left, right in ((old, new), (new, old)):
+                assert (
+                    self._classify("yarn.lock", left, right) == []
+                ), (left, right)
+
+        shared_old = yarn(
+            (
+                ("^1.0.0", "1.0.0", "https://host/x-2.0.0.tgz#rev1"),
+                ("^2.0.0", "2.0.0", "https://host/x-2.0.0.tgz#rev9"),
+            )
+        )
+        shared_new = yarn(
+            (
+                ("^1.0.0", "1.0.1", "https://host/x-2.0.0.tgz#rev2"),
+                ("^2.0.0", "2.0.0", "https://host/x-2.0.0.tgz#rev9"),
+            )
+        )
+        assert_major(shared_old, shared_new)
+
+        single_old = yarn(
+            (("^1.0.0", "1.0.0", "https://host/x-2.0.0.tgz#rev1"),)
+        )
+        single_new = yarn(
+            (("^1.0.0", "1.0.1", "https://host/x-2.0.0.tgz#rev2"),)
+        )
+        assert_major(single_old, single_new)
+
+        registry_old = yarn(
+            (
+                ("^1.0.0", "1.0.0", "https://host/x-1.0.0.tgz#aaaa"),
+                ("^2.0.0", "2.0.0", "https://host/x-2.0.0.tgz#zzzz"),
+            )
+        )
+        registry_new = yarn(
+            (
+                ("^1.0.0", "1.0.1", "https://host/x-1.0.1.tgz#bbbb"),
+                ("^2.0.0", "2.0.0", "https://host/x-2.0.0.tgz#zzzz"),
+            )
+        )
+        assert_clean(registry_old, registry_new)
+
+        bump_old = yarn(
+            (
+                ("^1.0.0", "1.0.0", "https://host/x-1.0.0.tgz#a"),
+                ("^2.0.0", "2.0.0", "https://host/x-2.0.0.tgz#b"),
+            )
+        )
+        bump_new = yarn(
+            (
+                ("^1.0.0", "1.0.1", "https://host/x-1.0.1.tgz#c"),
+                ("^2.0.0", "2.0.1", "https://host/x-2.0.1.tgz#d"),
+            )
+        )
+        assert_clean(bump_old, bump_new)
+
+        source = "https://host/x-2.0.0.tgz#rev1"
+        assert auto_mode._normalized_sources_for_version(
+            {"1.0.0": [source]}, "1.0.0"
+        ) == {source}
+        assert auto_mode._normalized_sources_for_version(
+            {"2.0.0": [source]}, "2.0.0"
+        ) == {"https://host/x-<version>.tgz"}
+        multi_sources = {"1.0.0": [source], "2.0.0": [source]}
+        assert auto_mode._normalized_sources_for_version(
+            multi_sources, "1.0.0"
+        ) == {source}
+        assert auto_mode._normalized_sources_for_version(
+            multi_sources, "2.0.0"
+        ) == {"https://host/x-<version>.tgz"}
+        assert auto_mode._normalized_flat_sources(
+            {"1.0.0": [source]}
+        ) == {source}
+        assert auto_mode._normalized_flat_sources(
+            {"2.0.0": [source]}
+        ) == {"https://host/x-<version>.tgz"}
+        assert auto_mode._normalized_flat_sources(multi_sources) == {
+            source,
+            "https://host/x-<version>.tgz",
+        }
+
+    def test_round49_b_npm_v2_legacy_integrity_flips(self):
+        def lock_v2(
+            protocol,
+            legacy_integrity,
+            package_resolved=None,
+            legacy_version=None,
+        ):
+            return json.dumps(
+                {
+                    "lockfileVersion": 2,
+                    "packages": {
+                        "node_modules/foo": {
+                            "version": "1.0.0",
+                            "resolved": package_resolved or protocol,
+                            "integrity": "sha512-p",
+                        }
+                    },
+                    "dependencies": {
+                        "foo": {
+                            "version": legacy_version or protocol,
+                            "resolved": protocol,
+                            "integrity": legacy_integrity,
+                        }
+                    },
+                }
+            )
+
+        for protocol in (
+            "file:../foo",
+            "git+https://github.com/o/r.git#rev1",
+        ):
+            old = lock_v2(protocol, "sha512-p")
+            new = lock_v2(protocol, "sha512-q")
+            assert auto_mode._parse_npm_lock_content(old)[1] is False
+            assert auto_mode._parse_npm_lock_content(new)[1] is False
+            assert (
+                self._classify("package-lock.json", old, old) == []
+            )
+            for left, right in ((old, new), (new, old)):
+                classes = self._classify(
+                    "package-lock.json", left, right
+                )
+                assert "major_updates" in classes, (protocol, classes)
+                assert "unclassified" not in classes, (
+                    protocol,
+                    classes,
+                )
+
+            v3 = json.dumps(
+                {
+                    "lockfileVersion": 3,
+                    "packages": {
+                        "node_modules/foo": {
+                            "version": "1.0.0",
+                            "resolved": protocol,
+                            "integrity": "sha512-p",
+                        }
+                    },
+                }
+            )
+            for left, right in ((old, v3), (v3, old)):
+                assert self._classify(
+                    "package-lock.json", left, right
+                ) == [], (protocol, left, right)
+
+        nonmatch_old = lock_v2(
+            "file:../foo",
+            "sha512-p",
+            package_resolved="file:/abs/evil/foo",
+        )
+        nonmatch_new = lock_v2(
+            "file:../foo",
+            "sha512-q",
+            package_resolved="file:/abs/evil/foo",
+        )
+        for left, right in (
+            (nonmatch_old, nonmatch_new),
+            (nonmatch_new, nonmatch_old),
+        ):
+            assert "major_updates" in self._classify(
+                "package-lock.json", left, right
+            )
+
+        versioned_old_doc = {
+            "lockfileVersion": 2,
+            "packages": {
+                "node_modules/foo": {
+                    "version": "1.0.0",
+                    "resolved": "https://r/foo-1.0.0.tgz",
+                    "integrity": "sha512-p",
+                }
+            },
+            "dependencies": {
+                "foo": {
+                    "version": "1.0.0",
+                    "resolved": "https://r/foo-1.0.0.tgz",
+                    "integrity": "sha512-p",
+                }
+            },
+        }
+        versioned_new_doc = json.loads(json.dumps(versioned_old_doc))
+        versioned_new_doc["dependencies"]["foo"]["integrity"] = "sha512-q"
+        versioned_old = json.dumps(versioned_old_doc)
+        versioned_new = json.dumps(versioned_new_doc)
+        assert versioned_old != versioned_new
+        for left, right in (
+            (versioned_old, versioned_new),
+            (versioned_new, versioned_old),
+        ):
+            assert "major_updates" in self._classify(
+                "package-lock.json", left, right
+            )
+
+    def test_round49_b_package_meta_version_alignment(self):
+        def lock9(body):
+            return "lockfileVersion: '9.0'\n" + body
+
+        def package_lock(entries, section="dependenciesMeta"):
+            lines = ["packages:\n"]
+            for version, value, form in entries:
+                lines.append(f"  foo@{version}:\n")
+                if form == "block":
+                    lines.append(
+                        f"    {section}:\n      bar:\n"
+                        f"        injected: {value}\n"
+                    )
+                elif form == "flow":
+                    lines.append(
+                        f"    {section}:\n"
+                        f"      bar: {{injected: {value}}}\n"
+                    )
+                else:
+                    lines.append(
+                        f"    {section}: "
+                        f"{{bar: {{injected: {value}}}}}\n"
+                    )
+            return lock9("".join(lines))
+
+        for form in ("block", "flow", "direct"):
+            old = package_lock(
+                (("1.0.0", "true", form), ("2.0.0", "false", form))
+            )
+            new = package_lock(
+                (("1.0.0", "false", form), ("2.0.0", "true", form))
+            )
+            for left, right in ((old, new), (new, old)):
+                classes = self._classify(
+                    "pnpm-lock.yaml", left, right
+                )
+                assert "major_updates" in classes, (form, classes)
+                assert "unclassified" not in classes, (
+                    form,
+                    classes,
+                )
+
+        aligned_old = package_lock(
+            (("1.0.0", "true", "block"), ("2.0.0", "false", "block"))
+        )
+        aligned_new = package_lock(
+            (("1.0.1", "true", "block"), ("2.0.1", "false", "block"))
+        )
+        for left, right in (
+            (aligned_old, aligned_new),
+            (aligned_new, aligned_old),
+        ):
+            assert self._classify(
+                "pnpm-lock.yaml", left, right
+            ) == []
+
+        swapped_bump = package_lock(
+            (("1.0.1", "false", "block"), ("2.0.1", "true", "block"))
+        )
+        for left, right in (
+            (aligned_old, swapped_bump),
+            (swapped_bump, aligned_old),
+        ):
+            assert "major_updates" in self._classify(
+                "pnpm-lock.yaml", left, right
+            )
+
+        add_old = lock9(
+            "packages:\n"
+            "  foo@1.0.0:\n"
+            "    dependenciesMeta:\n"
+            "      bar:\n"
+            "        injected: true\n"
+            "  foo@2.0.0:\n"
+            "    resolution: {integrity: b}\n"
+        )
+        add_new = lock9(
+            "packages:\n"
+            "  foo@1.0.0:\n"
+            "    dependenciesMeta:\n"
+            "      bar:\n"
+            "        injected: true\n"
+            "  foo@2.0.0:\n"
+            "    dependenciesMeta:\n"
+            "      bar:\n"
+            "        injected: true\n"
+        )
+        for left, right in ((add_old, add_new), (add_new, add_old)):
+            assert "major_updates" in self._classify(
+                "pnpm-lock.yaml", left, right
+            )
+
+        peer_old = lock9(
+            "packages:\n"
+            "  foo@1.0.0:\n"
+            "    peerDependenciesMeta: {react: {optional: true}}\n"
+            "  foo@2.0.0:\n"
+            "    peerDependenciesMeta: {react: {optional: false}}\n"
+        )
+        peer_new = lock9(
+            "packages:\n"
+            "  foo@1.0.0:\n"
+            "    peerDependenciesMeta: {react: {optional: false}}\n"
+            "  foo@2.0.0:\n"
+            "    peerDependenciesMeta: {react: {optional: true}}\n"
+        )
+        for left, right in ((peer_old, peer_new), (peer_new, peer_old)):
+            assert "major_updates" in self._classify(
+                "pnpm-lock.yaml", left, right
+            )
+        peer_bump_old = lock9(
+            "packages:\n"
+            "  foo@1.0.0:\n"
+            "    peerDependenciesMeta: {react: {optional: true}}\n"
+        )
+        peer_bump_new = lock9(
+            "packages:\n"
+            "  foo@1.0.1:\n"
+            "    peerDependenciesMeta: {react: {optional: true}}\n"
+        )
+        for left, right in (
+            (peer_bump_old, peer_bump_new),
+            (peer_bump_new, peer_bump_old),
+        ):
+            assert self._classify(
+                "pnpm-lock.yaml", left, right
+            ) == []
+
+        old_key = (
+            "package",
+            "foo",
+            "1.0.0",
+            "dependenciesmeta",
+            "bar",
+            "injected",
+        )
+        new_key = (
+            "package",
+            "foo",
+            "1.0.1",
+            "dependenciesmeta",
+            "bar",
+            "injected",
+        )
+        assert auto_mode._meta_values_have_major(
+            {old_key: {"true"}}, {new_key: {"true"}}
+        ) is False
+        assert auto_mode._meta_values_have_major(
+            {old_key: {"true"}}, {new_key: {"false"}}
+        ) is True
+        assert auto_mode._meta_values_have_major(
+            {old_key: {"true"}, new_key: {"false"}},
+            {old_key: {"true"}, new_key: {"true"}},
+        ) is True
+        assert auto_mode._meta_values_have_major(
+            {
+                (
+                    "importer",
+                    ".",
+                    "dependenciesmeta",
+                    "foo",
+                    "injected",
+                ): {"true"}
+            },
+            {
+                (
+                    "importer",
+                    ".",
+                    "dependenciesmeta",
+                    "foo",
+                    "injected",
+                ): {"false"}
+            },
+        ) is True
+
+    def test_round49_b_render_digest_stale_section(self):
+        base = {
+            "generated_at": T0,
+            "policy_sha": "a" * 40,
+            "policy_tip": "b" * 40,
+            "merge_ready": [],
+            "parked_for_other": [],
+            "in_flight": [],
+            "main_health": {
+                "state": "green",
+                "tip": "c" * 40,
+                "failing_checks": [],
+            },
+        }
+
+        def stale(pr):
+            return {
+                "pr": pr,
+                "item_key": f"pr:{pr}",
+                "title": f"Stale {pr}",
+                "reasons": ["moved_head"],
+                "gated_head_sha": "h" * 40,
+                "gated_base_sha": "g" * 40,
+                "gated_policy_sha": "p" * 40,
+            }
+
+        stale_heading = "## Stale merge-ready (re-gate needed)"
+        text = auto_mode.render_digest(
+            {**base, "stale_merge_ready": [stale(6), stale(7)]}
+        )
+        assert text.count(stale_heading) == 1
+        merge_pos = text.index(
+            "## Merge-ready (open pull requests parked for the owner's merge)"
+        )
+        stale_pos = text.index(stale_heading)
+        assert merge_pos < stale_pos
+        between = text[merge_pos:stale_pos]
+        assert "- None." in between
+        assert "STALE PR #6" not in between
+        assert text.index("- STALE PR #6") > stale_pos
+        assert text.index("- STALE PR #7") > stale_pos
+
+        fresh = {
+            "pr": 5,
+            "item_key": "pr:5",
+            "title": "Fresh",
+            "url": "https://x/pull/5",
+        }
+        text = auto_mode.render_digest(
+            {
+                **base,
+                "merge_ready": [fresh],
+                "stale_merge_ready": [stale(6)],
+            }
+        )
+        assert text.count(stale_heading) == 1
+        assert text.index("- PR #5:") < text.index(stale_heading)
+        assert text.index("- STALE PR #6") > text.index(stale_heading)
+
+        empty_text = auto_mode.render_digest(base)
+        assert stale_heading not in empty_text
+        assert "STALE PR #" not in empty_text
+        assert empty_text.count("- None.") == 3
+
+    def test_round49_b_gh_queries_omit_unused_fields(self, monkeypatch):
+        calls = []
+
+        def fake_gh_json(repo, args, *, code, timeout):
+            calls.append(list(args))
+            if args[:2] == ["issue", "list"]:
+                return [
+                    {
+                        "number": 1,
+                        "title": "Issue",
+                        "labels": [{"name": "bug"}],
+                        "createdAt": "2026-01-01T00:00:00Z",
+                    }
+                ]
+            return []
+
+        monkeypatch.setattr(auto_mode, "_gh_json", fake_gh_json)
+        issues = auto_mode._fetch_open_issues(Path("."))
+        assert issues == [
+            {"number": 1, "title": "Issue", "labels": ["bug"]}
+        ]
+        assert calls[0][calls[0].index("--json") + 1] == (
+            "number,title,labels"
+        )
+        assert "createdAt" not in calls[0]
+
+        def paginated_gh_json(repo, args, *, code, timeout):
+            calls.append(list(args))
+            if args[:2] == ["pr", "list"] and args[args.index("--limit") + 1] == "200":
+                return [
+                    {
+                        "number": i,
+                        "title": f"PR {i}",
+                        "author": {"login": "michael-wojcik"},
+                        "labels": [],
+                        "headRefOid": "h" * 40,
+                        "baseRefOid": "b" * 40,
+                        "headRefName": "feat",
+                        "baseRefName": "main",
+                    }
+                    for i in range(1, 201)
+                ]
+            if args[:2] == ["pr", "list"]:
+                return [
+                    {
+                        "number": 1,
+                        "title": "PR 1",
+                        "author": {"login": "michael-wojcik"},
+                        "labels": [],
+                        "headRefOid": "h" * 40,
+                        "baseRefOid": "b" * 40,
+                        "headRefName": "feat",
+                        "baseRefName": "main",
+                    }
+                ]
+            raise AssertionError(args)
+
+        monkeypatch.setattr(auto_mode, "_gh_json", paginated_gh_json)
+        prs = auto_mode._fetch_open_prs(Path("."))
+        assert len(prs) == 1
+        assert "baseRefOid" not in prs[0]
+        assert set(prs[0]) == {
+            "number",
+            "title",
+            "author",
+            "labels",
+            "headRefOid",
+            "headRefName",
+            "baseRefName",
+        }
+        pr_calls = [entry for entry in calls if entry[:2] == ["pr", "list"]]
+        assert [entry[entry.index("--limit") + 1] for entry in pr_calls] == [
+            "200",
+            "1000",
+        ]
+        for entry in pr_calls:
+            fields = entry[entry.index("--json") + 1]
+            assert fields == (
+                "number,title,author,labels,headRefOid,"
+                "headRefName,baseRefName"
+            )
+            assert "baseRefOid" not in fields

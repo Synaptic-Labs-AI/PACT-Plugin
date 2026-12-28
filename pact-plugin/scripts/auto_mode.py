@@ -1265,9 +1265,7 @@ def _load_policy_ref(ctx: "Context", ref: str) -> dict:
 # ---------------------------------------------------------------------------
 
 
-def _state_root_for(ctx: "Context") -> Path:
-    if ctx.state_dir_override is not None:
-        return ctx.state_dir_override
+def _default_state_root_for(ctx: "Context") -> Path:
     try:
         info = ctx.repo_info()
         host = info.get("host") or "github.com"
@@ -1288,6 +1286,12 @@ def _state_root_for(ctx: "Context") -> Path:
     if not HOST_RE.match(host):
         raise FactError("gh_unreadable", f"invalid repository host {host!r}")
     return get_auto_mode_dir() / host / owner / name
+
+
+def _state_root_for(ctx: "Context") -> Path:
+    if ctx.state_dir_override is not None:
+        return ctx.state_dir_override
+    return _default_state_root_for(ctx)
 
 
 def _lease_is_valid_shape(lease) -> bool:
@@ -1973,7 +1977,7 @@ def _fetch_open_issues(repo: Path) -> list[dict]:
             "--limit",
             "1000",
             "--json",
-            "number,title,labels,createdAt",
+            "number,title,labels",
         ],
         code="gh_unreadable",
         timeout=30,
@@ -2001,7 +2005,7 @@ def _fetch_open_issues(repo: Path) -> list[dict]:
 
 
 def _fetch_open_prs(repo: Path) -> list[dict]:
-    fields = "number,title,author,labels,headRefOid,baseRefOid,headRefName,baseRefName"
+    fields = "number,title,author,labels,headRefOid,headRefName,baseRefName"
     data = _gh_json(
         repo,
         ["pr", "list", "--state", "open", "--limit", "200", "--json", fields],
@@ -2042,7 +2046,6 @@ def _fetch_open_prs(repo: Path) -> list[dict]:
                 "author": _norm_author(raw.get("author")),
                 "labels": _norm_labels(raw.get("labels")),
                 "headRefOid": raw.get("headRefOid"),
-                "baseRefOid": raw.get("baseRefOid"),
                 "headRefName": raw.get("headRefName"),
                 "baseRefName": base_ref,
             }
@@ -4762,8 +4765,13 @@ class _DependencyPairs(dict):
         entry: str,
         field: str,
         value: str,
+        *,
+        version: str | None = None,
     ) -> None:
-        key = (scope, owner, section, entry, field)
+        if scope == "package":
+            key = (scope, owner, version, section, entry, field)
+        else:
+            key = (scope, owner, section, entry, field)
         self.meta_values.setdefault(key, set()).add(value)
 
     def record_specifier(self, name: str, version) -> None:
@@ -4956,11 +4964,20 @@ def _normalize_bump_source(source: str, versions) -> str:
     )
 
 
-def _normalized_flat_sources(source_map, versions) -> set[str]:
+def _normalized_sources_for_version(source_map, version) -> set[str]:
+    tokens = {version} if isinstance(version, str) and version else set()
+    return {
+        _normalize_bump_source(source, tokens)
+        for source in source_map.get(version, ())
+    }
+
+
+def _normalized_flat_sources(source_map) -> set[str]:
     normalized = set()
-    for values in source_map.values():
+    for owner, values in source_map.items():
+        tokens = {owner} if isinstance(owner, str) and owner else set()
         for source in values:
-            normalized.add(_normalize_bump_source(source, versions))
+            normalized.add(_normalize_bump_source(source, tokens))
     return normalized
 
 
@@ -6117,6 +6134,58 @@ def _effective_override_descriptors_have_major(old_descriptor, new_descriptor):
     return True
 
 
+def _meta_values_have_major(old_meta_values, new_meta_values) -> bool:
+    """Compare meta values with version-aware package alignment."""
+
+    def split(meta):
+        package = {}
+        other = {}
+        for key, values in (meta or {}).items():
+            if (
+                isinstance(key, tuple)
+                and len(key) == 6
+                and key[0] == "package"
+            ):
+                _scope, owner, version, section, entry, field = key
+                package.setdefault(owner, {}).setdefault(version, {})[
+                    (section, entry, field)
+                ] = set(values or ())
+            else:
+                other[key] = set(values or ())
+        return package, other
+
+    def version_sort_key(version):
+        if isinstance(version, str):
+            return (0, _version_key(version))
+        return (1, str(version))
+
+    old_package, old_other = split(old_meta_values)
+    new_package, new_other = split(new_meta_values)
+    if old_other != new_other:
+        return True
+    for owner in set(old_package) | set(new_package):
+        old_versions = old_package.get(owner, {})
+        new_versions = new_package.get(owner, {})
+        common = set(old_versions) & set(new_versions)
+        for version in common:
+            if old_versions[version] != new_versions[version]:
+                return True
+        old_remaining = sorted(
+            (version for version in old_versions if version not in common),
+            key=version_sort_key,
+        )
+        new_remaining = sorted(
+            (version for version in new_versions if version not in common),
+            key=version_sort_key,
+        )
+        for old_version, new_version in zip(old_remaining, new_remaining):
+            if old_versions[old_version] != new_versions[new_version]:
+                return True
+        if len(old_remaining) != len(new_remaining):
+            return True
+    return False
+
+
 def _compare_dependency_maps(old_pairs, new_pairs, *, strict_identity: bool = False):
     """Compare name -> versions maps structurally; return (major, unparseable)."""
     major = False
@@ -6131,6 +6200,8 @@ def _compare_dependency_maps(old_pairs, new_pairs, *, strict_identity: bool = Fa
     new_sources = getattr(new_pairs, "provenance", None) or {}
     old_hashes = getattr(old_pairs, "hashes", None) or {}
     new_hashes = getattr(new_pairs, "hashes", None) or {}
+    old_legacy_sources = getattr(old_pairs, "npm_legacy_sources", None)
+    new_legacy_sources = getattr(new_pairs, "npm_legacy_sources", None)
     old_edges = getattr(old_pairs, "edges", None) or {}
     new_edges = getattr(new_pairs, "edges", None) or {}
     allow_artifact_membership = bool(
@@ -6159,6 +6230,9 @@ def _compare_dependency_maps(old_pairs, new_pairs, *, strict_identity: bool = Fa
         shared_hash_versions = set(old_set & new_set)
         if old_has_none and new_has_none:
             shared_hash_versions.add(None)
+        elif (old_legacy_sources is None) == (new_legacy_sources is None):
+            if old_dep_hashes.get(None) or new_dep_hashes.get(None):
+                shared_hash_versions.add(None)
         for hash_version in shared_hash_versions:
             if set(old_dep_hashes.get(hash_version, ())) != set(
                 new_dep_hashes.get(hash_version, ())
@@ -6212,28 +6286,16 @@ def _compare_dependency_maps(old_pairs, new_pairs, *, strict_identity: bool = Fa
                 ):
                     major = True
             if not major:
-                old_version_tokens = old_set | {
-                    key
-                    for key in old_dep_sources
-                    if isinstance(key, str)
-                }
-                new_version_tokens = new_set | {
-                    key
-                    for key in new_dep_sources
-                    if isinstance(key, str)
-                }
                 old_normalized_by_version = {
-                    version: {
-                        _normalize_bump_source(source, old_version_tokens)
-                        for source in old_dep_sources.get(version, ())
-                    }
+                    version: _normalized_sources_for_version(
+                        old_dep_sources, version
+                    )
                     for version in old_set
                 }
                 new_normalized_by_version = {
-                    version: {
-                        _normalize_bump_source(source, new_version_tokens)
-                        for source in new_dep_sources.get(version, ())
-                    }
+                    version: _normalized_sources_for_version(
+                        new_dep_sources, version
+                    )
                     for version in new_set
                 }
                 old_non_shared = old_set - shared_versions
@@ -6265,17 +6327,11 @@ def _compare_dependency_maps(old_pairs, new_pairs, *, strict_identity: bool = Fa
                             major = True
                             break
                 if not major and not _version_bump_sources_match(
-                    _normalized_flat_sources(
-                        old_dep_sources, old_version_tokens
-                    ),
-                    _normalized_flat_sources(
-                        new_dep_sources, new_version_tokens
-                    ),
+                    _normalized_flat_sources(old_dep_sources),
+                    _normalized_flat_sources(new_dep_sources),
                     allow_artifact_membership=allow_artifact_membership,
                 ):
                     major = True
-    old_legacy_sources = getattr(old_pairs, "npm_legacy_sources", None)
-    new_legacy_sources = getattr(new_pairs, "npm_legacy_sources", None)
     if old_legacy_sources is not None and new_legacy_sources is not None:
         for dep_name in set(old_legacy_sources) | set(new_legacy_sources):
             old_hidden = old_legacy_sources.get(dep_name, ())
@@ -6359,7 +6415,7 @@ def _compare_dependency_maps(old_pairs, new_pairs, *, strict_identity: bool = Fa
     new_source_tables = getattr(new_pairs, "source_tables", None) or {}
     old_meta_values = getattr(old_pairs, "meta_values", None) or {}
     new_meta_values = getattr(new_pairs, "meta_values", None) or {}
-    if old_meta_values != new_meta_values:
+    if _meta_values_have_major(old_meta_values, new_meta_values):
         major = True
     old_catalogs = old_source_tables.get("catalogs")
     new_catalogs = new_source_tables.get("catalogs")
@@ -8823,7 +8879,14 @@ def _pnpm_flow_map_raw_entries(raw: str):
 
 
 def _record_pnpm_meta_entry_flow(
-    pairs, scope: str, owner: str, section: str, entry: str, raw: str
+    pairs,
+    scope: str,
+    owner: str,
+    section: str,
+    entry: str,
+    raw: str,
+    *,
+    version: str | None = None,
 ) -> bool:
     fields = _pnpm_flow_map_raw_entries(raw)
     if fields is None:
@@ -8836,17 +8899,25 @@ def _record_pnpm_meta_entry_flow(
             entry,
             field,
             _pnpm_meta_scalar_text(field_raw),
+            version=version,
         )
     return True
 
 
 def _record_pnpm_meta_entry_value(
-    pairs, scope: str, owner: str, section: str, entry: str, raw: str
+    pairs,
+    scope: str,
+    owner: str,
+    section: str,
+    entry: str,
+    raw: str,
+    *,
+    version: str | None = None,
 ) -> bool:
     stripped = raw.strip()
     if stripped.startswith("{"):
         return _record_pnpm_meta_entry_flow(
-            pairs, scope, owner, section, entry, stripped
+            pairs, scope, owner, section, entry, stripped, version=version
         )
     pairs.record_meta(
         scope,
@@ -8855,12 +8926,18 @@ def _record_pnpm_meta_entry_value(
         entry,
         "",
         _pnpm_meta_scalar_text(stripped),
+        version=version,
     )
     return True
 
 
 def _record_pnpm_meta_direct_flow(
-    pairs, owner: str, section: str, raw: str
+    pairs,
+    owner: str,
+    section: str,
+    raw: str,
+    *,
+    version: str | None = None,
 ) -> bool:
     entries = _pnpm_flow_map_raw_entries(raw)
     if entries is None:
@@ -8868,7 +8945,7 @@ def _record_pnpm_meta_direct_flow(
     for entry, raw_value in entries.items():
         if raw_value.startswith("{"):
             if not _record_pnpm_meta_entry_flow(
-                pairs, "package", owner, section, entry, raw_value
+                pairs, "package", owner, section, entry, raw_value, version=version
             ):
                 return False
         else:
@@ -8879,6 +8956,7 @@ def _record_pnpm_meta_direct_flow(
                 entry,
                 "",
                 _pnpm_meta_scalar_text(raw_value),
+                version=version,
             )
     return True
 
@@ -10340,9 +10418,10 @@ def _parse_pnpm_content(text: str):
                             current_sources.append(tarball_source)
                     elif key in _PNPM_PACKAGE_META_BLOCK_FIELDS:
                         owner = current[0] if current and current[0] else ""
+                        version = current[1] if current and current[1] else None
                         if value.startswith("{"):
                             if not _record_pnpm_meta_direct_flow(
-                                pairs, owner, key, value
+                                pairs, owner, key, value, version=version
                             ):
                                 bad = True
                         elif value:
@@ -10353,6 +10432,7 @@ def _parse_pnpm_content(text: str):
                                 "",
                                 "",
                                 _pnpm_meta_scalar_text(value),
+                                version=version,
                             )
                         else:
                             bad = True
@@ -10396,6 +10476,7 @@ def _parse_pnpm_content(text: str):
                         package_meta_children_seen.clear()
                         package_meta_current_entry = entry_key
                         owner = current[0] if current and current[0] else ""
+                        version = current[1] if current and current[1] else None
                         if not _record_pnpm_meta_entry_value(
                             pairs,
                             "package",
@@ -10403,6 +10484,7 @@ def _parse_pnpm_content(text: str):
                             package_block_key,
                             entry_key,
                             value,
+                            version=version,
                         ):
                             bad = True
                     continue
@@ -10421,6 +10503,7 @@ def _parse_pnpm_content(text: str):
                     else:
                         package_meta_children_seen.add(child_key)
                         owner = current[0] if current and current[0] else ""
+                        version = current[1] if current and current[1] else None
                         pairs.record_meta(
                             "package",
                             owner,
@@ -10428,6 +10511,7 @@ def _parse_pnpm_content(text: str):
                             package_meta_current_entry,
                             child_key,
                             _pnpm_meta_scalar_text(value),
+                            version=version,
                         )
                     continue
                 if (
@@ -12265,15 +12349,18 @@ def render_digest(data: dict) -> str:
     else:
         lines.append("- None.")
     stale = data.get("stale_merge_ready") or []
-    for entry in stale:
-        reasons = ", ".join(entry.get("reasons") or [])
-        lines.append(
-            f"- STALE PR #{entry.get('pr')}: {digest_title(entry)} — "
-            f"{entry.get('item_key')} — re-gate needed "
-            f"(gated head {entry.get('gated_head_sha')}, base "
-            f"{entry.get('gated_base_sha')}, policy {entry.get('gated_policy_sha')}; "
-            f"reasons: {reasons})"
-        )
+    if stale:
+        lines.append("")
+        lines.append("## Stale merge-ready (re-gate needed)")
+        for entry in stale:
+            reasons = ", ".join(entry.get("reasons") or [])
+            lines.append(
+                f"- STALE PR #{entry.get('pr')}: {digest_title(entry)} — "
+                f"{entry.get('item_key')} — re-gate needed "
+                f"(gated head {entry.get('gated_head_sha')}, base "
+                f"{entry.get('gated_base_sha')}, policy {entry.get('gated_policy_sha')}; "
+                f"reasons: {reasons})"
+            )
     lines.append("")
     lines.append("## Parked for another need")
     parked = data.get("parked_for_other") or []
@@ -13244,7 +13331,7 @@ def cmd_check(ctx: Context, args):
     if args.pr is not None:
         info = ctx.repo_info()
         pr_view = _gh_pr_view(
-            ctx.repo, args.pr, "headRefOid,baseRefOid,baseRefName", code="gh_unreadable"
+            ctx.repo, args.pr, "headRefOid,baseRefName", code="gh_unreadable"
         )
         head_sha = pr_view.get("headRefOid")
         base_ref = pr_view.get("baseRefName")
@@ -13987,6 +14074,24 @@ def main(argv=None) -> int:
             getattr(args, "state_dir", None),
             getattr(args, "policy_ref", None),
         )
+        if ctx.policy_ref:
+            production_root = get_auto_mode_dir().resolve()
+            override = ctx.state_dir_override
+            needs_check = override is None
+            if override is not None:
+                try:
+                    needs_check = override.resolve().is_relative_to(
+                        production_root
+                    )
+                except OSError:
+                    needs_check = True
+            if needs_check:
+                default_root = _default_state_root_for(ctx)
+                if ctx.state_root().resolve() == default_root.resolve():
+                    raise UsageError(
+                        "--policy-ref requires a non-default state root; "
+                        "pass --state-dir outside the production state root"
+                    )
         payload, code = args.handler(ctx, args)
     except UsageError as exc:
         _emit({"error": "usage", "detail": str(exc)})

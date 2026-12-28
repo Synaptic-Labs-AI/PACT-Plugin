@@ -182,6 +182,18 @@ def _state(main_sha, api_extra=None, **overrides):
     return state
 
 
+def _live_policy_api(repo, policy_text=None):
+    """Fake gh contents API entry for reading the live policy from main."""
+    main_blob = _git_out(repo, "rev-parse", "main:.pact/auto-mode.toml")
+    text = policy_text if policy_text is not None else _policy_text()
+    return {
+        "repos/owner/repo/contents/.pact/auto-mode.toml?ref=main": {
+            "sha": main_blob,
+            "content": base64.b64encode(text.encode("utf-8")).decode("ascii"),
+        }
+    }
+
+
 class Harness:
     def __init__(self, tmp_path, repo, state):
         self.tmp_path = tmp_path
@@ -3642,20 +3654,26 @@ class TestDefaultStateRoot:
         expected = (
             home / ".claude" / "pact-auto-mode" / "github.com" / "owner" / "repo"
         )
-        h = Harness(tmp_path, repo, _state(main_sha))
+        h = Harness(
+            tmp_path, repo, _state(main_sha, api_extra=_live_policy_api(repo))
+        )
         h.env["HOME"] = str(home)
-        proc, payload = h.run("status", state_dir=False)
+        proc, payload = h.run("status", state_dir=False, policy_ref=False)
         assert proc.returncode == 0, proc.stderr
         assert payload["state_dir"] == str(expected)
         assert not expected.exists()
-        proc, payload = h.run("begin", state_dir=False)
+        proc, payload = h.run("begin", state_dir=False, policy_ref=False)
         assert proc.returncode == 0, proc.stderr
         assert (expected / "state.json").exists()
         wt = tmp_path / "wt"
         _git(repo, "worktree", "add", "-b", "wt", str(wt))
-        h2 = Harness(tmp_path, wt, _state(main_sha))
+        h2 = Harness(
+            tmp_path, wt, _state(main_sha, api_extra=_live_policy_api(repo))
+        )
         h2.env["HOME"] = str(home)
-        proc, payload = h2.run("status", state_dir=False)
+        proc, payload = h2.run(
+            "status", state_dir=False, policy_ref=False
+        )
         assert proc.returncode == 0, proc.stderr
         assert payload["state_dir"] == str(expected)
         assert payload["lease"]["held"] is True
@@ -4643,10 +4661,31 @@ class TestFailClosedFallbacks:
         expected = home / ".claude" / "pact-auto-mode" / "github.com" / "owner" / "repo"
         h = Harness(tmp_path, repo, _state(main_sha, fail_substrings=["repo view"]))
         h.env["HOME"] = str(home)
-        proc, payload = h.run("begin", state_dir=False)
+        expected.mkdir(parents=True, exist_ok=True)
+        (expected / "ledger.jsonl").write_text(
+            json.dumps(
+                {
+                    "v": 1,
+                    "event": "park",
+                    "item_key": "issue:1",
+                    "at": "2026-12-26T00:00:00Z",
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        proc, payload = h.run(
+            "answer", "--item", "issue:1", "--text", "proceed",
+            state_dir=False, policy_ref=False,
+        )
         assert proc.returncode == 0, (proc.stdout, proc.stderr)
-        assert payload["holder"] == "test-holder"
-        assert (expected / "state.json").exists()
+        assert payload["item_key"] == "issue:1"
+        rows = [
+            json.loads(line)
+            for line in (expected / "ledger.jsonl").read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+        assert any(row.get("event") == "answer" for row in rows), rows
 
     def test_state_root_without_gh_and_without_origin_exits_3(self, tmp_path):
         repo, main_sha = _setup_repo(tmp_path)
@@ -5410,3 +5449,145 @@ class TestRound47ReviewedStageOpenPrContractB:
         ][-1]
         assert latest["pr"] == 5
         assert latest["opens_pr"] is True
+
+
+class TestRound49Remediation:
+    def test_policy_ref_refused_on_default_state_root(self, tmp_path):
+        repo, main_sha = _setup_repo(tmp_path)
+        home = tmp_path / "home"
+        home.mkdir()
+        h = Harness(tmp_path, repo, _state(main_sha))
+        h.env["HOME"] = str(home)
+
+        proc, payload = h.run("policy", state_dir=False)
+        assert proc.returncode == 2, (proc.stdout, proc.stderr)
+        assert payload["error"] == "usage", payload
+        assert "--policy-ref" in payload["detail"], payload
+        assert "state root" in payload["detail"], payload
+
+        expected = (
+            home
+            / ".claude"
+            / "pact-auto-mode"
+            / "github.com"
+            / "owner"
+            / "repo"
+        )
+        argv = [
+            PYTHON,
+            str(SCRIPT),
+            "policy",
+            "--repo",
+            str(repo),
+            "--state-dir",
+            str(expected),
+            "--policy-ref",
+            "main",
+        ]
+        proc = subprocess.run(
+            argv,
+            capture_output=True,
+            text=True,
+            env=h.env,
+            timeout=90,
+            cwd=str(repo),
+        )
+        payload = json.loads(proc.stdout)
+        assert proc.returncode == 2, (proc.stdout, proc.stderr)
+        assert payload["error"] == "usage", payload
+        assert "--policy-ref" in payload["detail"], payload
+
+        proc, payload = h.run("policy")
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+
+    def test_check_pr_view_request_omits_base_ref_oid(self, tmp_path):
+        repo, base_sha, head_sha = _feat_repo(tmp_path)
+        h = Harness(tmp_path, repo, _pr_state(base_sha, head_sha))
+        token, _ = _begin(h)
+        proc, payload = h.run(
+            "check", "--token", token, "--pr", 12
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        views = [
+            entry
+            for entry in h.gh_log()
+            if entry[:2] == ["pr", "view"] and entry[2] == "12"
+        ]
+        assert views, h.gh_log()
+        for entry in views:
+            joined = " ".join(entry)
+            assert "baseRefOid" not in joined, entry
+            assert "headRefOid,baseRefName" in joined, entry
+
+
+class TestRound49RemediationB:
+    def test_policy_ref_guard_on_default_vs_test_state_root(
+        self, tmp_path
+    ):
+        repo, main_sha = _setup_repo(tmp_path)
+        home = tmp_path / "home"
+        home.mkdir()
+        expected = (
+            home
+            / ".claude"
+            / "pact-auto-mode"
+            / "github.com"
+            / "owner"
+            / "repo"
+        )
+        h = Harness(
+            tmp_path, repo, _state(main_sha, api_extra=_live_policy_api(repo))
+        )
+        h.env["HOME"] = str(home)
+        assert h.env["PACT_AUTO_MODE_ALLOW_POLICY_REF"] == "1"
+
+        detail = (
+            "--policy-ref requires a non-default state root; "
+            "pass --state-dir outside the production state root"
+        )
+        for command in ("policy", "status"):
+            proc, payload = h.run(command, state_dir=False)
+            assert proc.returncode == 2, (
+                command,
+                proc.stdout,
+                proc.stderr,
+            )
+            assert payload["error"] == "usage", payload
+            assert payload["detail"] == detail, payload
+
+        argv = [
+            PYTHON,
+            str(SCRIPT),
+            "policy",
+            "--repo",
+            str(repo),
+            "--state-dir",
+            str(expected),
+            "--policy-ref",
+            "main",
+        ]
+        proc = subprocess.run(
+            argv,
+            capture_output=True,
+            text=True,
+            env=h.env,
+            timeout=90,
+            cwd=str(repo),
+        )
+        payload = json.loads(proc.stdout)
+        assert proc.returncode == 2, (proc.stdout, proc.stderr)
+        assert payload["error"] == "usage", payload
+        assert payload["detail"] == detail, payload
+
+        proc, payload = h.run("status", state_dir=False, policy_ref=False)
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert payload["state_dir"] == str(expected)
+
+        proc, payload = h.run("policy")
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert payload["source"] == "ref:main", payload
+        assert payload["effective"]["open_pr_cap"] == 10, payload
+
+        proc, payload = h.run("status")
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert payload["state_dir"] == str(h.state_dir), payload
