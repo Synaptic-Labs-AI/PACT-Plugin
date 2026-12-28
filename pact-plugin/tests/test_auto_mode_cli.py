@@ -5161,11 +5161,14 @@ class TestRound40DOpenPrUpdateGuardEdges:
             and row.get("job_id") == created["job_id"]
         ][-1]
         assert created_row["pr"] is None
+        before_rejected = h.ledger_rows()
         proc, payload = h.run(
             "job", "--token", token, "--item", "issue:9", "--opens-pr"
         )
-        assert proc.returncode == 0, (proc.stdout, proc.stderr)
-        assert payload["opens_pr"] is True
+        assert proc.returncode == 2, (proc.stdout, proc.stderr)
+        assert payload["error"] == "usage", payload
+        assert "--opens-pr" in payload["detail"], payload
+        assert h.ledger_rows() == before_rejected
         proc, payload = h.run(
             "job", "--token", token, "--item", "issue:9", "--opens-pr",
             "--pr", "5",
@@ -5334,3 +5337,76 @@ class TestRound42FBlankTitleStateSnapshot:
         assert "--title" in payload["detail"]
         assert state_path.read_bytes() == before
         assert h.ledger_rows() == before_rows
+
+
+class TestRound47ReviewedStageOpenPrContract:
+    def test_reviewed_stage_and_new_pr_update_reject_opens_pr(
+        self, tmp_path
+    ):
+        policy = _policy_text(open_pr_cap=2, motions='["bugs"]')
+        repo, main_sha = _setup_repo(tmp_path, policy)
+        h = Harness(tmp_path, repo, _state(main_sha))
+        token, _ = _begin(h)
+        proc, created = h.run(
+            "job", "--token", token, "--item", "issue:9", "--motion", "bugs",
+            "--title", "New PR", "--opens-pr",
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert created["opens_pr"] is True
+        before = h.ledger_rows()
+        for args in (
+            (
+                "--stage", "reviewed", "--opens-pr", "--pr", "5",
+                "--head", "a" * 40, "--base", main_sha,
+                "--review-doc", "docs/review.md",
+            ),
+            ("--opens-pr",),
+            ("--stage", "reviewed", "--opens-pr"),
+        ):
+            proc, payload = h.run(
+                "job", "--token", token, "--item", "issue:9", *args
+            )
+            assert proc.returncode == 2, (
+                args,
+                proc.stdout,
+                proc.stderr,
+            )
+            assert payload["error"] == "usage", (args, payload)
+            assert "--opens-pr" in payload["detail"], (args, payload)
+            assert h.ledger_rows() == before, args
+        proc, payload = h.run(
+            "job", "--token", token, "--item", "issue:9",
+            "--stage", "implemented",
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert payload["opens_pr"] is True
+
+
+class TestRound47ReviewedStageOpenPrContractB:
+    def test_reviewed_update_without_opens_pr_is_accepted(self, tmp_path):
+        policy = _policy_text(open_pr_cap=2, motions='["bugs"]')
+        repo, main_sha = _setup_repo(tmp_path, policy)
+        h = Harness(tmp_path, repo, _state(main_sha))
+        token, _ = _begin(h)
+        proc, created = h.run(
+            "job", "--token", token, "--item", "issue:9", "--motion", "bugs",
+            "--title", "New PR", "--opens-pr",
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        job_id = created["job_id"]
+        proc, payload = h.run(
+            "job", "--token", token, "--item", "issue:9",
+            "--stage", "reviewed", "--pr", "5",
+            "--head", "a" * 40, "--base", main_sha,
+            "--review-doc", "docs/review.md",
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert payload["stage"] == "reviewed"
+        assert payload["opens_pr"] is True
+        latest = [
+            row
+            for row in h.ledger_rows()
+            if row.get("event") == "job" and row.get("job_id") == job_id
+        ][-1]
+        assert latest["pr"] == 5
+        assert latest["opens_pr"] is True

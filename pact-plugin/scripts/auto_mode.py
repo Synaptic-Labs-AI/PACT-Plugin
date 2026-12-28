@@ -3712,7 +3712,7 @@ def _version_from_npm_chain_spec(text: str, *, pep440: bool, _depth: int):
         and ";" not in text
         and "'" not in text
         and '"' not in text
-        and not any(char.isspace() for char in text)
+        and re.search(r"\s", text) is None
     ):
         return _version_from_npm_chain_simple(
             text, pep440=pep440, _depth=_depth
@@ -4551,11 +4551,13 @@ _PNPM_FLOW_MAP_FORBIDDEN_KEYS = frozenset(
         "importers",
         "packages",
         "snapshots",
+        "settings",
         "dependencies",
         "devdependencies",
         "optionaldependencies",
         "specifiers",
         "overrides",
+        "time",
         "catalogs",
         "patcheddependencies",
     }
@@ -4740,6 +4742,7 @@ class _DependencyPairs(dict):
         self.editable_provenance: dict[str, set[str]] = {}
         self.specifier_versions: dict[str, list[object]] = {}
         self.uv_artifact_provenance = False
+        self.pnpm_header_cache: dict[str, tuple] = {}
 
     def record_source(self, name: str, version, source: str | None) -> None:
         if not source:
@@ -5006,6 +5009,13 @@ def _version_bump_artifacts_allowed(extras, existing_artifacts) -> bool:
     return True
 
 
+_BUMP_VERSIONED_TARBALL_BASENAME_RE = re.compile(
+    r"^[^/]+-(?:<version>|[vV]?\d+(?:[.\-+_][0-9A-Za-z]+)*)"
+    r"\.(?:tgz|tar\.gz|zip)$",
+    re.IGNORECASE,
+)
+
+
 def _strip_bump_content_hash(source: str) -> str:
     """Ignore version-scoped content hashes when comparing sources across bumps."""
     if not isinstance(source, str):
@@ -5025,12 +5035,17 @@ def _strip_bump_content_hash(source: str) -> str:
             }
             return _canonical_lock_source(remaining) or "{}"
         return source
-    if re.match(r"^[A-Za-z][A-Za-z0-9+.-]*://", source):
+    scheme_match = re.match(r"^([A-Za-z][A-Za-z0-9+.-]*)://", source)
+    if scheme_match is not None and scheme_match.group(1).lower() in (
+        "http",
+        "https",
+    ):
         hash_index = source.find("#")
-        if hash_index != -1 and re.search(
-            r"\.(?:tgz|tar\.gz|zip)$", source[:hash_index], re.IGNORECASE
-        ):
-            return source[:hash_index]
+        if hash_index != -1:
+            url_path = source[:hash_index].split("?", 1)[0]
+            basename = url_path.rsplit("/", 1)[-1]
+            if _BUMP_VERSIONED_TARBALL_BASENAME_RE.fullmatch(basename):
+                return source[:hash_index]
     return source
 
 
@@ -5447,10 +5462,12 @@ def _editable_path_provenance(item) -> str | None:
     return source
 
 
-def _edge_snapshot_name(snapshot_key) -> str | None:
+def _edge_snapshot_name(snapshot_key, header_cache=None) -> str | None:
     if not isinstance(snapshot_key, str) or not snapshot_key:
         return None
-    name, _version, is_header, malformed = _pnpm_package_header(snapshot_key)
+    name, _version, is_header, malformed = _pnpm_package_header(
+        snapshot_key, cache=header_cache
+    )
     if is_header and name is not None and not malformed:
         return name
     if not is_header:
@@ -5458,11 +5475,11 @@ def _edge_snapshot_name(snapshot_key) -> str | None:
     return None
 
 
-def _edge_groups_by_name(edges):
+def _edge_groups_by_name(edges, header_cache=None):
     groups: dict[str, dict[str, set[str]]] = {}
     keys_by_name: dict[str, set[str]] = {}
     for snapshot_key, edge_map in edges.items():
-        name = _edge_snapshot_name(snapshot_key)
+        name = _edge_snapshot_name(snapshot_key, header_cache=header_cache)
         if name is None:
             continue
         keys_by_name.setdefault(name, set()).add(snapshot_key)
@@ -5472,7 +5489,16 @@ def _edge_groups_by_name(edges):
     return groups, keys_by_name
 
 
-def _pnpm_snapshot_peer_suffix(snapshot_key) -> str:
+def _pnpm_snapshot_peer_suffix(snapshot_key, cache=None) -> str:
+    if cache is not None and snapshot_key in cache:
+        return cache[snapshot_key]
+    result = _compute_pnpm_snapshot_peer_suffix(snapshot_key)
+    if cache is not None:
+        cache[snapshot_key] = result
+    return result
+
+
+def _compute_pnpm_snapshot_peer_suffix(snapshot_key) -> str:
     raw = _strip_pnpm_quotes(snapshot_key)
     text = raw[1:] if raw.startswith("/") else raw
     if not text:
@@ -5512,21 +5538,27 @@ def _pnpm_snapshot_peer_suffix(snapshot_key) -> str:
     return version_text[min(indexes) :]
 
 
-def _edge_snapshot_identity(snapshot_key) -> str | None:
-    name = _edge_snapshot_name(snapshot_key)
+def _edge_snapshot_identity(
+    snapshot_key, header_cache=None, suffix_cache=None
+) -> str | None:
+    name = _edge_snapshot_name(snapshot_key, header_cache=header_cache)
     if name is None:
         return None
-    return name + _pnpm_snapshot_peer_suffix(snapshot_key)
+    return name + _pnpm_snapshot_peer_suffix(
+        snapshot_key, cache=suffix_cache
+    )
 
 
-def _edge_snapshot_version(snapshot_key):
-    _name, version, _is_header, _malformed = _pnpm_package_header(snapshot_key)
+def _edge_snapshot_version(snapshot_key, header_cache=None):
+    _name, version, _is_header, _malformed = _pnpm_package_header(
+        snapshot_key, cache=header_cache
+    )
     if isinstance(version, str):
         return _version_key(version)
     return (-1, -1, -1, -1, "")
 
 
-def _edge_group_snapshots(edges, group_key):
+def _edge_group_snapshots(edges, group_key, header_cache=None):
     grouped: dict[str, list[tuple]] = {}
     for snapshot_key, edge_map in edges.items():
         identity = group_key(snapshot_key)
@@ -5534,7 +5566,12 @@ def _edge_group_snapshots(edges, group_key):
             continue
         grouped.setdefault(identity, []).append(
             (
-                (_edge_snapshot_version(snapshot_key), snapshot_key),
+                (
+                    _edge_snapshot_version(
+                        snapshot_key, header_cache=header_cache
+                    ),
+                    snapshot_key,
+                ),
                 dict(edge_map),
             )
         )
@@ -5543,12 +5580,26 @@ def _edge_group_snapshots(edges, group_key):
     return grouped
 
 
-def _edge_identity_snapshots(edges):
-    return _edge_group_snapshots(edges, _edge_snapshot_identity)
+def _edge_identity_snapshots(edges, header_cache=None, suffix_cache=None):
+    return _edge_group_snapshots(
+        edges,
+        lambda snapshot_key: _edge_snapshot_identity(
+            snapshot_key,
+            header_cache=header_cache,
+            suffix_cache=suffix_cache,
+        ),
+        header_cache=header_cache,
+    )
 
 
-def _edge_name_snapshots(edges):
-    return _edge_group_snapshots(edges, _edge_snapshot_name)
+def _edge_name_snapshots(edges, header_cache=None):
+    return _edge_group_snapshots(
+        edges,
+        lambda snapshot_key: _edge_snapshot_name(
+            snapshot_key, header_cache=header_cache
+        ),
+        header_cache=header_cache,
+    )
 
 
 def _pnpm_npm_alias_version_start(text: str) -> int:
@@ -5676,8 +5727,17 @@ def _pnpm_descriptor_peer_underscore(scan: str) -> int:
     return scan.find("_", start)
 
 
-def _pnpm_key_peer_parts(key):
+def _pnpm_key_peer_parts(key, cache=None):
     """Trailing peer (name, version) pairs from a pnpm key; patch_hash skipped."""
+    if cache is not None and key in cache:
+        return cache[key]
+    parts = _compute_pnpm_key_peer_parts(key)
+    if cache is not None:
+        cache[key] = parts
+    return parts
+
+
+def _compute_pnpm_key_peer_parts(key):
     text = _strip_pnpm_quotes(key)
     parts = []
     scan = text
@@ -5825,12 +5885,19 @@ def _pnpm_edge_peer_marker(value, peer_version):
     return _PNPM_PEER_VERSION_MARKER
 
 
-def _pnpm_peer_bump_edges_match(old_key, new_key, old_map, new_map) -> bool:
+def _pnpm_peer_bump_edges_match(
+    old_key,
+    new_key,
+    old_map,
+    new_map,
+    header_cache=None,
+    peer_cache=None,
+) -> bool:
     old_name, old_version, old_header, old_malformed = _pnpm_package_header(
-        old_key
+        old_key, cache=header_cache
     )
     new_name, new_version, new_header, new_malformed = _pnpm_package_header(
-        new_key
+        new_key, cache=header_cache
     )
     if (
         not old_header
@@ -5845,8 +5912,8 @@ def _pnpm_peer_bump_edges_match(old_key, new_key, old_map, new_map) -> bool:
         or old_version != new_version
     ):
         return False
-    old_peers = dict(_pnpm_key_peer_parts(old_key))
-    new_peers = dict(_pnpm_key_peer_parts(new_key))
+    old_peers = dict(_pnpm_key_peer_parts(old_key, cache=peer_cache))
+    new_peers = dict(_pnpm_key_peer_parts(new_key, cache=peer_cache))
     if not old_peers or set(old_peers) != set(new_peers):
         return False
     changed = [
@@ -5877,18 +5944,27 @@ _PNPM_PEER_BUMP_GROUP_LIMIT = 128
 _PNPM_PEER_BUMP_ATTEMPT_LIMIT = 20000
 
 
-def _pnpm_peer_bump_key_identity(key):
-    name, version, header, malformed = _pnpm_package_header(key)
+def _pnpm_peer_bump_key_identity(
+    key, header_cache=None, peer_cache=None
+):
+    name, version, header, malformed = _pnpm_package_header(
+        key, cache=header_cache
+    )
     if not header or malformed or name is None or version is None:
         return None
-    peers = dict(_pnpm_key_peer_parts(key))
+    peers = dict(_pnpm_key_peer_parts(key, cache=peer_cache))
     if not peers:
         return None
     return (name, version, tuple(sorted(peers)))
 
 
 def _edge_key_sets_explained_by_peer_bump(
-    old_edges, new_edges, old_keys, new_keys
+    old_edges,
+    new_edges,
+    old_keys,
+    new_keys,
+    header_cache=None,
+    peer_cache=None,
 ) -> bool:
     old_only = sorted(old_keys - new_keys)
     new_only = sorted(new_keys - old_keys)
@@ -5897,12 +5973,16 @@ def _edge_key_sets_explained_by_peer_bump(
     old_groups: dict[tuple, list[str]] = {}
     new_groups: dict[tuple, list[str]] = {}
     for key in old_only:
-        identity = _pnpm_peer_bump_key_identity(key)
+        identity = _pnpm_peer_bump_key_identity(
+            key, header_cache=header_cache, peer_cache=peer_cache
+        )
         if identity is None:
             return False
         old_groups.setdefault(identity, []).append(key)
     for key in new_only:
-        identity = _pnpm_peer_bump_key_identity(key)
+        identity = _pnpm_peer_bump_key_identity(
+            key, header_cache=header_cache, peer_cache=peer_cache
+        )
         if identity is None:
             return False
         new_groups.setdefault(identity, []).append(key)
@@ -5925,7 +6005,12 @@ def _edge_key_sets_explained_by_peer_bump(
                 if attempts > _PNPM_PEER_BUMP_ATTEMPT_LIMIT:
                     return False
                 if _pnpm_peer_bump_edges_match(
-                    old_key, new_key, old_map, new_edges[new_key]
+                    old_key,
+                    new_key,
+                    old_map,
+                    new_edges[new_key],
+                    header_cache=header_cache,
+                    peer_cache=peer_cache,
                 ):
                     neighbors.append(index)
             if not neighbors:
@@ -6004,6 +6089,13 @@ def _effective_override_descriptors_have_major(old_descriptor, new_descriptor):
 def _compare_dependency_maps(old_pairs, new_pairs, *, strict_identity: bool = False):
     """Compare name -> versions maps structurally; return (major, unparseable)."""
     major = False
+    header_cache = {}
+    for pair_map in (old_pairs, new_pairs):
+        pair_cache = getattr(pair_map, "pnpm_header_cache", None)
+        if isinstance(pair_cache, dict):
+            header_cache.update(pair_cache)
+    peer_cache = {}
+    suffix_cache = {}
     old_sources = getattr(old_pairs, "provenance", None) or {}
     new_sources = getattr(new_pairs, "provenance", None) or {}
     old_hashes = getattr(old_pairs, "hashes", None) or {}
@@ -6299,8 +6391,12 @@ def _compare_dependency_maps(old_pairs, new_pairs, *, strict_identity: bool = Fa
                 major = True
             else:
                 unparseable = True
-    old_edge_groups, old_edge_keys = _edge_groups_by_name(old_edges)
-    new_edge_groups, new_edge_keys = _edge_groups_by_name(new_edges)
+    old_edge_groups, old_edge_keys = _edge_groups_by_name(
+        old_edges, header_cache=header_cache
+    )
+    new_edge_groups, new_edge_keys = _edge_groups_by_name(
+        new_edges, header_cache=header_cache
+    )
     for name in set(old_edge_groups) & set(new_edge_groups):
         if (
             old_edge_keys[name] != new_edge_keys[name]
@@ -6311,12 +6407,22 @@ def _compare_dependency_maps(old_pairs, new_pairs, *, strict_identity: bool = Fa
                 new_edges,
                 old_edge_keys[name],
                 new_edge_keys[name],
+                header_cache=header_cache,
+                peer_cache=peer_cache,
             ):
                 unparseable = True
                 break
     if not unparseable:
-        old_identity_snapshots = _edge_identity_snapshots(old_edges)
-        new_identity_snapshots = _edge_identity_snapshots(new_edges)
+        old_identity_snapshots = _edge_identity_snapshots(
+            old_edges,
+            header_cache=header_cache,
+            suffix_cache=suffix_cache,
+        )
+        new_identity_snapshots = _edge_identity_snapshots(
+            new_edges,
+            header_cache=header_cache,
+            suffix_cache=suffix_cache,
+        )
         for identity in set(old_identity_snapshots) & set(
             new_identity_snapshots
         ):
@@ -6352,17 +6458,29 @@ def _compare_dependency_maps(old_pairs, new_pairs, *, strict_identity: bool = Fa
                             break
                 if unparseable:
                     break
-        old_name_snapshots = _edge_name_snapshots(old_edges)
-        new_name_snapshots = _edge_name_snapshots(new_edges)
+        old_name_snapshots = _edge_name_snapshots(
+            old_edges, header_cache=header_cache
+        )
+        new_name_snapshots = _edge_name_snapshots(
+            new_edges, header_cache=header_cache
+        )
         for name in set(old_name_snapshots) & set(new_name_snapshots):
             old_entries = old_name_snapshots[name]
             new_entries = new_name_snapshots[name]
             old_identities = {
-                _edge_snapshot_identity(sort_key[1])
+                _edge_snapshot_identity(
+                    sort_key[1],
+                    header_cache=header_cache,
+                    suffix_cache=suffix_cache,
+                )
                 for sort_key, _edge_map in old_entries
             }
             new_identities = {
-                _edge_snapshot_identity(sort_key[1])
+                _edge_snapshot_identity(
+                    sort_key[1],
+                    header_cache=header_cache,
+                    suffix_cache=suffix_cache,
+                )
                 for sort_key, _edge_map in new_entries
             }
             if old_identities == new_identities:
@@ -6373,7 +6491,12 @@ def _compare_dependency_maps(old_pairs, new_pairs, *, strict_identity: bool = Fa
                 old_entries, new_entries
             ):
                 if old_map != new_map and not _pnpm_peer_bump_edges_match(
-                    _old_sort[1], _new_sort[1], old_map, new_map
+                    _old_sort[1],
+                    _new_sort[1],
+                    old_map,
+                    new_map,
+                    header_cache=header_cache,
+                    peer_cache=peer_cache,
                 ):
                     unparseable = True
                     break
@@ -8073,7 +8196,10 @@ def _pnpm_split_inline_list(inner: str) -> list[str] | None:
 
 
 def _pnpm_flow_map_entry_split(part: str):
-    """Split a flow-map entry at the first colon outside quoted text.
+    """Split a flow-map entry at the first top-level colon outside quotes.
+
+    Nested `{`/`[` collections are tracked so their colons are not treated as
+    the entry separator.
 
     Quote characters open a quoted scalar only at scalar start (entry start,
     `{`, `[`, comma or colon); mid-token quote characters are plain-scalar
@@ -8086,6 +8212,8 @@ def _pnpm_flow_map_entry_split(part: str):
     scalar_start = True
     quote_closed = False
     colon_index = None
+    brace = 0
+    bracket = 0
     index = 0
     length = len(part)
     while index < length:
@@ -8123,16 +8251,24 @@ def _pnpm_flow_map_entry_split(part: str):
             index += 1
             continue
         if char == ":":
-            if colon_index is None:
+            if brace == 0 and bracket == 0 and colon_index is None:
                 colon_index = index
             scalar_start = True
         elif char == "{":
+            brace += 1
             scalar_start = True
+        elif char == "}":
+            brace = max(0, brace - 1)
+            scalar_start = False
         elif char == "[":
+            bracket += 1
             scalar_start = True
+        elif char == "]":
+            bracket = max(0, bracket - 1)
+            scalar_start = False
         elif char == ",":
             scalar_start = True
-        elif char in "}]" or not char.isspace():
+        elif not char.isspace():
             scalar_start = False
         index += 1
     if quote is not None or colon_index is None:
@@ -8414,6 +8550,36 @@ def _yaml_flow_has_prefix(text: str) -> bool:
     return False
 
 
+def _yaml_flow_prefixed_collection(text: str) -> bool:
+    """True when a YAML tag/anchor/explicit-key prefix precedes a flow collection."""
+    rest = text.lstrip()
+    if not _yaml_flow_has_prefix(rest):
+        return False
+    while rest:
+        rest = rest.lstrip()
+        if not rest:
+            return False
+        if rest.startswith("!<"):
+            close = rest.find(">")
+            if close == -1:
+                return False
+            rest = rest[close + 1 :]
+            continue
+        if rest[0] in ("!", "&", "*"):
+            match = re.match(r"[!&*][^\s\[\]{}]*", rest)
+            if match is None:
+                return False
+            rest = rest[match.end() :]
+            continue
+        if rest[0] == "?" and (
+            len(rest) == 1 or rest[1].isspace()
+        ):
+            rest = rest[1:]
+            continue
+        return rest.startswith(("{", "["))
+    return False
+
+
 def _pnpm_flow_map_duplicate_keys(text: str, depth: int = 0) -> bool:
     value = text.strip()
     if _yaml_flow_has_prefix(value):
@@ -8438,6 +8604,13 @@ def _pnpm_flow_map_duplicate_keys(text: str, depth: int = 0) -> bool:
                 key, raw = split
                 key_norm = _pnpm_flow_map_key_norm(key)
                 raw_value = raw.strip()
+                key_collection = key.strip()
+                if key_collection.startswith(("{", "[")) and (
+                    _pnpm_flow_map_duplicate_keys(
+                        key_collection, depth + 1
+                    )
+                ):
+                    return True
             else:
                 key_norm = _pnpm_flow_map_key_norm(part)
                 raw_value = part
@@ -8501,6 +8674,8 @@ def _pnpm_map_entry_ok(stripped: str, *, allow_flow: bool = False) -> bool:
     value_part = value_part.strip()
     if not key_part or not value_part:
         return False
+    if _yaml_flow_prefixed_collection(value_part):
+        return False
     if not allow_flow and value_part.startswith(("{", "[")):
         return False
     return True
@@ -8530,7 +8705,18 @@ def _pnpm_protocol_version_text(text: str) -> bool:
     )
 
 
-def _pnpm_package_header_info(key: str):
+def _pnpm_package_header_info(key: str, cache=None):
+    if cache is not None:
+        cached = cache.get(key)
+        if cached is not None:
+            return cached
+    result = _compute_pnpm_package_header_info(key)
+    if cache is not None:
+        cache[key] = result
+    return result
+
+
+def _compute_pnpm_package_header_info(key: str):
     raw = _strip_pnpm_quotes(key)
     if raw.startswith("//"):
         return None, None, True, True, None
@@ -8658,8 +8844,10 @@ def _pnpm_package_header_info(key: str):
     return name, version, True, False, descriptor_source
 
 
-def _pnpm_package_header(key: str):
-    name, version, shape, malformed, _descriptor = _pnpm_package_header_info(key)
+def _pnpm_package_header(key: str, cache=None):
+    name, version, shape, malformed, _descriptor = _pnpm_package_header_info(
+        key, cache=cache
+    )
     return name, version, shape, malformed
 
 
@@ -8995,12 +9183,13 @@ def _parse_pnpm_content(text: str):
                 flow_value = stripped
             else:
                 flow_value = None
-            if (
-                flow_value is not None
-                and flow_value.startswith(("{", "["))
-                and _pnpm_flow_map_duplicate_keys(flow_value)
-            ):
-                bad = True
+            if flow_value is not None:
+                if _yaml_flow_prefixed_collection(flow_value):
+                    bad = True
+                elif flow_value.startswith(
+                    ("{", "[")
+                ) and _pnpm_flow_map_duplicate_keys(flow_value):
+                    bad = True
         if is_top:
             top_level_seen = True
             finish_package()
@@ -9761,7 +9950,9 @@ def _parse_pnpm_content(text: str):
                 else:
                     package_entry_seen.add(key_lower)
                 name, version, is_header, malformed, descriptor_source = (
-                    _pnpm_package_header_info(key)
+                    _pnpm_package_header_info(
+                        key, cache=pairs.pnpm_header_cache
+                    )
                 )
                 if not is_header:
                     bare = _pnpm_bare_package_name(key)
@@ -9799,7 +9990,9 @@ def _parse_pnpm_content(text: str):
             if inline_empty and (current is None or indent <= current[2]):
                 inline_key = inline_empty.group("key")
                 name, version, is_header, malformed, descriptor_source = (
-                    _pnpm_package_header_info(inline_key)
+                    _pnpm_package_header_info(
+                        inline_key, cache=pairs.pnpm_header_cache
+                    )
                 )
                 if is_header and name is not None and not malformed:
                     entry_key = _strip_pnpm_quotes(inline_key).lower()
@@ -9823,7 +10016,9 @@ def _parse_pnpm_content(text: str):
                     if re.fullmatch(r"\{\s*\}", value):
                         inline_key = match.group(1)
                         name, version, is_header, malformed, descriptor_source = (
-                            _pnpm_package_header_info(inline_key)
+                            _pnpm_package_header_info(
+                                inline_key, cache=pairs.pnpm_header_cache
+                            )
                         )
                         if is_header and name is not None and not malformed:
                             entry_key = _strip_pnpm_quotes(inline_key).lower()
@@ -9845,7 +10040,10 @@ def _parse_pnpm_content(text: str):
                 if (
                     direct_package_field
                     and key in _PNPM_PACKAGE_DEP_FIELDS
-                    and value.startswith(("{", "["))
+                    and (
+                        value.startswith(("{", "["))
+                        or _yaml_flow_prefixed_collection(value)
+                    )
                     and not re.fullmatch(r"\{\s*\}", value)
                 ):
                     bad = True
@@ -9913,7 +10111,11 @@ def _parse_pnpm_content(text: str):
                 if (
                     package_block_key in _PNPM_PACKAGE_DEP_FIELDS
                     and indent - package_block_indent == 2
-                    and (not key or value.startswith(("{", "[")))
+                    and (
+                        not key
+                        or value.startswith(("{", "["))
+                        or _yaml_flow_prefixed_collection(value)
+                    )
                 ):
                     bad = True
                     continue
@@ -12354,6 +12556,14 @@ def _reject_opens_pr_update(args, existing):
         raise UsageError(
             "--opens-pr cannot be used when updating a PR-attached job; a PR-attached job opens no new PR"
         )
+    if args.opens_pr is True and bool(existing.get("opens_pr")):
+        raise UsageError(
+            "--opens-pr cannot be used when updating a job that already records opens_pr=true; job updates omit --opens-pr"
+        )
+    if args.opens_pr is True and getattr(args, "stage", None) == "reviewed":
+        raise UsageError(
+            "--stage reviewed must omit --opens-pr"
+        )
     if (
         args.opens_pr is False
         and bool(existing.get("opens_pr"))
@@ -12368,6 +12578,8 @@ def _reject_opens_pr_update(args, existing):
 def cmd_job(ctx: Context, args):
     if args.pr is not None:
         _require_positive_pr(args.pr)
+    if args.stage == "reviewed" and args.opens_pr is True:
+        raise UsageError("--stage reviewed must omit --opens-pr")
     if args.opens_pr is True and args.pr is not None:
         raise UsageError(
             "--opens-pr cannot be used with --pr; a PR-attached job opens no new PR"
