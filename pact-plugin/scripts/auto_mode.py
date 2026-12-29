@@ -2445,7 +2445,10 @@ def build_observation(
                 pr_states[number] = "UNKNOWN"
     observation["pr_states"] = pr_states
     effective = policy["effective"]
-    if effective["security_source"] == "alerts":
+    if (
+        effective["security_source"] == "alerts"
+        and "security" in effective["motions"]
+    ):
         observation["alerts"] = _fetch_alerts(ctx.repo, owner, name)
     if include_pr_files and (
         "stack" in effective["motions"] or "backlog" in effective["motions"]
@@ -7443,6 +7446,21 @@ def _npm_dollar_reference(spec) -> bool:
     )
 
 
+def _prune_empty_source_table(value):
+    """Drop empty dict sub-tables at any depth; keep scalars and lists."""
+    if not isinstance(value, dict):
+        return value
+    pruned = {}
+    for key, item in value.items():
+        if isinstance(item, dict):
+            cleaned = _prune_empty_source_table(item)
+            if cleaned:
+                pruned[key] = cleaned
+        else:
+            pruned[key] = item
+    return pruned
+
+
 def _canonical_source_table_json(value) -> str:
     """Canonical JSON for a manifest source table; stable key order."""
     return json.dumps(
@@ -7452,6 +7470,15 @@ def _canonical_source_table_json(value) -> str:
         ensure_ascii=False,
         default=str,
     )
+
+
+def _record_source_table(pairs, key: str, raw) -> None:
+    """Record a pruned canonical source table; an empty table records nothing."""
+    if not isinstance(raw, dict):
+        return
+    pruned = _prune_empty_source_table(raw)
+    if pruned:
+        pairs.source_tables[key] = _canonical_source_table_json(pruned)
 
 
 def _parse_npm_content(text: str):
@@ -7685,23 +7712,13 @@ def _parse_npm_content(text: str):
                 bad = True
         elif not isinstance(table, bool) and table is not None:
             bad = True
-    raw_overrides = doc.get("overrides")
-    if isinstance(raw_overrides, dict) and raw_overrides:
-        pairs.source_tables["npm.overrides"] = _canonical_source_table_json(
-            raw_overrides
-        )
-    raw_resolutions = doc.get("resolutions")
-    if isinstance(raw_resolutions, dict) and raw_resolutions:
-        pairs.source_tables["npm.resolutions"] = _canonical_source_table_json(
-            raw_resolutions
-        )
-    raw_pnpm_overrides = (
-        pnpm.get("overrides") if isinstance(pnpm, dict) else None
+    _record_source_table(pairs, "npm.overrides", doc.get("overrides"))
+    _record_source_table(pairs, "npm.resolutions", doc.get("resolutions"))
+    _record_source_table(
+        pairs,
+        "npm.pnpmOverrides",
+        pnpm.get("overrides") if isinstance(pnpm, dict) else None,
     )
-    if isinstance(raw_pnpm_overrides, dict) and raw_pnpm_overrides:
-        pairs.source_tables["npm.pnpmOverrides"] = (
-            _canonical_source_table_json(raw_pnpm_overrides)
-        )
     return pairs, bad
 
 
@@ -8451,16 +8468,8 @@ def _parse_cargo_content(text: str):
                         pairs.record_source(name, key_version, source)
                 else:
                     bad = True
-    raw_patch = doc.get("patch")
-    if isinstance(raw_patch, dict) and raw_patch:
-        pairs.source_tables["cargo.patch"] = _canonical_source_table_json(
-            raw_patch
-        )
-    raw_replace = doc.get("replace")
-    if isinstance(raw_replace, dict) and raw_replace:
-        pairs.source_tables["cargo.replace"] = _canonical_source_table_json(
-            raw_replace
-        )
+    _record_source_table(pairs, "cargo.patch", doc.get("patch"))
+    _record_source_table(pairs, "cargo.replace", doc.get("replace"))
     return pairs, bad
 
 

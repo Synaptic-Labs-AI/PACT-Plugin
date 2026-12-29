@@ -62,7 +62,7 @@ ROW14_SLUG_LITERAL = (
     "which lands here as an existing branch"
 )
 ROW14_CHECKOUT_LITERAL = (
-    'when the question fires, run `status`, read `state_dir` from its JSON, and read `<state_dir>/ledger.jsonl` read-only (never write it): a ledger row with `event: "job"`, `item_key` equal to this item\'s key and recorded `branch` equal to `auto-mode/<motion>-<item-slug>` means the branch is this item\'s own prior auto-mode branch (a closed-unmerged retry whose worktree is gone) — answer **Check out existing branch** and continue; no matching row means an unexpected collision (an existing branch that is not this item\'s own prior auto-mode branch), including a slug collision — **park**.'
+    'when the question fires, run `status`, read `state_dir` from its JSON, and read `<state_dir>/ledger.jsonl` read-only (never write it): a ledger row with `event: "job"`, `item_key` equal to this item\'s key and recorded `branch` equal to `auto-mode/<motion>-<item-slug>` means the branch is this item\'s own prior auto-mode branch (a closed-unmerged retry whose worktree is gone) — answer **Check out existing branch** and continue; a ledger row with `event: "job"` naming this branch for a different `item_key` is an unexpected collision (including a slug collision) — **park**; with no ledger row naming this branch, the deterministic `auto-mode/<motion>-<item-slug>` branch (only auto-mode creates `auto-mode/` branches) is this item\'s own interrupted attempt from before the step-5 job row — answer **Check out existing branch** and continue.'
 )
 ROW1_STATE_OPTION_LITERALS = (
     "`PENDING APPROVAL` offers `Overwrite existing plan` / `Rename new plan` / `Cancel`",
@@ -144,7 +144,11 @@ ROW_SPECS = {
     },
     4: {
         "checkpoint": ("recommends an alternative command",),
-        "answer": ("**Follow the recommendation**", "hand off to comPACT"),
+        "answer": (
+            "**Follow the actual recommendation**",
+            "hand off to comPACT when plan-mode recommends comPACT",
+            "continue with orchestrate when it recommends direct orchestrate",
+        ),
     },
     5: {
         "checkpoint": (
@@ -976,12 +980,12 @@ ITEM_SLUG_LITERALS = (
     "Define `<item-slug>` deterministically from `item_key` with a safe charset",
     "lowercase, replace every run of characters outside `[a-z0-9]` with `-`, trim leading and trailing `-` (falling back to `item` when that leaves no characters)",
     "then append `-` and the first 8 lowercase hex characters of the SHA-256 of the raw `item_key` bytes (`printf '%s' \"$item_key\" | shasum -a 256 | cut -c1-8`, or `sha256sum` where `shasum` is unavailable) so distinct item keys get different slugs except on a low-probability 8-hex (32-bit) prefix collision (`issue:123` → `issue-123-<8hex>`, `pr:9` → `pr-9-<8hex>`, and `climb:perf_1` versus `climb:perf-1` get different 8-hex suffixes)",
-    "— never from the title.",
+    "— the branch name is never derived from the title.",
     '--branch auto-mode/<motion>-<item-slug> --worktree "<abs path>"',
     "`--opens-pr --stage planned --branch auto-mode/<motion>-<item-slug>`",
 )
 STEP4_BRANCH_EXISTS_LITERAL = (
-    'A deterministic branch name per item means a retry reuses the prior attempt\'s branch: when branch `auto-mode/<motion>-<item-slug>` already exists, decide whether it is this item\'s own prior auto-mode branch by running `status`, reading `state_dir` from its JSON, and reading `<state_dir>/ledger.jsonl` read-only (never write it): a ledger row with `event: "job"`, `item_key` equal to this item\'s key and recorded `branch` equal to `auto-mode/<motion>-<item-slug>` means it is this item\'s own prior auto-mode branch (a closed-unmerged retry whose prior worktree is gone) — answer worktree-setup\'s branch-already-exists question with **Check out existing branch** and continue in the resulting worktree; no matching row means an unexpected collision — an existing branch that is not this item\'s own prior auto-mode branch — park the item (answer table row 14).'
+    'A deterministic branch name per item means a retry reuses the prior attempt\'s branch: when branch `auto-mode/<motion>-<item-slug>` already exists, run `status`, read `state_dir` from its JSON, and read `<state_dir>/ledger.jsonl` read-only (never write it): a ledger row with `event: "job"`, `item_key` equal to this item\'s key and recorded `branch` equal to `auto-mode/<motion>-<item-slug>` means it is this item\'s own prior auto-mode branch (a closed-unmerged retry whose prior worktree is gone) — answer worktree-setup\'s branch-already-exists question with **Check out existing branch** and continue in the resulting worktree; a ledger row with `event: "job"` naming this branch for a different `item_key` is an unexpected collision — park the item (answer table row 14); with no ledger row naming this branch, the deterministic `auto-mode/<motion>-<item-slug>` branch (only auto-mode creates `auto-mode/` branches) is this item\'s own interrupted attempt from before the step-5 job row — answer worktree-setup\'s branch-already-exists question with **Check out existing branch** and continue.'
 )
 ORCHESTRATOR_AUTHORED_LITERALS = (
     "Text passed as an option value — `select --proposal=`, `park --tried=` and `park --recommendation=` — is orchestrator-authored",
@@ -2116,7 +2120,7 @@ ROUND22_STEP2_LITERALS = (
     "A `check --main` exit 1 with `lease_lost` or `policy_malformed` stops the run: report the detail, release the lease with `end --token <t>` when one is held, and stop.",
 )
 ROUND22_STEP5_LITERAL = "A refusal (`reasons`) — report it and go to step 9, except `motion_disabled` or `cap_reached` on an already-open job: park the item and `job-end` the job with the reason, then loop back to step 3 to re-select as the exit-1 rules say."
-ROUND22_SLUG_LITERAL = "a collision surfaces as an existing branch that is not this item's own prior auto-mode branch, and answer table row 14 parks the item"
+ROUND22_SLUG_LITERAL = 'an existing branch is resolved by answer table row 14 (a ledger row with `event: "job"` naming this branch for a different `item_key` parks as a collision; this item\'s own prior or interrupted attempt is checked out)'
 ROUND22_PROSE_LITERALS = (
     *ROUND22_EXIT1_LITERALS,
     *ROUND22_JOB_WEDGE_LITERALS,
@@ -3093,7 +3097,7 @@ class TestRound60ChangelogPins:
             ), old
 
 ROUND61_COMMAND_CLAIMS = (
-    "create it from the live default-branch tip that `select` returns (`main_health.tip`) instead of from the main checkout's current HEAD: pass that tip as the start point to `git worktree add -b auto-mode/<motion>-<item-slug> '<main-checkout>/.worktrees/auto-mode/<motion>-<item-slug>' <default-tip>` (the worktree-setup Step 3 command with the start-point argument added), so unrelated commits in the main checkout never enter the fresh job branch or the gated PR diff.",
+    "Then create the branch from that local tip instead of from the main checkout's current HEAD: pass `main_health.tip` as the start point to `git worktree add -b auto-mode/<motion>-<item-slug> '<main-checkout>/.worktrees/auto-mode/<motion>-<item-slug>' <default-tip>` (the worktree-setup Step 3 command with the start-point argument added), so unrelated commits in the main checkout never enter the fresh job branch or the gated PR diff.",
     'If the push fails, park the item with `--needs access` (see the park branch below) and end the job.',
     'if that push fails, park the item with `--needs access` (see the park branch below) and end the job;',
 )
@@ -3706,8 +3710,8 @@ class TestRound67ChangelogPins:
 
 ROUND68_COMMAND_CLAIMS = (
     'which leaves a merge-ready `issue:<n>` item unsettled and retryable rather than denying while a non-issue merge-ready item (`main-red:`, `climb:`, `create:`, `security:alert:`) stays settled on `UNKNOWN` and is released only by an explicit `CLOSED` state.',
-    'A deterministic branch name per item means a retry reuses the prior attempt\'s branch: when branch `auto-mode/<motion>-<item-slug>` already exists, decide whether it is this item\'s own prior auto-mode branch by running `status`, reading `state_dir` from its JSON, and reading `<state_dir>/ledger.jsonl` read-only (never write it): a ledger row with `event: "job"`, `item_key` equal to this item\'s key and recorded `branch` equal to `auto-mode/<motion>-<item-slug>` means it is this item\'s own prior auto-mode branch (a closed-unmerged retry whose prior worktree is gone) — answer worktree-setup\'s branch-already-exists question with **Check out existing branch** and continue in the resulting worktree; no matching row means an unexpected collision — an existing branch that is not this item\'s own prior auto-mode branch — park the item (answer table row 14).',
-    '| 14 | worktree-setup branch-already-exists question | Avoided in practice by deterministic branch names (`auto-mode/<motion>-<slug>`) — the slug appends an 8-hex SHA-256 of `item_key` to its readable form (step 4), so distinct item keys differ except on a low-probability 8-hex prefix collision, which lands here as an existing branch — for a new item; when the question fires, run `status`, read `state_dir` from its JSON, and read `<state_dir>/ledger.jsonl` read-only (never write it): a ledger row with `event: "job"`, `item_key` equal to this item\'s key and recorded `branch` equal to `auto-mode/<motion>-<item-slug>` means the branch is this item\'s own prior auto-mode branch (a closed-unmerged retry whose worktree is gone) — answer **Check out existing branch** and continue; no matching row means an unexpected collision (an existing branch that is not this item\'s own prior auto-mode branch), including a slug collision — **park**. |',
+    'A deterministic branch name per item means a retry reuses the prior attempt\'s branch: when branch `auto-mode/<motion>-<item-slug>` already exists, run `status`, read `state_dir` from its JSON, and read `<state_dir>/ledger.jsonl` read-only (never write it): a ledger row with `event: "job"`, `item_key` equal to this item\'s key and recorded `branch` equal to `auto-mode/<motion>-<item-slug>` means it is this item\'s own prior auto-mode branch (a closed-unmerged retry whose prior worktree is gone) — answer worktree-setup\'s branch-already-exists question with **Check out existing branch** and continue in the resulting worktree; a ledger row with `event: "job"` naming this branch for a different `item_key` is an unexpected collision — park the item (answer table row 14); with no ledger row naming this branch, the deterministic `auto-mode/<motion>-<item-slug>` branch (only auto-mode creates `auto-mode/` branches) is this item\'s own interrupted attempt from before the step-5 job row — answer worktree-setup\'s branch-already-exists question with **Check out existing branch** and continue.',
+    '| 14 | worktree-setup branch-already-exists question | Avoided in practice by deterministic branch names (`auto-mode/<motion>-<slug>`) — the slug appends an 8-hex SHA-256 of `item_key` to its readable form (step 4), so distinct item keys differ except on a low-probability 8-hex prefix collision, which lands here as an existing branch — for a new item; when the question fires, run `status`, read `state_dir` from its JSON, and read `<state_dir>/ledger.jsonl` read-only (never write it): a ledger row with `event: "job"`, `item_key` equal to this item\'s key and recorded `branch` equal to `auto-mode/<motion>-<item-slug>` means the branch is this item\'s own prior auto-mode branch (a closed-unmerged retry whose worktree is gone) — answer **Check out existing branch** and continue; a ledger row with `event: "job"` naming this branch for a different `item_key` is an unexpected collision (including a slug collision) — **park**; with no ledger row naming this branch, the deterministic `auto-mode/<motion>-<item-slug>` branch (only auto-mode creates `auto-mode/` branches) is this item\'s own interrupted attempt from before the step-5 job row — answer **Check out existing branch** and continue. |',
 )
 ROUND68_CHANGELOG_CLAIMS = (
     'Round 67 A records two accepted limits (corrected round 68 C): non-Pipfile lockfiles compare dependency-edge maps and versions by package name, so a same-version package identity rename reads as a removal plus an addition and classifies clean for yarn, Cargo.lock (when no dependency edge changes), poetry, uv and pnpm when the versioned-name sets still overlap, while npm `package-lock.json`/`npm-shrinkwrap.json` are strict-identity and an unpaired same-version package identity rename (overlapping or lone) classifies `unclassified`, and a wholly disjoint versioned-name set fails closed as `unclassified` for every lockfile kind; `Pipfile.lock` is the only lockfile comparing per-version name sets, where overlapping versioned-name sets flag `major_updates`; and npm/yarn package edge maps merge `dependencies`, `optionalDependencies` and `peerDependencies` into one normalized name→constraint map per package, so moving an identical edge between those sections classifies clean. The reverse direction is an accepted limit: a lockfile reduced to its valid empty stub and restored to a populated one classifies clean for `Cargo.lock`, `Pipfile.lock` and `Pipfile` (parser-not-found normalization, unchanged in round 68; round 69 C).',
@@ -4011,3 +4015,174 @@ class TestRound71ChangelogPins:
             literal in problem
             for problem in _round71_changelog_violations(mutated)
         )
+
+ROUND72_FETCH_LITERAL = (
+    'first fetch the live default-branch tip that `select` returns (`main_health.tip`) so it is local: run `git -C "<main-checkout>" fetch origin HEAD` and confirm `git rev-parse FETCH_HEAD` equals `main_health.tip`; if the fetch fails, park the item with `--needs access`; if `FETCH_HEAD` differs (a commit landed after `select`), re-run `select` to refresh the item and follow the refreshed action.'
+)
+
+ROUND72_SLUG_RULE_LITERAL = (
+    'an existing branch is resolved by answer table row 14 (a ledger row with `event: "job"` naming this branch for a different `item_key` parks as a collision; this item\'s own prior or interrupted attempt is checked out)'
+)
+
+ROUND72_STEP4_COLLISION_LITERAL = (
+    'a ledger row with `event: "job"` naming this branch for a different `item_key` is an unexpected collision — park the item (answer table row 14)'
+)
+
+ROUND72_STEP4_INTERRUPTED_LITERAL = (
+    "with no ledger row naming this branch, the deterministic `auto-mode/<motion>-<item-slug>` branch (only auto-mode creates `auto-mode/` branches) is this item's own interrupted attempt from before the step-5 job row — answer worktree-setup's branch-already-exists question with **Check out existing branch** and continue."
+)
+
+ROUND72_ROW4_LITERAL = (
+    '**Follow the actual recommendation**: hand off to comPACT when plan-mode recommends comPACT, or continue with orchestrate when it recommends direct orchestrate.'
+)
+
+ROUND72_ROW14_COLLISION_LITERAL = (
+    'a ledger row with `event: "job"` naming this branch for a different `item_key` is an unexpected collision (including a slug collision) — **park**'
+)
+
+ROUND72_ROW14_INTERRUPTED_LITERAL = (
+    "with no ledger row naming this branch, the deterministic `auto-mode/<motion>-<item-slug>` branch (only auto-mode creates `auto-mode/` branches) is this item's own interrupted attempt from before the step-5 job row — answer **Check out existing branch** and continue."
+)
+
+
+ROUND72_COMMAND_CLAIMS = (
+    ROUND72_FETCH_LITERAL,
+    ROUND72_SLUG_RULE_LITERAL,
+    ROUND72_STEP4_COLLISION_LITERAL,
+    ROUND72_STEP4_INTERRUPTED_LITERAL,
+    ROUND72_ROW4_LITERAL,
+    ROUND72_ROW14_COLLISION_LITERAL,
+    ROUND72_ROW14_INTERRUPTED_LITERAL,
+)
+ROUND72_README_CAVEAT_LITERAL = (
+    "The `.pact/auto-mode.toml` in the PACT-Plugin repository is the example; its shipped PACT-Plugin policy is conservative — nearly every tracked path is boundary-classified (policy `judges`, `ci_scripts_instructions`, `releases`, `policy_extra`), so `lint-gate`'s PR-side paths are effectively inert for existing tracked paths (only a newly added path outside the covered classes can reach it, and it still runs under `check --main`); consumers write their own policy for a permissive setup."
+)
+
+
+ROUND72_CHANGELOG_CLAIMS = (
+    'Before creating a new-PR worktree branch, step 4 fetches the live default-branch tip so it is local (`git -C "<main-checkout>" fetch origin HEAD`), confirms `git rev-parse FETCH_HEAD` equals `main_health.tip`, parks the item with `--needs access` if the fetch fails, and re-runs `select` (following the refreshed action) when `FETCH_HEAD` differs because a commit landed after `select`; the new branch is then created from that local tip.',
+    "An existing deterministic `auto-mode/<motion>-<item-slug>` worktree branch is checked out and reused as this item's own prior attempt when a ledger `job` row records this item's key and branch, or as this item's own interrupted attempt when no ledger row names the branch (the step-5 `job` row had not been written; only auto-mode creates `auto-mode/` branches); a ledger `job` row naming the branch for a different `item_key` is an unexpected collision and parks the item at answer-table row 14.",
+    "Answer-table row 4 follows plan-mode's actual alternative-command recommendation: it hands off to comPACT when plan-mode recommends comPACT, and continues with orchestrate when plan-mode recommends direct orchestrate.",
+    'The alerts observation is fetched only when `security_source == "alerts"` and the `security` motion is enabled; with the security motion disabled `alerts` stays `[]` and an unreadable alerts API does not stop `select`, `status`, `dry-run` or `digest`.',
+    'Canonical source-table recording prunes empty dict sub-tables at any depth before serializing, so an empty `[patch.<source>]` sub-table and an empty nested override dict compare equal to absent, while scalar values (including empty strings) and lists are kept and a top-level empty table records nothing.',
+    'Rule 4 states that a plugin version bump lands with its change in the same PR (the five release files: the marketplace and plugin manifests, both READMEs, and CHANGELOG.md with a CHANGELOG section) and that release-file and version-bump changes are `boundary:releases` and always parked for the owner, never auto-merged;',
+    "Both READMEs state that the shipped PACT-Plugin policy is conservative — nearly every tracked path is boundary-classified (policy `judges`, `ci_scripts_instructions`, `releases`, `policy_extra`), so `lint-gate`'s PR-side paths are effectively inert for existing tracked paths (only a newly added path outside the covered classes can reach it, and it still runs under `check --main`); consumers write their own policy for a permissive setup.",
+    "The store-access-bar exemption covers the script's boundary-classifier paths and `gh` data globs by role, and the test suite covers the command prose, policy validation, parsers, classifier and CLI harness. Pin tests freeze exact `CHANGELOG` prose including round labels, and round-labelled test class names are historical identifiers kept to locate a round's changes (accepted limit: changing them would break the pin regression contract and churn tests with no behavioural value; no code or test change).",
+)
+
+
+def _round72_command_violations(text: str) -> list[str]:
+    problems = [
+        f"R72 COMMAND claim missing or repeated: {literal}"
+        for literal in ROUND72_COMMAND_CLAIMS
+        if text.count(literal) != 1
+    ]
+    step4 = _numbered_step(text, 4)
+    for literal in (
+        ROUND72_FETCH_LITERAL,
+        ROUND72_SLUG_RULE_LITERAL,
+        ROUND72_STEP4_COLLISION_LITERAL,
+        ROUND72_STEP4_INTERRUPTED_LITERAL,
+    ):
+        if literal not in step4:
+            problems.append(f"R72 step 4 claim missing: {literal!r}")
+    rows = _answer_rows(text)
+    row4 = rows.get(4, {}).get("answer", "")
+    if ROUND72_ROW4_LITERAL not in row4:
+        problems.append("R72 row 4 answer missing")
+    row14 = rows.get(14, {}).get("answer", "")
+    for literal in (
+        ROUND72_ROW14_COLLISION_LITERAL,
+        ROUND72_ROW14_INTERRUPTED_LITERAL,
+    ):
+        if literal not in row14:
+            problems.append(f"R72 row 14 answer missing: {literal!r}")
+    return problems
+
+
+def _round72_readme_violations(
+    readme_text: str, plugin_readme_text: str
+) -> list[str]:
+    problems: list[str] = []
+    for label, text in (
+        ("README.md", readme_text),
+        ("pact-plugin/README.md", plugin_readme_text),
+    ):
+        if text.count(ROUND72_README_CAVEAT_LITERAL) != 1:
+            problems.append(
+                f"R72 {label} shipped-policy caveat missing or repeated"
+            )
+    return problems
+
+
+def _round72_changelog_violations(text: str) -> list[str]:
+    return [
+        f"R72 CHANGELOG claim missing or repeated: {literal}"
+        for literal in ROUND72_CHANGELOG_CLAIMS
+        if text.count(literal) != 1
+    ]
+
+
+class TestRound72CommandPins:
+    def test_round72_command_claims_are_pinned(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        assert _round72_command_violations(text) == []
+
+    @pytest.mark.parametrize("literal", ROUND72_COMMAND_CLAIMS)
+    def test_deleting_round72_command_claim_reds(self, literal):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace(literal, "", 1)
+        assert mutated != text
+        assert any(
+            literal in problem
+            for problem in _round72_command_violations(mutated)
+        )
+
+
+class TestRound72ChangelogPins:
+    def test_round72_changelog_claims_are_pinned(self):
+        changelog = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+        assert _round72_changelog_violations(changelog) == []
+
+    @pytest.mark.parametrize("literal", ROUND72_CHANGELOG_CLAIMS)
+    def test_deleting_round72_changelog_claim_reds(self, literal):
+        changelog = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+        mutated = changelog.replace(literal, "", 1)
+        assert mutated != changelog
+        assert any(
+            literal in problem
+            for problem in _round72_changelog_violations(mutated)
+        )
+
+
+class TestRound72ReadmePins:
+    def test_round72_readme_caveat_is_pinned(self):
+        assert (
+            _round72_readme_violations(
+                (REPO_ROOT / "README.md").read_text(encoding="utf-8"),
+                (PLUGIN_ROOT / "README.md").read_text(encoding="utf-8"),
+            )
+            == []
+        )
+
+    @pytest.mark.parametrize("path", ("README.md", "pact-plugin/README.md"))
+    def test_deleting_round72_readme_caveat_reds(self, path):
+        readme = (REPO_ROOT / path).read_text(encoding="utf-8")
+        mutated = readme.replace(ROUND72_README_CAVEAT_LITERAL, "", 1)
+        assert mutated != readme
+        if path == "README.md":
+            assert (
+                _round72_readme_violations(
+                    mutated,
+                    (PLUGIN_ROOT / "README.md").read_text(encoding="utf-8"),
+                )
+                != []
+            )
+        else:
+            assert (
+                _round72_readme_violations(
+                    (REPO_ROOT / "README.md").read_text(encoding="utf-8"),
+                    mutated,
+                )
+                != []
+            )

@@ -30436,9 +30436,13 @@ class TestRound51RemediationB:
         alert_key = auto_mode.alert_item_key(alert)
         assert alert_key is not None
         alert_ledger = self._origin_ledger(alert_key, "security")
-        monkeypatch.setattr(
-            auto_mode, "_fetch_alerts", lambda *a, **k: [alert]
-        )
+        alert_calls = []
+
+        def fake_alerts(*a, **k):
+            alert_calls.append(a)
+            return [alert]
+
+        monkeypatch.setattr(auto_mode, "_fetch_alerts", fake_alerts)
         calls.clear()
         alert_policy = _policy(motions=["stack"], security_source="alerts")
         observation = auto_mode.build_observation(
@@ -30447,7 +30451,8 @@ class TestRound51RemediationB:
             alert_ledger,
         )
         assert calls == [9]
-        assert observation["alerts"] == [alert]
+        assert alert_calls == []
+        assert observation["alerts"] == []
         assert observation["pr_files"] == {9: ["package.json"]}
         selection = self._select_from_observation(
             alert_policy, observation, tip, alert_ledger
@@ -44104,3 +44109,538 @@ class TestRound71Independent:
                 {"name": "lint", "run": "true", "timeout_seconds": 5},
             )
         assert popen_calls == []
+
+
+class TestRound72Remediation:
+    """R72-3 alerts fetch gated on the security motion; OBS-1 empty source
+    sub-tables compare equal to an absent table."""
+
+    CARGO_BASE = (
+        '[package]\nname = "app"\nversion = "1.0.0"\n\n'
+        '[dependencies]\nfoo = "1.0.0"\n'
+    )
+    NPM_BASE = {
+        "name": "app",
+        "version": "1.0.0",
+        "dependencies": {"foo": "^1.0.0"},
+    }
+
+    def _classify(self, path, old, new):
+        return auto_mode.classify_boundary(
+            _content_facts(path, old, new), _policy()
+        )
+
+    def _npm(self, table=None, value=None):
+        doc = dict(self.NPM_BASE)
+        if table == "pnpm.overrides":
+            doc["pnpm"] = {"overrides": value}
+        elif table is not None:
+            doc[table] = value
+        return json.dumps(doc, sort_keys=True)
+
+    def _cargo_patch(self, extra=""):
+        return self.CARGO_BASE + extra
+
+    # --- OBS-1: empty source sub-tables equal absent ---
+
+    def test_round72_cargo_empty_patch_subtable_equals_absent(self):
+        absent = self.CARGO_BASE
+        empty = self._cargo_patch("\n[patch.crates-io]\n")
+        assert self._classify("Cargo.toml", absent, empty) == []
+        assert self._classify("Cargo.toml", empty, absent) == []
+        assert self._classify("Cargo.toml", empty, empty) == []
+        pairs, bad = auto_mode._parse_manifest_content(empty, "cargo")
+        assert bad is False
+        assert dict(pairs.source_tables) == {}
+
+        non_empty = self._cargo_patch(
+            '\n[patch.crates-io]\nbar = { path = "../bar" }\n'
+        )
+        mixed = non_empty + "\n[patch.other]\n"
+        assert self._classify("Cargo.toml", non_empty, mixed) == []
+        assert self._classify("Cargo.toml", mixed, non_empty) == []
+        nested_empty = self._cargo_patch("\n[patch.crates-io.foo]\n")
+        pairs, bad = auto_mode._parse_manifest_content(nested_empty, "cargo")
+        assert bad is False
+        assert dict(pairs.source_tables) == {}
+
+    def test_round72_cargo_nonempty_patch_subtable_still_major(self):
+        absent = self.CARGO_BASE
+        added = self._cargo_patch(
+            '\n[patch.crates-io]\nbar = { path = "../bar" }\n'
+        )
+        changed = self._cargo_patch(
+            '\n[patch.crates-io]\nbar = { path = "../baz" }\n'
+        )
+        assert self._classify("Cargo.toml", absent, added) == [
+            "major_updates"
+        ]
+        assert self._classify("Cargo.toml", added, absent) == [
+            "major_updates"
+        ]
+        assert self._classify("Cargo.toml", added, changed) == [
+            "major_updates"
+        ]
+        assert self._classify("Cargo.toml", changed, added) == [
+            "major_updates"
+        ]
+
+    def test_round72_cargo_unchanged_and_reordered_patch_clean(self):
+        old = self._cargo_patch(
+            '\n[patch.crates-io]\nbar = { path = "../bar" }\n'
+            'qux = { path = "../qux" }\n'
+        )
+        new = self._cargo_patch(
+            '\n[patch.crates-io]\nqux = { path = "../qux" }\n'
+            'bar = { path = "../bar" }\n'
+        )
+        assert self._classify("Cargo.toml", old, old) == []
+        assert self._classify("Cargo.toml", old, new) == []
+        assert self._classify("Cargo.toml", new, old) == []
+
+    def test_round72_npm_empty_nested_override_dict_clean(self):
+        absent = self._npm()
+        empty_nested = self._npm("overrides", {"foo": {}})
+        assert self._classify("package.json", absent, empty_nested) == []
+        assert self._classify("package.json", empty_nested, absent) == []
+        empty_table = self._npm("overrides", {})
+        assert self._classify(
+            "package.json", empty_table, empty_nested
+        ) == []
+        non_empty = self._npm("overrides", {"bar": "1.0.0"})
+        mixed = self._npm("overrides", {"foo": {}, "bar": "1.0.0"})
+        assert self._classify("package.json", non_empty, mixed) == []
+        assert self._classify("package.json", mixed, non_empty) == []
+        assert self._classify(
+            "package.json", absent, self._npm("pnpm.overrides", {"foo": {}})
+        ) == []
+        pairs, bad = auto_mode._parse_manifest_content(empty_nested, "npm")
+        assert bad is False
+        assert dict(pairs.source_tables) == {}
+
+    def test_round72_npm_nested_nonempty_override_still_major(self):
+        absent = self._npm()
+        added = self._npm("overrides", {"foo": {".": "1.0.0"}})
+        changed = self._npm("overrides", {"foo": {".": "2.0.0"}})
+        assert self._classify("package.json", absent, added) == [
+            "major_updates"
+        ]
+        assert self._classify("package.json", added, absent) == [
+            "major_updates"
+        ]
+        assert self._classify("package.json", added, changed) == [
+            "major_updates"
+        ]
+
+    def test_round72_scalar_empty_values_and_malformed_shapes_unchanged(self):
+        assert self._classify(
+            "package.json",
+            self._npm(),
+            self._npm("overrides", {"foo": ""}),
+        ) == ["major_updates"]
+        assert self._classify(
+            "package.json",
+            self._npm(),
+            self._npm("resolutions", {"foo": ""}),
+        ) == ["major_updates"]
+        pairs, bad = auto_mode._parse_manifest_content(
+            self._npm("overrides", {"foo": ""}), "npm"
+        )
+        assert bad is False
+        assert dict(pairs.source_tables) == {"npm.overrides": '{"foo":""}'}
+
+        malformed_cargo = self._cargo_patch('\n[patch]\ncrates-io = "x"\n')
+        pairs, bad = auto_mode._parse_manifest_content(
+            malformed_cargo, "cargo"
+        )
+        assert bad is True
+        assert dict(pairs.source_tables) == {
+            "cargo.patch": '{"crates-io":"x"}'
+        }
+        assert self._classify(
+            "Cargo.toml", self.CARGO_BASE, malformed_cargo
+        ) == ["major_updates", "unclassified"]
+        pairs, bad = auto_mode._parse_manifest_content(
+            self._npm("overrides", []), "npm"
+        )
+        assert bad is True
+        assert dict(pairs.source_tables) == {}
+        assert self._classify(
+            "package.json", self._npm(), self._npm("overrides", [])
+        ) == ["unclassified"]
+
+    # --- R72-3: alerts fetch only when the security motion is enabled ---
+
+    def _fake_ctx(self, tmp_path, motions):
+        effective = _policy(motions=motions, security_source="alerts")
+
+        class Ctx:
+            repo = tmp_path
+            policy_ref = None
+            state_dir_override = None
+
+            def repo_info(self):
+                return {
+                    "owner": "owner",
+                    "repo": "repo",
+                    "default_branch": "main",
+                    "slug": "owner/repo",
+                    "host": "github.com",
+                }
+
+            def policy(self):
+                return {
+                    "effective": effective,
+                    "policy_sha": "p" * 40,
+                    "policy_tip": "t" * 40,
+                    "source": "live",
+                }
+
+            def state_root(self):
+                return tmp_path / "state"
+
+        return Ctx()
+
+    def _patch_fetchers(self, monkeypatch, alerts=None, calls=None):
+        tip = "b" * 40
+        monkeypatch.setattr(auto_mode, "_gh_base_tip", lambda *a, **k: tip)
+        monkeypatch.setattr(
+            auto_mode, "_fetch_check_runs", lambda *a, **k: []
+        )
+        monkeypatch.setattr(
+            auto_mode, "_fetch_open_issues", lambda *a, **k: []
+        )
+        monkeypatch.setattr(auto_mode, "_fetch_open_prs", lambda *a, **k: [])
+        monkeypatch.setattr(auto_mode, "_fetch_pr_files", lambda *a, **k: [])
+
+        def fake_alerts(*a, **k):
+            if calls is not None:
+                calls.append("alerts")
+            if alerts is None:
+                raise auto_mode.FactError(
+                    "security_source_unreadable", "alerts api failed"
+                )
+            return alerts
+
+        monkeypatch.setattr(auto_mode, "_fetch_alerts", fake_alerts)
+        return tip
+
+    def test_round72_alerts_not_fetched_without_security_motion(
+        self, tmp_path, monkeypatch
+    ):
+        calls = []
+        self._patch_fetchers(monkeypatch, alerts=None, calls=calls)
+        ctx = self._fake_ctx(tmp_path, motions=["bugs"])
+        observation = auto_mode.build_observation(ctx, ctx.policy(), [])
+        assert calls == []
+        assert observation["alerts"] == []
+
+        emitted = []
+        monkeypatch.setattr(auto_mode, "_emit", emitted.append)
+        monkeypatch.setattr(auto_mode, "Context", lambda *a, **k: ctx)
+        for command in ("select", "status", "dry-run", "digest"):
+            rc = auto_mode.main([command])
+            assert rc == 0, (command, emitted[-1])
+        assert calls == []
+
+    def test_round72_alerts_fetched_with_security_motion(
+        self, tmp_path, monkeypatch
+    ):
+        alert = {"id": "1", "source": "dependabot", "title": "D"}
+        calls = []
+        self._patch_fetchers(monkeypatch, alerts=[alert], calls=calls)
+        ctx = self._fake_ctx(tmp_path, motions=["bugs", "security"])
+        observation = auto_mode.build_observation(ctx, ctx.policy(), [])
+        assert calls == ["alerts"]
+        assert observation["alerts"] == [alert]
+
+    def test_round72_security_motion_alerts_failure_exits_3(
+        self, tmp_path, monkeypatch
+    ):
+        calls = []
+        self._patch_fetchers(monkeypatch, alerts=None, calls=calls)
+        ctx = self._fake_ctx(tmp_path, motions=["bugs", "security"])
+        emitted = []
+        monkeypatch.setattr(auto_mode, "_emit", emitted.append)
+        monkeypatch.setattr(auto_mode, "Context", lambda *a, **k: ctx)
+        for command in ("select", "status"):
+            calls.clear()
+            rc = auto_mode.main([command])
+            assert rc == 3, command
+            assert emitted[-1]["error"] == "security_source_unreadable"
+            assert calls == ["alerts"], command
+
+
+class TestRound72Independent:
+    BASE_DEPS = {"foo": "^1.0.0"}
+
+    def _classify(self, path, old, new):
+        return auto_mode.classify_boundary(
+            _content_facts(path, old, new), _policy()
+        )
+
+    def _package(self, *, overrides=None, pnpm_overrides=None):
+        doc = {
+            "name": "app",
+            "version": "1.0.0",
+            "dependencies": self.BASE_DEPS,
+        }
+        if overrides is not None:
+            doc["overrides"] = overrides
+        if pnpm_overrides is not None:
+            doc["pnpm"] = {"overrides": pnpm_overrides}
+        return json.dumps(doc)
+
+    def _cargo_manifest(self, extra=""):
+        return (
+            '[package]\nname = "app"\nversion = "0.1.0"\n\n'
+            '[dependencies]\nfoo = "1.0.0"\n\n' + extra
+        )
+
+    def _observation_policy(self, motions):
+        doc = {
+            "schema_version": 1,
+            "motions": motions,
+            "open_pr_cap": 10,
+            "trusted_authors": ["michael-wojcik", "cursor[bot]"],
+            "checks": [{"name": "lint", "run": "true", "paths": ["src/**"]}],
+            "judges": [".pact/auto-mode.toml"],
+            "boundary_extra_paths": [],
+            "rules": [],
+            "security_source": "alerts",
+        }
+        effective, detail = auto_mode.validate_policy(doc)
+        assert detail is None, detail
+        return {
+            "effective": effective,
+            "policy_sha": "c" * 40,
+            "policy_tip": "d" * 40,
+            "source": "test",
+        }
+
+    def _install_observation_stubs(
+        self, monkeypatch, tmp_path, policy, alerts_impl
+    ):
+        calls = []
+        emitted = []
+
+        class Ctx:
+            policy_ref = None
+            state_dir_override = None
+
+            def __init__(self, repo, state_dir, policy_ref):
+                self.repo = Path(repo)
+
+            def repo_info(self):
+                return {
+                    "owner": "owner",
+                    "repo": "repo",
+                    "default_branch": "main",
+                    "slug": "owner/repo",
+                    "host": "github.com",
+                }
+
+            def state_root(self):
+                return tmp_path / "state"
+
+            def policy(self):
+                return policy
+
+        def fake_alerts(*args, **kwargs):
+            calls.append(args)
+            return alerts_impl()
+
+        monkeypatch.setattr(
+            auto_mode, "Context", lambda repo, state_dir, policy_ref: Ctx(
+                repo, state_dir, policy_ref
+            )
+        )
+        monkeypatch.setattr(
+            auto_mode, "_emit", lambda payload: emitted.append(payload)
+        )
+        monkeypatch.setattr(auto_mode, "_gh_base_tip", lambda *a, **k: "b" * 40)
+        monkeypatch.setattr(auto_mode, "_fetch_check_runs", lambda *a, **k: [])
+        monkeypatch.setattr(auto_mode, "_fetch_open_issues", lambda *a, **k: [])
+        monkeypatch.setattr(auto_mode, "_fetch_open_prs", lambda *a, **k: [])
+        monkeypatch.setattr(auto_mode, "_fetch_alerts", fake_alerts)
+        monkeypatch.setattr(auto_mode, "read_ledger", lambda root: [])
+        monkeypatch.setattr(
+            auto_mode, "_read_state_readonly", lambda root: {}
+        )
+        return Ctx(tmp_path, None, None), calls, emitted
+
+    def _run_observation_command(
+        self, monkeypatch, tmp_path, motions, alerts_impl, subcommand
+    ):
+        policy = self._observation_policy(motions)
+        _, calls, emitted = self._install_observation_stubs(
+            monkeypatch, tmp_path, policy, alerts_impl
+        )
+        rc = auto_mode.main(
+            [
+                subcommand,
+                "--repo",
+                str(tmp_path),
+                "--state-dir",
+                str(tmp_path / "state"),
+            ]
+        )
+        return rc, emitted, calls
+
+    def _unreadable_alerts(self):
+        raise auto_mode.FactError(
+            "security_source_unreadable", "dependabot alerts unavailable"
+        )
+
+    def test_round72_independent_security_disabled_skips_alerts_fetch(
+        self, monkeypatch, tmp_path
+    ):
+        motions = ["main-red", "bugs", "backlog"]
+        policy = self._observation_policy(motions)
+        ctx, calls, _ = self._install_observation_stubs(
+            monkeypatch, tmp_path, policy, self._unreadable_alerts
+        )
+        observation = auto_mode.build_observation(ctx, policy, [])
+        assert observation["alerts"] == []
+        assert calls == []
+        for subcommand in ("select", "status"):
+            rc, emitted, command_calls = self._run_observation_command(
+                monkeypatch,
+                tmp_path,
+                motions,
+                self._unreadable_alerts,
+                subcommand,
+            )
+            assert rc == 0, (subcommand, emitted)
+            assert command_calls == [], (subcommand, command_calls)
+            assert emitted and "error" not in emitted[-1], emitted
+
+    def test_round72_independent_security_enabled_fetches_alerts_and_failure_exits_three(
+        self, monkeypatch, tmp_path
+    ):
+        motions = ["main-red", "security"]
+        alert = {"id": "1", "source": "dependabot", "title": "Alert"}
+        policy = self._observation_policy(motions)
+        ctx, calls, _ = self._install_observation_stubs(
+            monkeypatch, tmp_path, policy, lambda: [alert]
+        )
+        observation = auto_mode.build_observation(ctx, policy, [])
+        assert calls == [(tmp_path, "owner", "repo")]
+        assert observation["alerts"] == [alert]
+        for subcommand in ("select", "status"):
+            rc, emitted, command_calls = self._run_observation_command(
+                monkeypatch,
+                tmp_path,
+                motions,
+                self._unreadable_alerts,
+                subcommand,
+            )
+            assert rc == 3, (subcommand, emitted)
+            assert len(command_calls) == 1, (subcommand, command_calls)
+            assert emitted[-1]["error"] == "security_source_unreadable"
+
+    def test_round72_independent_empty_cargo_source_subtable_equals_absent(self):
+        base = self._cargo_manifest()
+        for label, extra in (
+            ("empty patch source", "[patch.crates-io]\n"),
+            ("empty nested patch source", "[patch.crates-io.bar]\n"),
+            ("empty nested replace entry", '[replace."bar:1.0.0"]\n'),
+        ):
+            empty = self._cargo_manifest(extra)
+            assert self._classify("Cargo.toml", base, empty) == [], label
+            assert self._classify("Cargo.toml", empty, base) == [], label
+            assert self._classify("Cargo.toml", empty, empty) == [], label
+
+    def test_round72_independent_empty_nested_npm_override_equals_absent(self):
+        base = self._package()
+        for label, kwargs in (
+            ("overrides nested empty", {"overrides": {"bar": {}}}),
+            (
+                "overrides deep empty",
+                {"overrides": {"bar": {"baz": {}}}},
+            ),
+            ("pnpm overrides nested empty", {"pnpm_overrides": {"bar": {}}}),
+            (
+                "pnpm overrides deep empty",
+                {"pnpm_overrides": {"bar": {"baz": {}}}},
+            ),
+        ):
+            empty = self._package(**kwargs)
+            assert self._classify("package.json", base, empty) == [], label
+            assert self._classify("package.json", empty, base) == [], label
+
+    def test_round72_independent_nonempty_subtable_still_major(self):
+        base = self._cargo_manifest()
+        patch = self._cargo_manifest('[patch.crates-io]\nbar = "1.0.0"\n')
+        nested_patch = self._cargo_manifest(
+            '[patch.crates-io.bar]\nversion = "1.0.0"\n'
+        )
+        for label, present in (
+            ("patch", patch),
+            ("nested patch", nested_patch),
+        ):
+            assert self._classify("Cargo.toml", base, present) == [
+                "major_updates"
+            ], label
+            assert self._classify("Cargo.toml", present, base) == [
+                "major_updates"
+            ], label
+        empty_patch = self._cargo_manifest("[patch.crates-io]\n")
+        assert self._classify("Cargo.toml", empty_patch, patch) == [
+            "major_updates"
+        ]
+        base_pkg = self._package()
+        for label, kwargs in (
+            (
+                "overrides nested",
+                {"overrides": {"bar": {"baz": "2.0.0"}}},
+            ),
+            (
+                "pnpm overrides nested",
+                {"pnpm_overrides": {"bar": {"baz": "2.0.0"}}},
+            ),
+        ):
+            present = self._package(**kwargs)
+            assert self._classify("package.json", base_pkg, present) == [
+                "major_updates"
+            ], label
+            assert self._classify("package.json", present, base_pkg) == [
+                "major_updates"
+            ], label
+        scalar_empty = self._package(overrides={"bar": ""})
+        assert self._classify("package.json", base_pkg, scalar_empty) == [
+            "major_updates"
+        ]
+
+    def test_round72_independent_unchanged_and_reordered_source_tables_clean(
+        self,
+    ):
+        patch_a = self._cargo_manifest(
+            '[patch.crates-io]\nbar = "1.0.0"\nqux = "2.0.0"\n'
+        )
+        patch_b = self._cargo_manifest(
+            '[patch.crates-io]\nqux = "2.0.0"\nbar = "1.0.0"\n'
+        )
+        assert self._classify("Cargo.toml", patch_a, patch_a) == []
+        assert self._classify("Cargo.toml", patch_a, patch_b) == []
+        patch_plus_empty = self._cargo_manifest(
+            '[patch.crates-io]\nbar = "1.0.0"\nqux = "2.0.0"\n'
+            "[patch.other]\n"
+        )
+        assert self._classify("Cargo.toml", patch_a, patch_plus_empty) == []
+        npm_a = self._package(
+            overrides={"a": {"x": "1.0.0"}, "b": {"y": "2.0.0"}}
+        )
+        npm_b = self._package(
+            overrides={"b": {"y": "2.0.0"}, "a": {"x": "1.0.0"}}
+        )
+        assert self._classify("package.json", npm_a, npm_a) == []
+        assert self._classify("package.json", npm_a, npm_b) == []
+        npm_plus_empty = self._package(
+            overrides={
+                "a": {"x": "1.0.0"},
+                "b": {"y": "2.0.0"},
+                "empty": {},
+            }
+        )
+        assert self._classify("package.json", npm_a, npm_plus_empty) == []
