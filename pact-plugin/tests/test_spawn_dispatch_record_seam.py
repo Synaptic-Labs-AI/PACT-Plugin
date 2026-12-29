@@ -736,9 +736,14 @@ class TestSignalTasks:
     """The wiring gate exempts a blocker and an algedonic task, so the record
     leaves them out too, at both witnesses and at the claim."""
 
-    @pytest.mark.parametrize("kind", ["blocker", "algedonic"])
-    def test_not_recorded_and_not_told(self, world, kind):
-        signal = {"completion_type": "signal", "type": kind}
+    @pytest.mark.parametrize("signal", [
+        pytest.param({"completion_type": "signal", "type": "blocker"}, id="blocker"),
+        pytest.param({"completion_type": "signal", "type": "algedonic"}, id="algedonic"),
+        pytest.param({"type": "blocker"}, id="blocker-type-only"),
+        pytest.param({"type": "algedonic", "level": "ALERT", "category": "QUALITY"},
+                     id="algedonic-type-only"),
+    ])
+    def test_not_recorded_and_not_told(self, world, signal):
         world.task("4", owner=CODER, metadata=signal)
         world.spawn()
         world.task("5", metadata=signal)
@@ -1170,6 +1175,7 @@ class TestDenySet:
         pytest.param({"owner": CODER, "addBlockedBy": []}, id="no-blockers"),
         pytest.param({"addBlockedBy": ["3"]}, id="blockers-only"),
         pytest.param({**WIRING, "metadata": {"variety": STAMP}}, id="stamp-in-the-write"),
+        pytest.param({**WIRING, "metadata": {"type": "blocker"}}, id="signal-type-in-the-write"),
     ])
     def test_another_write_is_allowed(self, wiring, ns, change):
         wiring.join(CODER, ns + CODER_TYPE)
@@ -1182,6 +1188,8 @@ class TestDenySet:
         pytest.param({"subject": f"{CODER}: TEACHBACK for the parser"}, id="teachback"),
         pytest.param({"metadata": {"completion_type": "signal", "type": "blocker"}},
                      id="signal-task"),
+        pytest.param({"metadata": {"type": "blocker"}}, id="signal-task-type-only"),
+        pytest.param({"metadata": {"type": "algedonic"}}, id="algedonic-type-only"),
     ])
     def test_another_task_is_allowed(self, wiring, ns, task):
         wiring.join(CODER, ns + CODER_TYPE)

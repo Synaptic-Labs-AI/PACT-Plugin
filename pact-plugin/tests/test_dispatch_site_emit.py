@@ -666,16 +666,21 @@ class TestTheClaimIsALock:
 
 
 class TestAntiWidening:
-    def test_signal_shaped_dispatch_STILL_emits(self, env, events):
+    @pytest.mark.parametrize("signal", [
+        {"completion_type": "signal", "type": "blocker"},
+        {"completion_type": "signal", "type": "algedonic"},
+        {"type": "blocker"},
+        {"type": "algedonic", "level": "HALT", "category": "SECURITY"},
+    ], ids=["blocker", "algedonic", "blocker-type-only", "algedonic-type-only"])
+    def test_signal_shaped_dispatch_STILL_emits(self, env, events, signal):
         """TRIPWIRE. completion_type alone is not a variety boundary: an auditor's
         observation task carries it, is a real dispatch, and has to be stamped.
         This reddens if anyone exempts completion_type=signal from the emit.
 
-        The boundary is the ordering gate's exemption, which also needs
-        type blocker or algedonic. Such a task reports a problem and is no
-        dispatch; the second half holds that side."""
-        seed(env, "43", owner="auditor", subject="BLOCKER: x",
-             metadata={"completion_type": "signal", "type": "blocker"})
+        The boundary is type blocker or algedonic, with or without
+        completion_type. Such a task reports a problem and is no dispatch;
+        the first half holds that side."""
+        seed(env, "43", owner="auditor", subject="BLOCKER: x", metadata=signal)
         tlg.evaluate_lifecycle(wiring("43", owner="auditor"))
         assert sites(events) == []
         seed(env, owner="auditor", subject="auditor: observe wave 2",

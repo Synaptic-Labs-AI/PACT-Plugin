@@ -125,7 +125,8 @@ SIGNAL_TASK_TYPES = ("blocker", "algedonic")
 
 def is_signal_task(task_metadata: object) -> bool:
     """Return True iff the task is a signal task (blocker/algedonic) that must
-    be excluded from agent_handoff emission.
+    be excluded from agent_handoff emission. It is no dispatch either: the
+    dispatch_site record and the dispatch-variety gate leave it out too.
 
     Pure; never raises. A non-dict metadata (None, missing, malformed) is
     not a signal task → returns False (the emit-eligibility default; the

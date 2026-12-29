@@ -548,6 +548,7 @@ _SEAM_HOOK_HELPER_CLOSURE: dict[str, frozenset[str]] = {
         # cloud roster (#1670): intentional_wait's owner fallback and
         # actor_identity's roster read.
         "actor_identity", "cloud_roster", "state_file", "subagent_meta",
+        "agent_handoff_marker", "canonical_json",  # is_signal_task and its edge
     }),  # from the live derivation.
     "bootstrap_prompt_gate": frozenset({
         "subagent_meta",  # background_work's module-level edge
