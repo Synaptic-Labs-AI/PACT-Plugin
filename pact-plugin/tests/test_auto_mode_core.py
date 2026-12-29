@@ -35018,7 +35018,6 @@ class TestRound57Remediation:
             "[] x",
             "[x] 'unclosed",
             "{a: 1} x",
-            "[x]\t#c",
             "{a: 1} 'x}",
             '"x" y',
             "'x' y",
@@ -35028,6 +35027,9 @@ class TestRound57Remediation:
         for text in (
             "[x] # c",
             "[x]  # c",
+            "[x]\t# c",
+            "[x]\t#c",
+            "{a: 1}\t# c",
             "[x]",
             "{a: {b: [x]}}",
             '"[{]"',
@@ -35081,7 +35083,6 @@ class TestRound57Remediation:
             "[x] [y]",
             "[] x",
             "[x] 'unclosed",
-            "[x]\t#c",
         )
         for value in bad_field:
             doc = field_header(value)
@@ -35116,8 +35117,10 @@ class TestRound57Remediation:
                 ) == ["unclassified"], (value, doc)
         for good_doc in (
             field_header("[x] # c"),
+            field_header("[x]\t# c"),
             field_header("[x]"),
             block_child("{a: 1}"),
+            block_child("{a: 1}\t# c"),
             block_child("[x] # c"),
             importer_block("[x] # c"),
             field_header("{a: [b]}"),
@@ -35452,7 +35455,7 @@ class TestRound57RemediationB:
             )
             assert auto_mode._parse_pnpm_content(good)[1] is False, (section, good)
             assert self._classify("pnpm-lock.yaml", good, good) == [], section
-            for value in ("[x]", "{a: 1}", "[]", '"[x] x"'):
+            for value in ("[x]", "{a: 1}", "[]", '"[x] x"', "[x]\t# c", "[x]\t#c"):
                 doc = self._lock9(
                     f"{section}:\n  foo@1.0.0:\n    dependenciesMeta: {value}\n"
                 )
@@ -35470,7 +35473,7 @@ class TestRound57RemediationB:
                 "[x] [y]",
                 "[] x",
                 "[x] 'unclosed",
-                "[x]\t#c",
+                "{a: 1}\t# c",
             ):
                 bad = self._lock9(
                     f"{section}:\n  foo@1.0.0:\n    dependenciesMeta: {value}\n"
@@ -35486,7 +35489,7 @@ class TestRound57RemediationB:
                     assert "unclassified" in self._classify(
                         "pnpm-lock.yaml", left, right
                     ), (section, value)
-            for child in ("{a: 1} x", "[x] x", "[x]\t#c"):
+            for child in ("{a: 1} x", "[x] x"):
                 bad = self._lock9(
                     f"{section}:\n  foo@1.0.0:\n    dependenciesMeta:\n"
                     f"      bar: {child}\n"
@@ -35498,6 +35501,19 @@ class TestRound57RemediationB:
                 assert self._classify(
                     "pnpm-lock.yaml", bad, bad
                 ) == ["unclassified"], (section, child)
+            for child in ("{a: 1}\t# c", "[x]\t# c"):
+                good_child = self._lock9(
+                    f"{section}:\n  foo@1.0.0:\n    dependenciesMeta:\n"
+                    "      bar:\n"
+                    f"        injected: {child}\n"
+                )
+                assert auto_mode._parse_pnpm_content(good_child)[1] is False, (
+                    section,
+                    child,
+                )
+                assert self._classify(
+                    "pnpm-lock.yaml", good_child, good_child
+                ) == [], (section, child)
 
     def test_round57_b_ledger_partial_trailing_line_tolerance(self, tmp_path):
         import threading
@@ -38222,3 +38238,1173 @@ class TestRound61Remediation:
             berry_base % "10/abc",
             berry_base % "10/def",
         )
+
+
+class TestRound62Base:
+    def _classify(self, path, old, new):
+        return auto_mode.classify_boundary(
+            _content_facts(path, old, new), _policy()
+        )
+
+    def test_round62_f62_1_state_root_origin_first_and_shared_validation(
+        self, tmp_path, monkeypatch
+    ):
+        state_dir = tmp_path / "state"
+        monkeypatch.setattr(auto_mode, "get_auto_mode_dir", lambda: state_dir)
+
+        class Ctx:
+            repo = tmp_path
+            state_dir_override = None
+
+            def __init__(self, info):
+                self.info = info
+                self.repo_info_calls = 0
+
+            def repo_info(self):
+                self.repo_info_calls += 1
+                if isinstance(self.info, Exception):
+                    raise self.info
+                return dict(self.info)
+
+        def set_remote(url):
+            monkeypatch.setattr(auto_mode, "_remote_url", lambda repo: url)
+
+        set_remote("git@github.com:Owner/Repo.git")
+        dirty = Ctx(
+            {"host": "github.com", "owner": "ghowner", "repo": "ghrepo"}
+        )
+        expected = state_dir / "github.com" / "owner" / "repo"
+        assert auto_mode._state_root_for(dirty) == expected
+        assert dirty.repo_info_calls == 0
+        assert auto_mode._remote_state_root_for(dirty) == expected
+        assert (
+            auto_mode._state_root_for(dirty)
+            == auto_mode._remote_state_root_for(dirty)
+        )
+
+        # Local-path and file:// origins are unparseable; gh identity wins.
+        for url in ("/srv/git/owner/repo.git", "file:///srv/owner/repo.git"):
+            set_remote(url)
+            fallback = Ctx(
+                {"host": "github.com", "owner": "ghowner", "repo": "ghrepo"}
+            )
+            assert auto_mode._remote_state_root_for(fallback) is None, url
+            assert auto_mode._state_root_for(fallback) == (
+                state_dir / "github.com" / "ghowner" / "ghrepo"
+            ), url
+
+        # Invalid origin host/slug falls back to gh when gh succeeds.
+        for url in (
+            "https://bad_host/owner/repo.git",
+            "https://github.com/../repo.git",
+        ):
+            set_remote(url)
+            fallback = Ctx(
+                {"host": "github.com", "owner": "ghowner", "repo": "ghrepo"}
+            )
+            assert auto_mode._remote_state_root_for(fallback) is None, url
+            assert auto_mode._state_root_for(fallback) == (
+                state_dir / "github.com" / "ghowner" / "ghrepo"
+            ), url
+
+        set_remote("")
+        missing = Ctx(auto_mode.FactError("gh_unreadable", "offline"))
+        with pytest.raises(auto_mode.FactError) as excinfo:
+            auto_mode._default_state_root_for(missing)
+        assert excinfo.value.code == "gh_unreadable"
+        assert excinfo.value.detail == (
+            "cannot determine repository identity for the state root "
+            "(gh unavailable and no origin remote)"
+        )
+
+        set_remote("https://bad_host/owner/repo.git")
+        bad_host = Ctx(auto_mode.FactError("gh_unreadable", "offline"))
+        with pytest.raises(auto_mode.FactError) as excinfo:
+            auto_mode._default_state_root_for(bad_host)
+        assert excinfo.value.detail == "invalid repository host 'bad_host'"
+
+        set_remote("https://github.com/../repo.git")
+        bad_slug = Ctx(auto_mode.FactError("gh_unreadable", "offline"))
+        with pytest.raises(auto_mode.FactError) as excinfo:
+            auto_mode._default_state_root_for(bad_slug)
+        assert "invalid repository key segment" in excinfo.value.detail
+
+    def test_round62_f62_1_lock_time_create_guard(
+        self, tmp_path, monkeypatch
+    ):
+        early_root = tmp_path / "early"
+        live_root = tmp_path / "live"
+        now = auto_mode.utcnow()
+        with auto_mode._locked(live_root):
+            auto_mode._write_state_unlocked(
+                live_root,
+                {
+                    "schema_version": 1,
+                    "lease": {
+                        "token": "tok",
+                        "run_id": "r1",
+                        "holder": "h",
+                        "started_at": auto_mode.iso_z(now),
+                        "updated_at": auto_mode.iso_z(now),
+                        "expires_at": auto_mode.iso_z(
+                            now
+                            + timedelta(
+                                seconds=auto_mode.LEASE_TTL_SECONDS
+                            )
+                        ),
+                    },
+                },
+            )
+        early_root.mkdir(parents=True)
+        auto_mode._append_ledger_unlocked(
+            early_root,
+            _job(
+                job_id="jearly",
+                item_key="pr:5",
+                motion="backlog",
+                pr=5,
+            ),
+        )
+
+        class Args:
+            pass
+
+        class Ctx:
+            repo = tmp_path
+            state_dir_override = None
+
+            def policy(self):
+                return {
+                    "effective": {
+                        "motions": ["backlog", "bugs"],
+                        "open_pr_cap": 10,
+                        "trusted_authors": ["michael-wojcik"],
+                        "checks": [],
+                    },
+                    "policy_sha": "p" * 40,
+                }
+
+            def state_root(self):
+                return live_root
+
+            def repo_info(self):
+                return {
+                    "owner": "owner",
+                    "repo": "repo",
+                    "default_branch": "main",
+                }
+
+        def job_args(item, opens_pr=True):
+            args = Args()
+            args.pr = None
+            args.opens_pr = opens_pr
+            args.base = None
+            args.head = None
+            args.review_doc = None
+            args.title = "X"
+            args.branch = None
+            args.worktree = None
+            args.plan_path = None
+            args.stage = None
+            args.token = "tok"
+            args.motion = "backlog"
+            args.item = item
+            return args
+
+        monkeypatch.setattr(
+            auto_mode, "_remote_state_root_for", lambda ctx: early_root
+        )
+        monkeypatch.setattr(
+            auto_mode, "_state_root_for", lambda ctx: live_root
+        )
+        monkeypatch.setattr(auto_mode, "_fetch_open_prs", lambda repo: [])
+
+        with pytest.raises(auto_mode.UsageError) as excinfo:
+            auto_mode.cmd_job(Ctx(), job_args("pr:5"))
+        assert str(excinfo.value) == (
+            "--opens-pr cannot be used with a pr: item; "
+            "a PR-attached job opens no new PR"
+        )
+        assert auto_mode.read_ledger(live_root) == []
+        assert len(auto_mode.read_ledger(early_root)) == 1
+
+        # Control: without --opens-pr the same pr: item creates normally.
+        payload, rc = auto_mode.cmd_job(
+            Ctx(), job_args("pr:5", opens_pr=False)
+        )
+        assert rc == 0
+        rows = [
+            row
+            for row in auto_mode.read_ledger(live_root)
+            if row.get("event") == "job"
+        ]
+        assert len(rows) == 1 and rows[0]["item_key"] == "pr:5"
+
+    def _owned_pr_ledger(self, key, motion):
+        return [
+            _job(job_id="j1", item_key=key, motion=motion, pr=12),
+            _row("job-end", job_id="j1", outcome="parked"),
+            _row(
+                "park",
+                item_key=key,
+                needs="owner",
+                tried="t",
+                recommendation="r",
+            ),
+            _row("answer", item_key=key, text="proceed"),
+        ]
+
+    def _pr_entry(self, base="release/x"):
+        return [
+            {
+                "number": 12,
+                "title": "PR",
+                "author": "michael-wojcik",
+                "headRefOid": "h" * 40,
+                "baseRefName": base,
+            }
+        ]
+
+    def test_round62_cold62_s1_non_default_base_skips_all_item_kinds(self):
+        proposal = "Add widget now"
+        create_key = auto_mode.create_item_key(proposal)
+        alert = {"id": "11", "source": "dependabot", "title": "D"}
+        cases = (
+            (
+                "main-red:tip1",
+                "main-red",
+                _policy(motions=["main-red"]),
+                _main_health(state="red", tip="tip1", failing=["ci"]),
+                "tip1",
+                [],
+                [],
+                None,
+            ),
+            (
+                "climb:a",
+                "climb",
+                _policy(
+                    motions=["climb"],
+                    climb_targets=[{"id": "a", "title": "A"}],
+                ),
+                _main_health(),
+                "tip1",
+                [],
+                [],
+                None,
+            ),
+            (
+                create_key,
+                "create",
+                _policy(motions=["create"]),
+                _main_health(),
+                "tip1",
+                [],
+                [],
+                proposal,
+            ),
+            (
+                "security:alert:dependabot:11",
+                "security",
+                _policy(motions=["security"], security_source="alerts"),
+                _main_health(),
+                "tip1",
+                [],
+                [alert],
+                None,
+            ),
+        )
+        for key, motion, policy, health, tip, issues, alerts, prop in cases:
+            for base, expected_action in (
+                ("release/x", "none"),
+                ("main", "start"),
+            ):
+                ledger = self._owned_pr_ledger(key, motion)
+                result = auto_mode.select_next(
+                    policy,
+                    health,
+                    tip,
+                    issues,
+                    self._pr_entry(base),
+                    alerts,
+                    {12: ["src/a.py"]},
+                    ledger,
+                    proposal=prop,
+                    default_branch="main",
+                )
+                assert result["action"] == expected_action, (key, base)
+                if base == "release/x":
+                    assert {
+                        "item_key": key,
+                        "motion": motion,
+                        "reason": "non_default_base",
+                    } in result["skipped"], (key, result["skipped"])
+                else:
+                    assert result["item"]["item_key"] == key
+                    assert result["item"]["pr_number"] == 12
+
+    def test_round62_cold62_s1_in_flight_non_default_base_not_resumed(self):
+        policy = _policy(motions=["bugs"])
+        ledger = [
+            _job(job_id="j1", item_key="issue:1", motion="bugs", pr=12)
+        ]
+        result = auto_mode.select_next(
+            policy,
+            _main_health(),
+            "tip1",
+            [],
+            self._pr_entry("release/x"),
+            [],
+            {},
+            ledger,
+            default_branch="main",
+        )
+        assert result["action"] == "none"
+        assert result["skipped"] == [
+            {
+                "item_key": "issue:1",
+                "motion": "bugs",
+                "reason": "non_default_base",
+            }
+        ]
+
+        resumed = auto_mode.select_next(
+            policy,
+            _main_health(),
+            "tip1",
+            [],
+            self._pr_entry("main"),
+            [],
+            {},
+            ledger,
+            default_branch="main",
+        )
+        assert resumed["action"] == "resume"
+        assert resumed["job"]["job_id"] == "j1"
+
+        no_pr = [_job(job_id="j2", item_key="issue:2", motion="bugs")]
+        for prs in (self._pr_entry("release/x"), self._pr_entry("main")):
+            resumed = auto_mode.select_next(
+                policy,
+                _main_health(),
+                "tip1",
+                [],
+                prs,
+                [],
+                {},
+                no_pr,
+                default_branch="main",
+            )
+            assert resumed["action"] == "resume"
+            assert resumed["job"]["job_id"] == "j2"
+
+    def test_round62_cold62_n1_yarn_malformed_quoted_hash_fails_closed(self):
+        v1_base = (
+            'foo@1.0.0:\n  version "1.0.0"\n'
+            '  resolved "https://registry.example/foo"\n'
+            "  integrity %s\n"
+        )
+        berry_base = (
+            '"foo@npm:1.0.0":\n  version: 1.0.0\n'
+            '  resolution: "foo@npm:1.0.0"\n'
+            "  checksum: %s\n"
+        )
+        for value in (
+            '"sha512-a',
+            "'sha512-a",
+            '"sha512-a" junk',
+            "'sha512-a' junk",
+            '"sha512-a" "b"',
+        ):
+            for doc in (v1_base % value, berry_base % value):
+                assert auto_mode._parse_yarn_content(doc)[1] is True, (
+                    value,
+                    doc,
+                )
+                assert self._classify("yarn.lock", doc, doc) == [
+                    "unclassified"
+                ], (value, doc)
+
+        clean = v1_base % "sha512-a"
+        bad = v1_base % '"sha512-a" junk'
+        for left, right in ((clean, bad), (bad, clean)):
+            assert "unclassified" in self._classify(
+                "yarn.lock", left, right
+            )
+
+        for value in (
+            "sha512-abc",
+            '"sha512-a\\"b"',
+            "'sha512-a\"b'",
+            "'sha512-a\\q'",
+        ):
+            for doc in (v1_base % value, berry_base % value):
+                assert auto_mode._parse_yarn_content(doc)[1] is False, (
+                    value,
+                    doc,
+                )
+                assert self._classify("yarn.lock", doc, doc) == [], (
+                    value,
+                    doc,
+                )
+
+    def test_round62_cold62_n1_yarn_unknown_child_fields_fail_closed(self):
+        classic = (
+            'foo@^1.0.0:\n'
+            '  version "1.0.0"\n'
+            '  resolved "https://r.example/foo-1.0.0.tgz"\n'
+            "  integrity sha512-abc\n"
+            "  dependencies:\n"
+            '    bar "^1.0.0"\n'
+            "  optionalDependencies:\n"
+            '    baz "^2.0.0"\n'
+        )
+        berry = (
+            "__metadata:\n"
+            "  version: 8\n"
+            "  cacheKey: 10c0\n"
+            '"foo@npm:1.0.0":\n'
+            "  version: 1.0.0\n"
+            '  resolution: "foo@npm:1.0.0"\n'
+            "  dependencies:\n"
+            '    bar: "npm:^1.0.0"\n'
+            "  peerDependenciesMeta:\n"
+            "    react:\n"
+            "      optional: true\n"
+            "  bin:\n"
+            "    foo: ./bin/foo.js\n"
+            "  checksum: 10/abc\n"
+            "  languageName: node\n"
+            "  linkType: hard\n"
+            "  conditions: os=linux & cpu=x64\n"
+        )
+        for doc in (classic, berry):
+            assert auto_mode._parse_yarn_content(doc)[1] is False, doc
+            assert self._classify("yarn.lock", doc, doc) == []
+
+        for prefix in ("bogusline ", "bogusline: "):
+            for base in (classic, berry):
+                bad_a = base.replace(
+                    "  dependencies:\n",
+                    f"  {prefix}foo\n  dependencies:\n",
+                    1,
+                )
+                bad_b = base.replace(
+                    "  dependencies:\n",
+                    f"  {prefix}bar\n  dependencies:\n",
+                    1,
+                )
+                for doc in (bad_a, bad_b):
+                    assert auto_mode._parse_yarn_content(doc)[1] is True, (
+                        prefix,
+                        doc,
+                    )
+                    assert self._classify("yarn.lock", doc, doc) == [
+                        "unclassified"
+                    ], (prefix, doc)
+                for left, right in ((bad_a, bad_b), (bad_b, bad_a)):
+                    assert "unclassified" in self._classify(
+                        "yarn.lock", left, right
+                    ), prefix
+
+    def test_round62_cold62_n2_pnpm_whitespace_trailing_comments(self):
+        for rest in (" ", "\t", " # c", "\t# c", "\t#c"):
+            assert auto_mode._pnpm_trailing_comment_ok(rest) is True, rest
+        for rest in ("# c", "x # c"):
+            assert auto_mode._pnpm_trailing_comment_ok(rest) is False, rest
+
+        for value in (
+            "[x]\t# c",
+            "{a: 1}\t# c",
+            '"[x] x"\t# c',
+            "{tarball: 'https://host/x.tgz#rev1'}\t# c",
+        ):
+            assert auto_mode._pnpm_resolution_balance_ok(value) is True, value
+        for bad in (
+            "[x]# c",
+            "{a: 1}# c",
+            "{bar: [x]\t# c}",
+            "{bar: {a: 1}\t# c}",
+        ):
+            assert auto_mode._pnpm_resolution_balance_ok(bad) is False, bad
+
+        def block_doc(value, section="packages"):
+            return (
+                "lockfileVersion: '9.0'\n"
+                f"{section}:\n  foo@1.0.0:\n    dependenciesMeta:\n"
+                "      bar:\n"
+                f"        injected: {value}\n"
+            )
+
+        for section in ("packages", "snapshots"):
+            for value in ("{a: 1}\t# c", "{a: 1} # c"):
+                doc = block_doc(value, section)
+                assert auto_mode._parse_pnpm_content(doc)[1] is False, (
+                    section,
+                    value,
+                )
+                assert self._classify("pnpm-lock.yaml", doc, doc) == [], (
+                    section,
+                    value,
+                )
+        assert auto_mode._parse_pnpm_content(
+            block_doc("{a: 1}# c")
+        )[1] is True
+
+        nested_tab = (
+            "lockfileVersion: '9.0'\npackages:\n  foo@1.0.0:\n"
+            "    dependenciesMeta: {bar: {a: 1}\t# c}\n"
+        )
+        assert auto_mode._parse_pnpm_content(nested_tab)[1] is True
+        assert self._classify(
+            "pnpm-lock.yaml", nested_tab, nested_tab
+        ) == ["unclassified"]
+
+        field_tab = (
+            "lockfileVersion: '9.0'\npackages:\n  foo@1.0.0:\n"
+            "    dependenciesMeta: [x]\t# c\n"
+        )
+        assert auto_mode._parse_pnpm_content(field_tab)[1] is False
+        assert self._classify(
+            "pnpm-lock.yaml", field_tab, field_tab
+        ) == []
+
+
+class TestRound62IndependentBase:
+    def _classify(self, path, old, new):
+        return auto_mode.classify_boundary(
+            _content_facts(path, old, new), _policy()
+        )
+
+    def _lock(self, body):
+        return "lockfileVersion: '9.0'\n" + body
+
+    def test_round62_f62_1_state_root_origin_first_alignment_and_legacy_errors(
+        self, monkeypatch, tmp_path
+    ):
+        class StubCtx:
+            def __init__(self, override=None, info=None, fail=False):
+                self.repo = tmp_path
+                self.state_dir_override = override
+                self._info = info
+                self._fail = fail
+                self.info_calls = 0
+
+            def repo_info(self):
+                self.info_calls += 1
+                if self._fail:
+                    raise auto_mode.FactError("gh_unreadable", "gh unavailable")
+                return dict(self._info)
+
+        monkeypatch.setattr(
+            auto_mode, "get_auto_mode_dir", lambda: tmp_path / "state"
+        )
+        gh_info = {"owner": "GhOwner", "repo": "GhRepo", "host": "github.com"}
+        origin_root = (
+            tmp_path / "state" / "github.com" / "originowner" / "originrepo"
+        )
+        gh_root = tmp_path / "state" / "github.com" / "ghowner" / "ghrepo"
+
+        # A parseable origin remote is authoritative even when gh reports a
+        # different identity, and repo_info is never consulted for it.
+        monkeypatch.setattr(
+            auto_mode,
+            "_remote_url",
+            lambda repo: "git@github.com:OriginOwner/OriginRepo.git",
+        )
+        ctx = StubCtx(info=gh_info)
+        assert auto_mode._default_state_root_for(ctx) == origin_root
+        assert ctx.info_calls == 0
+        assert auto_mode._remote_state_root_for(ctx) == origin_root
+        assert auto_mode._state_root_for(ctx) == origin_root
+
+        # HTTPS origin URLs normalize uppercase host/owner/repo and .git.
+        monkeypatch.setattr(
+            auto_mode,
+            "_remote_url",
+            lambda repo: "https://GitHub.com/Acme/Widget.git",
+        )
+        ctx_http = StubCtx(info=gh_info)
+        assert auto_mode._state_root_for(ctx_http) == (
+            tmp_path / "state" / "github.com" / "acme" / "widget"
+        )
+        assert (
+            auto_mode._remote_state_root_for(ctx_http)
+            == auto_mode._state_root_for(ctx_http)
+        )
+        assert ctx_http.info_calls == 0
+
+        # --state-dir wins for both helpers without reading the origin remote.
+        def fail_remote(repo):
+            raise AssertionError("remote must not be read with --state-dir")
+
+        monkeypatch.setattr(auto_mode, "_remote_url", fail_remote)
+        override = tmp_path / "override"
+        ctx_override = StubCtx(override=override, info=gh_info)
+        assert auto_mode._state_root_for(ctx_override) == override
+        assert auto_mode._remote_state_root_for(ctx_override) == override
+
+        # Local-path and file:// origins are unparseable: the remote root is
+        # None and the state root falls back to the gh-derived identity.
+        for unparseable in (
+            str(tmp_path / "local" / "repo"),
+            f"file://{tmp_path}/local/repo",
+        ):
+            monkeypatch.setattr(
+                auto_mode, "_remote_url", lambda repo, u=unparseable: u
+            )
+            ctx_local = StubCtx(info=gh_info)
+            assert auto_mode._remote_state_root_for(ctx_local) is None, unparseable
+            assert auto_mode._state_root_for(ctx_local) == gh_root, unparseable
+            assert ctx_local.info_calls == 1, unparseable
+
+        # Invalid origin host or slug falls back to gh too.
+        for bad_origin in (
+            "https://bad_host/owner/repo.git",
+            "git@github.com:../repo.git",
+            "git@github.com:/onlyrepo.git",
+        ):
+            monkeypatch.setattr(
+                auto_mode, "_remote_url", lambda repo, u=bad_origin: u
+            )
+            ctx_bad = StubCtx(info=gh_info)
+            assert auto_mode._remote_state_root_for(ctx_bad) is None, bad_origin
+            assert auto_mode._state_root_for(ctx_bad) == gh_root, bad_origin
+            assert ctx_bad.info_calls == 1, bad_origin
+
+        # Legacy error messages are preserved when no identity can be derived.
+        monkeypatch.setattr(auto_mode, "_remote_url", lambda repo: "")
+        ctx_fail = StubCtx(fail=True)
+        with pytest.raises(auto_mode.FactError) as excinfo:
+            auto_mode._default_state_root_for(ctx_fail)
+        assert excinfo.value.code == "gh_unreadable"
+        assert excinfo.value.detail == (
+            "cannot determine repository identity for the state root "
+            "(gh unavailable and no origin remote)"
+        )
+
+        ctx_bad_host = StubCtx(
+            info={"owner": "O", "repo": "R", "host": "bad_host"}
+        )
+        with pytest.raises(auto_mode.FactError) as excinfo:
+            auto_mode._default_state_root_for(ctx_bad_host)
+        assert excinfo.value.code == "gh_unreadable"
+        assert excinfo.value.detail == "invalid repository host 'bad_host'"
+
+        # An invalid origin with failing gh keeps the legacy origin-path error.
+        monkeypatch.setattr(
+            auto_mode,
+            "_remote_url",
+            lambda repo: "https://bad_host/owner/repo.git",
+        )
+        ctx_both = StubCtx(fail=True)
+        with pytest.raises(auto_mode.FactError) as excinfo:
+            auto_mode._default_state_root_for(ctx_both)
+        assert excinfo.value.code == "gh_unreadable"
+        assert excinfo.value.detail == "invalid repository host 'bad_host'"
+
+    def test_round62_cold_62_n1_yarn_malformed_quoted_values_fail_closed(self):
+        bs = chr(92)
+
+        def classic(line):
+            return (
+                'foo@1.0.0:\n  version "1.0.0"\n'
+                '  resolved "https://registry.example/foo"\n'
+                f"  {line}\n"
+            )
+
+        def berry(line):
+            return (
+                '"foo@npm:1.0.0":\n  version: 1.0.0\n'
+                '  resolution: "foo@npm:1.0.0"\n'
+                f"  {line}\n"
+            )
+
+        malformed_docs = (
+            classic('integrity "sha512-a'),
+            classic('integrity "sha512-a" junk'),
+            classic("integrity 'sha512-a"),
+            classic("integrity 'sha512-a' junk"),
+            classic('checksum: "sha512-a'),
+            classic('checksum: "sha512-a" junk'),
+            berry('checksum: "10/a'),
+            berry('checksum: "10/a" junk'),
+            berry("checksum: '10/a"),
+            berry("checksum: '10/a' junk"),
+            berry('integrity: "10/a'),
+        )
+        for doc in malformed_docs:
+            assert auto_mode._parse_yarn_content(doc)[1] is True, doc
+            assert self._classify("yarn.lock", doc, doc) == [
+                "unclassified"
+            ], doc
+
+        # A malformed quoted value that changes between revisions stays
+        # unclassified rather than collapsing to a clean value.
+        clean_classic = classic('integrity "sha512-a"')
+        clean_berry = berry('checksum: "10/a"')
+        for clean, broken in (
+            (clean_classic, classic('integrity "sha512-a" junk')),
+            (clean_classic, classic('integrity "sha512-a')),
+            (clean_berry, berry('checksum: "10/a" junk')),
+            (clean_berry, berry('checksum: "10/a')),
+        ):
+            for left, right in ((clean, broken), (broken, clean)):
+                classes = self._classify("yarn.lock", left, right)
+                assert "unclassified" in classes, (left, right, classes)
+
+        # Clean controls: well-formed quoted (including valid escapes) and
+        # unquoted values stay clean.
+        for clean in (
+            clean_classic,
+            classic("integrity sha512-abc"),
+            classic(f'integrity "sha512-a{bs}"b"'),
+            classic("integrity 'sha512-a\"b'"),
+            clean_berry,
+            berry("checksum: 10/abc"),
+            berry(f'checksum: "10/a{bs}"b"'),
+            berry("checksum: '10/a\"b'"),
+        ):
+            assert auto_mode._parse_yarn_content(clean)[1] is False, clean
+            assert self._classify("yarn.lock", clean, clean) == [], clean
+
+    def test_round62_cold_62_n1_yarn_unknown_package_block_lines_fail_closed(self):
+        classic_base = (
+            'foo@1.0.0:\n  version "1.0.0"\n'
+            '  resolved "https://registry.example/foo"\n'
+            "  dependencies:\n"
+            '    bar "^1.0.0"\n'
+        )
+        berry_base = (
+            '"foo@npm:1.0.0":\n  version: 1.0.0\n'
+            '  resolution: "foo@npm:1.0.0"\n'
+            "  languageName: node\n"
+            "  linkType: hard\n"
+            "  conditions: os=linux\n"
+            "  checksum: 10/abc\n"
+        )
+        for base in (classic_base, berry_base):
+            for unknown in (
+                "bogusline foo",
+                "bogusline: foo",
+                "mystery: value",
+            ):
+                doc = base + f"  {unknown}\n"
+                assert auto_mode._parse_yarn_content(doc)[1] is True, (
+                    base,
+                    unknown,
+                )
+                assert self._classify("yarn.lock", doc, doc) == [
+                    "unclassified"
+                ], (base, unknown)
+                changed = base + f"  {unknown} changed\n"
+                for left, right in ((doc, changed), (changed, doc)):
+                    classes = self._classify("yarn.lock", left, right)
+                    assert "unclassified" in classes, (
+                        base,
+                        unknown,
+                        classes,
+                    )
+
+        # Real classic and Berry fixture shapes stay clean.
+        for clean in (classic_base, berry_base):
+            assert auto_mode._parse_yarn_content(clean)[1] is False, clean
+            assert self._classify("yarn.lock", clean, clean) == [], clean
+
+    def test_round62_cold_62_n2_pnpm_tab_preceded_trailing_comment(self):
+        tab = chr(9)
+
+        for bad in (
+            "{a: 1}# c",
+            f"{{a: [x]{tab}# c}}",
+            f"{{a: {{b: 1}}{tab}# c}}",
+            f"{{a:{tab}# c}}",
+        ):
+            assert (
+                auto_mode._pnpm_resolution_balance_ok(bad) is False
+            ), bad
+
+        for good in (
+            f"{{a: 1}}{tab}# c",
+            f"[x]{tab}# c",
+            "{a: 1} # c",
+            "{a: 1} #c",
+            f"[x] # c{tab}",
+            "'x'\t# c",
+            f'"x"{tab}# c',
+            "{a: 'x # y'}",
+            "{tarball: https://host/x.tgz#rev1}",
+        ):
+            assert (
+                auto_mode._pnpm_resolution_balance_ok(good) is True
+            ), good
+
+        def block_child(section, value):
+            return self._lock(
+                f"{section}:\n  foo@1.0.0:\n    dependenciesMeta:\n"
+                "      bar:\n"
+                f"        injected: {value}\n"
+            )
+
+        def importer_block(value):
+            return self._lock(
+                "importers:\n  .:\n    dependencies:\n      foo:\n"
+                "        specifier: ^1.0.0\n        version: 1.0.0\n"
+                "    dependenciesMeta:\n      foo:\n"
+                f"        injected: {value}\n"
+                "packages:\n  foo@1.0.0: {}\n"
+            )
+
+        clean_docs = (
+            block_child("packages", f"{{a: 1}}{tab}# c"),
+            block_child("snapshots", f"{{a: 1}}{tab}# c"),
+            block_child("packages", "{a: 1} # c"),
+            importer_block(f"{{a: 1}}{tab}# c"),
+        )
+        for doc in clean_docs:
+            assert auto_mode._parse_pnpm_content(doc)[1] is False, doc
+            assert self._classify("pnpm-lock.yaml", doc, doc) == [], doc
+
+        def field_header(section, value):
+            return self._lock(
+                f"{section}:\n  foo@1.0.0:\n"
+                f"    dependenciesMeta: {{bar: {value}}}\n"
+            )
+
+        # Nested tab-preceded '#' inside a flow collection and the outer-comment
+        # fail-closed exceptions (field header / importer entry / importer
+        # header) are unchanged.
+        rejected_docs = (
+            block_child("packages", "{a: 1}# c"),
+            block_child("snapshots", "{a: 1}# c"),
+            field_header("packages", f"{{a: 1}}{tab}# c"),
+            field_header("snapshots", f"[x]{tab}# c"),
+            field_header("packages", "{a: 1}# c"),
+            field_header("packages", "{a: 1} # c"),
+            self._lock(
+                "importers:\n  .:\n    dependencies:\n      foo:\n"
+                "        specifier: ^1.0.0\n        version: 1.0.0\n"
+                "    dependenciesMeta:\n"
+                f"      foo: {{injected: {{a: 1}}}}{tab}# c\n"
+                "packages:\n  foo@1.0.0: {}\n"
+            ),
+            self._lock(
+                "importers:\n  .:\n    dependencies:\n      foo:\n"
+                "        specifier: ^1.0.0\n        version: 1.0.0\n"
+                f"    dependenciesMeta: {{foo: {{injected: {{a: 1}}}}{tab}# c}}\n"
+                "packages:\n  foo@1.0.0: {}\n"
+            ),
+        )
+        for doc in rejected_docs:
+            assert auto_mode._parse_pnpm_content(doc)[1] is True, doc
+            assert self._classify("pnpm-lock.yaml", doc, doc) == [
+                "unclassified"
+            ], doc
+
+
+class TestRound62IndependentRemediation:
+    def test_round62_cold_62_s1_non_default_base_skips_all_non_pr_items(self):
+        release_pr = {
+            "number": 7,
+            "title": "Release",
+            "author": "michael-wojcik",
+            "headRefOid": "h" * 40,
+            "baseRefName": "release/x",
+        }
+        main_pr = {**release_pr, "baseRefName": "main"}
+
+        def parked_answered(item_key):
+            return [
+                _row(
+                    "park",
+                    item_key=item_key,
+                    needs="owner",
+                    tried="t",
+                    recommendation="r",
+                ),
+                _row("answer", item_key=item_key, text="proceed"),
+            ]
+
+        cases = (
+            (
+                "main-red",
+                _policy(motions=["main-red"]),
+                _main_health(state="red", tip="tip1", failing=["ci"]),
+                "main-red:tip1",
+                "main-red",
+                [],
+                None,
+            ),
+            (
+                "climb",
+                _policy(
+                    motions=["climb"],
+                    climb_targets=[{"id": "t1", "title": "T"}],
+                ),
+                _main_health(),
+                "climb:t1",
+                "climb",
+                [],
+                None,
+            ),
+            (
+                "create",
+                _policy(motions=["create"]),
+                _main_health(),
+                auto_mode.create_item_key("Add widget"),
+                "create",
+                [],
+                "Add widget",
+            ),
+            (
+                "security:alert",
+                _policy(motions=["security"], security_source="alerts"),
+                _main_health(),
+                "security:alert:dependabot:1",
+                "security",
+                [{"id": "1", "source": "dependabot", "title": "D"}],
+                None,
+            ),
+        )
+        for label, policy, health, key, motion, alerts, proposal in cases:
+            ledger = [
+                _job(job_id="j1", item_key=key, motion=motion, pr=7),
+                _row("job-end", job_id="j1", outcome="parked"),
+                *parked_answered(key),
+            ]
+            result = auto_mode.select_next(
+                policy,
+                health,
+                "tip1",
+                [],
+                [release_pr],
+                alerts,
+                {},
+                ledger,
+                default_branch="main",
+                proposal=proposal,
+            )
+            assert result["action"] == "none", (label, result)
+            assert result["item"] is None, (label, result)
+            assert any(
+                entry["item_key"] == key
+                and entry["motion"] == motion
+                and entry["reason"] == "non_default_base"
+                for entry in result["skipped"]
+            ), (label, result)
+
+            # Default-base control still starts with the owned PR attached.
+            started = auto_mode.select_next(
+                policy,
+                health,
+                "tip1",
+                [],
+                [main_pr],
+                alerts,
+                {},
+                ledger,
+                default_branch="main",
+                proposal=proposal,
+            )
+            assert started["action"] == "start", (label, started)
+            assert started["item"]["item_key"] == key, (label, started)
+            assert started["item"]["pr_number"] == 7, (label, started)
+
+    def test_round62_cold_62_s1_non_pr_parked_ordering_kept(self):
+        release_pr = {
+            "number": 7,
+            "title": "Release",
+            "author": "michael-wojcik",
+            "headRefOid": "h" * 40,
+            "baseRefName": "release/x",
+        }
+        policy = _policy(motions=["create"])
+        title = "Add widget"
+        key = auto_mode.create_item_key(title)
+
+        # Item parked unanswered wins over the non-default-base skip.
+        item_parked = [
+            _job(job_id="j1", item_key=key, motion="create", pr=7),
+            _row("job-end", job_id="j1", outcome="parked"),
+            _row(
+                "park",
+                item_key=key,
+                needs="owner",
+                tried="t",
+                recommendation="r",
+            ),
+        ]
+        result = auto_mode.select_next(
+            policy,
+            _main_health(),
+            "tip1",
+            [],
+            [release_pr],
+            [],
+            {},
+            item_parked,
+            default_branch="main",
+            proposal=title,
+        )
+        assert result["action"] == "none", result
+        assert any(
+            entry["item_key"] == key and entry["reason"] == "parked_skip"
+            for entry in result["skipped"]
+        ), result
+        assert not any(
+            entry.get("reason") == "non_default_base"
+            for entry in result["skipped"]
+        ), result
+
+        # An unanswered park on the owned PR also wins over non_default_base.
+        pr_parked = [
+            _job(job_id="j1", item_key=key, motion="create", pr=7),
+            _row("job-end", job_id="j1", outcome="parked"),
+            _row(
+                "park",
+                item_key="pr:7",
+                needs="owner",
+                tried="t",
+                recommendation="r",
+            ),
+        ]
+        result = auto_mode.select_next(
+            policy,
+            _main_health(),
+            "tip1",
+            [],
+            [release_pr],
+            [],
+            {},
+            pr_parked,
+            default_branch="main",
+            proposal=title,
+        )
+        assert result["action"] == "none", result
+        assert any(
+            entry["item_key"] == key and entry["reason"] == "parked_skip"
+            for entry in result["skipped"]
+        ), result
+
+    def test_round62_cold_62_s1_in_flight_non_default_base_skipped_not_resumed(
+        self,
+    ):
+        policy = _policy(motions=["bugs"])
+        release_pr = {
+            "number": 7,
+            "title": "Release",
+            "author": "michael-wojcik",
+            "headRefOid": "h" * 40,
+            "baseRefName": "release/x",
+        }
+        main_pr = {
+            **release_pr,
+            "number": 8,
+            "title": "Main",
+            "baseRefName": "main",
+        }
+        single = [_job(job_id="j1", item_key="issue:3", motion="bugs", pr=7)]
+        result = auto_mode.select_next(
+            policy,
+            _main_health(),
+            "tip1",
+            [],
+            [release_pr],
+            [],
+            {},
+            single,
+            default_branch="main",
+        )
+        assert result["action"] != "resume", result
+        assert result["job"] is None, result
+        assert {"item_key": "issue:3", "motion": "bugs", "reason": "non_default_base"} in result["skipped"], result
+
+        # A later default-base in-flight job still resumes after the skip.
+        two = [
+            _job(job_id="j1", item_key="issue:3", motion="bugs", pr=7),
+            _job(job_id="j2", item_key="issue:4", motion="bugs", pr=8),
+        ]
+        result = auto_mode.select_next(
+            policy,
+            _main_health(),
+            "tip1",
+            [],
+            [release_pr, main_pr],
+            [],
+            {},
+            two,
+            default_branch="main",
+        )
+        assert result["action"] == "resume", result
+        assert result["job"]["item_key"] == "issue:4", result
+        assert {"item_key": "issue:3", "motion": "bugs", "reason": "non_default_base"} in result["skipped"], result
+
+        # Default-base, missing, out-of-observation and non-int recorded PRs
+        # all keep resuming.
+        for label, ledger_row, prs in (
+            (
+                "default-base",
+                _job(job_id="j1", item_key="issue:3", motion="bugs", pr=8),
+                [main_pr],
+            ),
+            (
+                "no-pr",
+                _job(job_id="j1", item_key="issue:3", motion="bugs", pr=None),
+                [release_pr],
+            ),
+            (
+                "unobserved-pr",
+                _job(job_id="j1", item_key="issue:3", motion="bugs", pr=7),
+                [],
+            ),
+            (
+                "string-pr",
+                _job(job_id="j1", item_key="issue:3", motion="bugs", pr="7"),
+                [release_pr],
+            ),
+            (
+                "bool-pr",
+                _job(job_id="j1", item_key="issue:3", motion="bugs", pr=True),
+                [release_pr],
+            ),
+        ):
+            result = auto_mode.select_next(
+                policy,
+                _main_health(),
+                "tip1",
+                [],
+                prs,
+                [],
+                {},
+                [ledger_row],
+                default_branch="main",
+            )
+            assert result["action"] == "resume", (label, result)
+
+        # An unanswered park on the in-flight item still reports parked_skip.
+        parked = [
+            _job(job_id="j1", item_key="issue:3", motion="bugs", pr=7),
+            _row(
+                "park",
+                item_key="issue:3",
+                needs="owner",
+                tried="t",
+                recommendation="r",
+            ),
+        ]
+        result = auto_mode.select_next(
+            policy,
+            _main_health(),
+            "tip1",
+            [],
+            [release_pr],
+            [],
+            {},
+            parked,
+            default_branch="main",
+        )
+        assert result["action"] != "resume", result
+        assert any(
+            entry["item_key"] == "issue:3" and entry["reason"] == "parked_skip"
+            for entry in result["skipped"]
+        ), result

@@ -503,6 +503,9 @@ _YARN_RESOLVED_RE = re.compile(
 _YARN_BERRY_RESOLUTION_RE = re.compile(
     r"""^resolution\s*:\s*["']?([^\s"']+)["']?\s*$"""
 )
+_YARN_BERRY_METADATA_RE = re.compile(
+    r"^(?:languageName|linkType|conditions)\s*:\s*\S.*$"
+)
 _GO_REQUIRE_RE = re.compile(r"^require\s+(\S+)\s+(v\d\S*?)(?:\s+//.*)?$")
 _GO_EXCLUDE_RE = re.compile(r"^exclude\s+(\S+)\s+(v\d\S*?)(?:\s+//.*)?$")
 _GO_EXCLUDE_ENTRY_RE = re.compile(r"^\S+\s+v\d\S*?(?:\s+//.*)?$")
@@ -1271,13 +1274,44 @@ def _load_policy_ref(ctx: "Context", ref: str) -> dict:
 # ---------------------------------------------------------------------------
 
 
+def _origin_state_identity(ctx: "Context"):
+    """Validate the origin URL identity used for the state root.
+
+    Returns (identity, parsed) where identity is the normalized
+    (host, owner, name) tuple when the parsed origin has a valid slug and
+    host, else None; parsed is the raw `_parse_remote_url` result. Shared by
+    both state-root resolvers so their origin validation cannot drift.
+    """
+    parsed = _parse_remote_url(_remote_url(ctx.repo))
+    if parsed is None:
+        return None, None
+    host, owner, name = parsed
+    try:
+        _validate_slug_segments(owner, name)
+    except FactError:
+        return None, parsed
+    host = host.lower()
+    if not HOST_RE.match(host):
+        return None, parsed
+    return (host, owner.lower(), name.lower()), parsed
+
+
 def _default_state_root_for(ctx: "Context") -> Path:
+    """Resolve the state root, preferring a validated origin URL identity.
+
+    A parseable origin whose slug and host validate wins over gh repo info;
+    otherwise the gh path runs, with the legacy origin-URL fallback and exact
+    error messages preserved when repo_info fails.
+    """
+    identity, parsed = _origin_state_identity(ctx)
+    if identity is not None:
+        host, owner, name = identity
+        return get_auto_mode_dir() / host / owner / name
     try:
         info = ctx.repo_info()
         host = info.get("host") or "github.com"
         owner, name = info["owner"], info["repo"]
     except FactError:
-        parsed = _parse_remote_url(_remote_url(ctx.repo))
         if parsed is None:
             raise FactError(
                 "gh_unreadable",
@@ -1303,26 +1337,19 @@ def _state_root_for(ctx: "Context") -> Path:
 def _remote_state_root_for(ctx: "Context") -> Path | None:
     """Resolve the state root from --state-dir or the origin URL without gh.
 
-    Used by the early pr: + --opens-pr argument check so a pure usage error
-    never invokes `gh repo view`. Returns None when the root cannot be derived
-    from the override or a recognized origin remote; callers then treat the
-    lookup as having no existing job rather than falling back to gh.
+    Shares origin-identity validation with `_default_state_root_for` so a
+    parseable origin resolves to the same root the lock uses. Used by the
+    early pr: + --opens-pr argument check so a pure usage error never invokes
+    `gh repo view`. Returns None when the root cannot be derived from the
+    override or a recognized origin remote; callers then treat the lookup as
+    having no existing job rather than falling back to gh.
     """
     if ctx.state_dir_override is not None:
         return ctx.state_dir_override
-    parsed = _parse_remote_url(_remote_url(ctx.repo))
-    if parsed is None:
+    identity, _parsed = _origin_state_identity(ctx)
+    if identity is None:
         return None
-    host, owner, name = parsed
-    try:
-        _validate_slug_segments(owner, name)
-    except FactError:
-        return None
-    host = host.lower()
-    owner = owner.lower()
-    name = name.lower()
-    if not HOST_RE.match(host):
-        return None
+    host, owner, name = identity
     return get_auto_mode_dir() / host / owner / name
 
 
@@ -2589,6 +2616,27 @@ def select_next(
     """
     cap = cap_counts(policy, ledger, prs)
     skipped: list[dict] = []
+    pr_by_number: dict[int, dict] = {}
+    for entry in prs:
+        try:
+            pr_by_number[int(entry.get("number"))] = entry
+        except (TypeError, ValueError):
+            continue
+
+    def is_non_default_base(number: int) -> bool:
+        if not default_branch:
+            return False
+        entry = pr_by_number.get(number)
+        if entry is None:
+            return False
+        base = entry.get("baseRefName")
+        return not isinstance(base, str) or not base or base != default_branch
+
+    def record_skip(item_key: str, motion: str, reason: str) -> None:
+        if any(entry.get("item_key") == item_key for entry in skipped):
+            return
+        skipped.append({"item_key": item_key, "motion": motion, "reason": reason})
+
     in_flight = open_jobs(ledger)
     for in_flight_job in in_flight:
         in_flight_key = in_flight_job.get("item_key") or ""
@@ -2599,6 +2647,18 @@ def select_next(
                     "motion": in_flight_job.get("motion"),
                     "reason": "parked_skip",
                 }
+            )
+            continue
+        job_pr = in_flight_job.get("pr")
+        if (
+            isinstance(job_pr, int)
+            and not isinstance(job_pr, bool)
+            and job_pr > 0
+            and job_pr in pr_by_number
+            and is_non_default_base(job_pr)
+        ):
+            record_skip(
+                in_flight_key, in_flight_job.get("motion"), "non_default_base"
             )
             continue
         job_view = _job_view(in_flight_job)
@@ -2625,12 +2685,6 @@ def select_next(
         key for key in (alert_item_key(alert) for alert in alerts) if key is not None
     }
     owned = owned_pr_numbers(ledger)
-    pr_by_number: dict[int, dict] = {}
-    for entry in prs:
-        try:
-            pr_by_number[int(entry.get("number"))] = entry
-        except (TypeError, ValueError):
-            continue
     pr_state_by_number: dict[int, str] = {}
     for raw_number, raw_state in (pr_states or {}).items():
         try:
@@ -2729,15 +2783,6 @@ def select_next(
         or pr_origin_answered_ineligible(number)
     }
 
-    def is_non_default_base(number: int) -> bool:
-        if not default_branch:
-            return False
-        entry = pr_by_number.get(number)
-        if entry is None:
-            return False
-        base = entry.get("baseRefName")
-        return not isinstance(base, str) or not base or base != default_branch
-
     cap_blocked = cap["open_auto_owned"] + cap["unfinished_jobs"] >= cap["limit"]
     stale_regate_available = any(
         not parked_unanswered(f"pr:{number}", ledger)
@@ -2802,6 +2847,12 @@ def select_next(
             if number not in pr_by_number or number in merge_ready_prs:
                 return "settled"
             return None
+        owned_pr = owned_open_pr_for_item(item_key)
+        if owned_pr is not None:
+            if parked_unanswered(f"pr:{owned_pr}", ledger):
+                return "parked_skip"
+            if is_non_default_base(owned_pr):
+                return "non_default_base"
         if item_key in merge_ready_keys:
             merge_prs = merge_ready_by_item.get(item_key) or []
             if not merge_prs:
@@ -2824,12 +2875,7 @@ def select_next(
                 number = int(item_key.split(":", 1)[1])
             except ValueError:
                 return None
-            owned_pr = owned_open_pr_for_item(item_key)
             if owned_pr is not None:
-                if parked_unanswered(f"pr:{owned_pr}", ledger):
-                    return "parked_skip"
-                if is_non_default_base(owned_pr):
-                    return "non_default_base"
                 entry = pr_by_number.get(owned_pr)
                 if (
                     entry is not None
@@ -2846,11 +2892,6 @@ def select_next(
             if item_key not in open_alert_keys:
                 return "settled"
         return None
-
-    def record_skip(item_key: str, motion: str, reason: str) -> None:
-        if any(entry.get("item_key") == item_key for entry in skipped):
-            return
-        skipped.append({"item_key": item_key, "motion": motion, "reason": reason})
 
     def cap_allows_item(item_key: str) -> bool:
         if not cap_blocked:
@@ -2942,7 +2983,7 @@ def select_next(
             reason = skip_reason(key)
             if not cap_allows_item(key):
                 continue
-            if reason == "parked_skip":
+            if reason in ("parked_skip", "non_default_base"):
                 record_skip(key, motion, reason)
             if reason:
                 continue
@@ -2965,7 +3006,7 @@ def select_next(
                     if motion not in classify_motion({"kind": "alert"}, policy):
                         continue
                     reason = skip_reason(key)
-                    if reason == "parked_skip":
+                    if reason in ("parked_skip", "non_default_base"):
                         record_skip(key, motion, reason)
                     if reason:
                         continue
@@ -3025,7 +3066,7 @@ def select_next(
                         continue
                     item = pr_item(entry, motion)
                     reason = skip_reason(item["item_key"])
-                    if reason == "parked_skip":
+                    if reason in ("parked_skip", "non_default_base"):
                         record_skip(item["item_key"], motion, reason)
                     if reason:
                         continue
@@ -3039,7 +3080,7 @@ def select_next(
                 if not cap_allows_item(key):
                     continue
                 reason = skip_reason(key)
-                if reason == "parked_skip":
+                if reason in ("parked_skip", "non_default_base"):
                     record_skip(key, motion, reason)
                 if reason:
                     continue
@@ -3072,7 +3113,7 @@ def select_next(
             if not cap_allows_item(key):
                 continue
             reason = skip_reason(key)
-            if reason == "parked_skip":
+            if reason in ("parked_skip", "non_default_base"):
                 record_skip(key, motion, reason)
             if reason:
                 continue
@@ -8277,6 +8318,31 @@ def _yarn_berry_source(value: str) -> str | None:
     return _canonical_lock_source(f"{name}@{normalized}")
 
 
+def _yarn_quoted_hash_closed(raw_value: str) -> bool:
+    """True unless a hash value starts with a quote that is not one token."""
+    if not raw_value or raw_value[0] not in ("'", '"'):
+        return True
+    quote = raw_value[0]
+    index = 1
+    length = len(raw_value)
+    while index < length:
+        char = raw_value[index]
+        if quote == '"' and char == "\\":
+            index += 2
+            continue
+        if char == quote:
+            if (
+                quote == "'"
+                and index + 1 < length
+                and raw_value[index + 1] == "'"
+            ):
+                index += 2
+                continue
+            return index == length - 1
+        index += 1
+    return False
+
+
 def _parse_yarn_content(text: str):
     text = _strip_manifest_bom(text)
     pairs = _DependencyPairs()
@@ -8427,11 +8493,12 @@ def _parse_yarn_content(text: str):
                 and raw_value[-1] == '"'
                 and not _pnpm_double_quoted_escapes_ok(raw_value[1:-1])
             )
+            malformed_quoted = not _yarn_quoted_hash_closed(raw_value)
             if not value:
                 bad = True
             else:
                 state["hashes"].append(value)
-                if invalid_double_quoted:
+                if invalid_double_quoted or malformed_quoted:
                     bad = True
             continue
         match = _YARN_VERSION_RE.match(stripped)
@@ -8448,6 +8515,9 @@ def _parse_yarn_content(text: str):
             else:
                 state["version"] = version
                 state["saw_version"] = True
+            continue
+        if not _YARN_BERRY_METADATA_RE.match(stripped):
+            bad = True
     finish()
     if not pairs:
         bad = True
@@ -9860,7 +9930,7 @@ def _pnpm_quoted_end(text: str, index: int) -> int:
 def _pnpm_trailing_comment_ok(rest: str) -> bool:
     if not rest.strip():
         return True
-    stripped = rest.lstrip(" ")
+    stripped = rest.lstrip()
     return stripped != rest and stripped.startswith("#")
 
 
@@ -9870,7 +9940,7 @@ def _pnpm_balanced_gap_ok(
     """Validate depth-0 text after a balanced token (separators, bare runs)."""
     if not gap:
         return is_last
-    if gap[0] == " " and gap.lstrip(" ").startswith("#"):
+    if gap[0].isspace() and gap.lstrip().startswith("#"):
         return is_last
     if not gap.strip():
         return is_last
@@ -14300,6 +14370,15 @@ def cmd_job(ctx: Context, args):
                 existing = job
                 break
         if existing is None:
+            if (
+                args.opens_pr is True
+                and isinstance(args.item, str)
+                and args.item.startswith("pr:")
+            ):
+                raise UsageError(
+                    "--opens-pr cannot be used with a pr: item; "
+                    "a PR-attached job opens no new PR"
+                )
             if not args.motion or args.title is None or not args.title.strip():
                 raise UsageError("creating a job requires --motion and a non-empty --title")
             job_id = secrets.token_hex(6)

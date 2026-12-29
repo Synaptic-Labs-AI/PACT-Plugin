@@ -7381,3 +7381,551 @@ class TestRound61RemediationCli:
         )
         assert proc.returncode == 0, (proc.stdout, proc.stderr)
         assert updated["opens_pr"] is True, updated
+
+
+class TestRound62BaseCli:
+    CREATE_DETAIL = (
+        "--opens-pr cannot be used with a pr: item; "
+        "a PR-attached job opens no new PR"
+    )
+    UPDATE_DETAIL = (
+        "--opens-pr cannot be used when updating a PR-attached job; "
+        "a PR-attached job opens no new PR"
+    )
+
+    def _fixture(
+        self,
+        base,
+        gh_slug="ghowner/ghrepo",
+        origin="git@github.com:owner/repo.git",
+    ):
+        base.mkdir(parents=True, exist_ok=True)
+        policy = _policy_text(open_pr_cap=2, motions='["bugs", "backlog"]')
+        repo, main_sha = _setup_repo(base, policy)
+        if origin:
+            _git(repo, "remote", "add", "origin", origin)
+        home = base / "home"
+        home.mkdir()
+        gh_owner, gh_name = gh_slug.split("/", 1)
+        state = _state(
+            main_sha,
+            repo_view={
+                "nameWithOwner": gh_slug,
+                "defaultBranchRef": {"name": "main"},
+            },
+        )
+        blob = _git_out(repo, "rev-parse", "main:.pact/auto-mode.toml")
+        state["api"][f"repos/{gh_owner}/{gh_name}/git/ref/heads/main"] = {
+            "object": {"sha": main_sha}
+        }
+        state["api"][
+            f"repos/{gh_owner}/{gh_name}/contents/.pact/auto-mode.toml"
+            f"?ref={main_sha}"
+        ] = {
+            "sha": blob,
+            "content": base64.b64encode(policy.encode("utf-8")).decode(
+                "ascii"
+            ),
+        }
+        h = Harness(base, repo, state)
+        h.env["HOME"] = str(home)
+        return h, repo, main_sha, home
+
+    def _root(self, home, owner, name):
+        return (
+            home
+            / ".claude"
+            / "pact-auto-mode"
+            / "github.com"
+            / owner
+            / name
+        )
+
+    def test_round62_f62_1_origin_root_job_update_and_lease_ordering(
+        self, tmp_path
+    ):
+        h, repo, main_sha, home = self._fixture(tmp_path / "divergent")
+        root_a = self._root(home, "owner", "repo")
+        root_b = self._root(home, "ghowner", "ghrepo")
+
+        proc, begun = h.run("begin", state_dir=False, policy_ref=False)
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        token = begun["token"]
+        assert (root_a / "state.json").exists()
+        assert not root_b.exists()
+
+        proc, created = h.run(
+            "job", "--token", token, "--item", "pr:5", "--motion",
+            "backlog", "--title", "PR 5",
+            state_dir=False, policy_ref=False,
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert created["item_key"] == "pr:5"
+        assert (root_a / "ledger.jsonl").exists()
+        assert not root_b.exists()
+
+        proc, payload = h.run(
+            "job", "--token", token, "--item", "pr:5", "--motion",
+            "backlog", "--title", "X", "--opens-pr",
+            state_dir=False, policy_ref=False,
+        )
+        assert proc.returncode == 2, (proc.stdout, proc.stderr)
+        assert payload == {"error": "usage", "detail": self.UPDATE_DETAIL}
+
+        proc, payload = h.run(
+            "job", "--token", "wrong-token-123", "--item", "pr:5",
+            "--opens-pr",
+            state_dir=False, policy_ref=False,
+        )
+        assert proc.returncode == 1, (proc.stdout, proc.stderr)
+        assert payload["reasons"] == ["lease_lost"], payload
+        assert not root_b.exists()
+
+    def test_round62_f62_1_empty_origin_root_ignores_gh_root_job(
+        self, tmp_path
+    ):
+        h, repo, main_sha, home = self._fixture(tmp_path / "split")
+        root_a = self._root(home, "owner", "repo")
+        root_b = self._root(home, "ghowner", "ghrepo")
+
+        h.state_dir = root_b
+        proc, begun = h.run("begin", state_dir=True, policy_ref=False)
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        token_b = begun["token"]
+        proc, created = h.run(
+            "job", "--token", token_b, "--item", "pr:5", "--motion",
+            "backlog", "--title", "PR 5",
+            state_dir=True, policy_ref=False,
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert created["item_key"] == "pr:5"
+        ledger_b = root_b / "ledger.jsonl"
+        before_b = ledger_b.read_bytes()
+
+        # Origin root A is empty; the gh-root job cannot satisfy the guard.
+        proc, payload = h.run(
+            "job", "--token", token_b, "--item", "pr:5", "--motion",
+            "backlog", "--title", "X", "--opens-pr",
+            state_dir=False, policy_ref=False,
+        )
+        assert proc.returncode == 2, (proc.stdout, proc.stderr)
+        assert payload == {"error": "usage", "detail": self.CREATE_DETAIL}
+        assert not root_a.exists()
+        assert ledger_b.read_bytes() == before_b
+
+
+class TestRound62RemediationCli:
+    CREATE_DETAIL = (
+        "--opens-pr cannot be used with a pr: item; "
+        "a PR-attached job opens no new PR"
+    )
+    UPDATE_DETAIL = (
+        "--opens-pr cannot be used when updating a PR-attached job; "
+        "a PR-attached job opens no new PR"
+    )
+
+    def _fixture(self, base):
+        base.mkdir(parents=True, exist_ok=True)
+        policy = _policy_text(open_pr_cap=2, motions='["bugs", "backlog"]')
+        repo, main_sha = _setup_repo(base, policy)
+        _git(
+            repo,
+            "remote",
+            "add",
+            "origin",
+            "git@github.com:owner/repo.git",
+        )
+        home = base / "home"
+        home.mkdir()
+        state = _state(
+            main_sha,
+            repo_view={
+                "nameWithOwner": "owner/repo",
+                "defaultBranchRef": {"name": "main"},
+            },
+        )
+        blob = _git_out(repo, "rev-parse", "main:.pact/auto-mode.toml")
+        state["api"][
+            f"repos/owner/repo/contents/.pact/auto-mode.toml"
+            f"?ref={main_sha}"
+        ] = {
+            "sha": blob,
+            "content": base64.b64encode(policy.encode("utf-8")).decode(
+                "ascii"
+            ),
+        }
+        h = Harness(base, repo, state)
+        h.env["HOME"] = str(home)
+        return h, repo, main_sha, home
+
+    def test_round62_f62_1_consistent_origin_root_ordering_unchanged(
+        self, tmp_path
+    ):
+        h, repo, main_sha, home = self._fixture(tmp_path / "consistent")
+        root = (
+            home
+            / ".claude"
+            / "pact-auto-mode"
+            / "github.com"
+            / "owner"
+            / "repo"
+        )
+        proc, begun = h.run("begin", state_dir=False, policy_ref=False)
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        token = begun["token"]
+        assert (root / "state.json").exists()
+
+        proc, created = h.run(
+            "job", "--token", token, "--item", "pr:5", "--motion",
+            "backlog", "--title", "PR 5",
+            state_dir=False, policy_ref=False,
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert created["item_key"] == "pr:5"
+
+        proc, payload = h.run(
+            "job", "--token", "wrong-token-123", "--item", "pr:5",
+            "--opens-pr",
+            state_dir=False, policy_ref=False,
+        )
+        assert proc.returncode == 1, (proc.stdout, proc.stderr)
+        assert payload["reasons"] == ["lease_lost"], payload
+
+        proc, payload = h.run(
+            "job", "--token", token, "--item", "pr:5", "--opens-pr",
+            state_dir=False, policy_ref=False,
+        )
+        assert proc.returncode == 2, (proc.stdout, proc.stderr)
+        assert payload == {"error": "usage", "detail": self.UPDATE_DETAIL}
+
+        # Create-side pr: usage error fires before any gh policy/lease read.
+        before = len(h.gh_log())
+        proc, payload = h.run(
+            "job", "--token", token, "--item", "pr:9", "--motion",
+            "backlog", "--title", "X", "--opens-pr",
+            state_dir=False, policy_ref=False,
+        )
+        assert proc.returncode == 2, (proc.stdout, proc.stderr)
+        assert payload == {"error": "usage", "detail": self.CREATE_DETAIL}
+        assert h.gh_log()[before:] == []
+
+        proc, created = h.run(
+            "job", "--token", token, "--item", "issue:1", "--motion",
+            "bugs", "--title", "Okay", "--opens-pr",
+            state_dir=False, policy_ref=False,
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert created["opens_pr"] is True, created
+
+
+class TestRound62IndependentBaseCli:
+    CREATE_DETAIL = (
+        "--opens-pr cannot be used with a pr: item; "
+        "a PR-attached job opens no new PR"
+    )
+    UPDATE_DETAIL = (
+        "--opens-pr cannot be used when updating a PR-attached job; "
+        "a PR-attached job opens no new PR"
+    )
+    ORIGIN_URL = "git@github.com:AltOwner/AltRepo.git"
+
+    def _fixture(self, base, origin=None, origin_identity=None):
+        base.mkdir(parents=True, exist_ok=True)
+        home = base / "home"
+        home.mkdir()
+        policy = _policy_text(
+            open_pr_cap=2, motions='["bugs", "backlog"]'
+        )
+        repo, main_sha = _setup_repo(base, policy)
+        api_extra = _live_policy_api(repo, policy)
+        h = Harness(base, repo, _state(main_sha, api_extra=api_extra))
+        h.env["HOME"] = str(home)
+        if origin is not None:
+            _git(repo, "remote", "add", "origin", origin)
+        host, owner, name = origin_identity or (
+            "github.com",
+            "altowner",
+            "altrepo",
+        )
+        roots = {
+            "gh": home / ".claude" / "pact-auto-mode" / "github.com"
+            / "owner" / "repo",
+            "origin": home / ".claude" / "pact-auto-mode" / host
+            / owner / name,
+        }
+        return h, repo, main_sha, roots
+
+    def test_round62_f62_1_origin_root_with_job_vs_empty_gh_root(
+        self, tmp_path
+    ):
+        h, repo, main_sha, roots = self._fixture(
+            tmp_path / "diverge_a", origin=self.ORIGIN_URL
+        )
+        proc, payload = h.run(
+            "begin", state_dir=False, policy_ref=False
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        token = payload["token"]
+        assert (roots["origin"] / "state.json").exists()
+        assert not roots["gh"].exists()
+        proc, payload = h.run(
+            "job", "--token", token, "--item", "pr:5", "--motion",
+            "backlog", "--title", "PR 5",
+            state_dir=False, policy_ref=False,
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert payload["item_key"] == "pr:5", payload
+        assert payload["opens_pr"] is False, payload
+        assert not roots["gh"].exists()
+
+        # Existing job in the origin-derived root: update-path detail.
+        proc, payload = h.run(
+            "job", "--token", token, "--item", "pr:5", "--motion",
+            "backlog", "--title", "PR 5", "--opens-pr",
+            state_dir=False, policy_ref=False,
+        )
+        assert proc.returncode == 2, (proc.stdout, proc.stderr)
+        assert payload == {"error": "usage", "detail": self.UPDATE_DETAIL}
+
+        # Wrong token still hits lease_lost on the same root.
+        proc, payload = h.run(
+            "job", "--token", "wrong-token-123", "--item", "pr:5",
+            "--opens-pr", state_dir=False, policy_ref=False,
+        )
+        assert proc.returncode == 1, (proc.stdout, proc.stderr)
+        assert payload["reasons"] == ["lease_lost"], payload
+
+        # A fresh pr: item still raises the create-side detail with no gh call.
+        before = len(h.gh_log())
+        proc, payload = h.run(
+            "job", "--token", token, "--item", "pr:9", "--motion",
+            "backlog", "--title", "PR 9", "--opens-pr",
+            state_dir=False, policy_ref=False,
+        )
+        assert proc.returncode == 2, (proc.stdout, proc.stderr)
+        assert payload == {"error": "usage", "detail": self.CREATE_DETAIL}
+        assert h.gh_log()[before:] == []
+        assert not roots["gh"].exists()
+
+    def test_round62_f62_1_gh_root_with_job_vs_empty_origin_root(
+        self, tmp_path
+    ):
+        h, repo, main_sha, roots = self._fixture(tmp_path / "diverge_b")
+        proc, payload = h.run(
+            "begin", state_dir=False, policy_ref=False
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        token = payload["token"]
+        proc, payload = h.run(
+            "job", "--token", token, "--item", "pr:5", "--motion",
+            "backlog", "--title", "PR 5",
+            state_dir=False, policy_ref=False,
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert (roots["gh"] / "ledger.jsonl").exists()
+        assert not roots["origin"].exists()
+
+        # Origin remote added later: the origin-derived root is empty, so the
+        # gh-derived root holding the job is not consulted for this create.
+        _git(repo, "remote", "add", "origin", self.ORIGIN_URL)
+        gh_before = _state_snapshot(roots["gh"])
+        before = len(h.gh_log())
+        proc, payload = h.run(
+            "job", "--token", token, "--item", "pr:5", "--motion",
+            "backlog", "--title", "X", "--opens-pr",
+            state_dir=False, policy_ref=False,
+        )
+        assert proc.returncode == 2, (proc.stdout, proc.stderr)
+        assert payload == {"error": "usage", "detail": self.CREATE_DETAIL}
+        assert _state_snapshot(roots["gh"]) == gh_before
+        assert _state_snapshot(roots["origin"]) is None
+        assert h.gh_log()[before:] == []
+
+    def test_round62_f62_1_consistent_root_controls_unchanged(self, tmp_path):
+        h, repo, main_sha, roots = self._fixture(
+            tmp_path / "consistent",
+            origin="git@github.com:owner/repo.git",
+            origin_identity=("github.com", "owner", "repo"),
+        )
+        assert roots["origin"] == roots["gh"]
+        proc, payload = h.run("begin", state_dir=False, policy_ref=False)
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        token = payload["token"]
+        proc, payload = h.run(
+            "job", "--token", token, "--item", "pr:5", "--motion",
+            "backlog", "--title", "PR 5",
+            state_dir=False, policy_ref=False,
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+
+        proc, payload = h.run(
+            "job", "--token", "wrong-token-123", "--item", "pr:5",
+            "--opens-pr", state_dir=False, policy_ref=False,
+        )
+        assert proc.returncode == 1, (proc.stdout, proc.stderr)
+        assert payload["reasons"] == ["lease_lost"], payload
+
+        proc, payload = h.run(
+            "job", "--token", token, "--item", "pr:5", "--opens-pr",
+            state_dir=False, policy_ref=False,
+        )
+        assert proc.returncode == 2, (proc.stdout, proc.stderr)
+        assert payload == {"error": "usage", "detail": self.UPDATE_DETAIL}
+
+        before = len(h.gh_log())
+        proc, payload = h.run(
+            "job", "--token", token, "--item", "pr:9", "--motion",
+            "backlog", "--title", "PR 9", "--opens-pr",
+            state_dir=False, policy_ref=False,
+        )
+        assert proc.returncode == 2, (proc.stdout, proc.stderr)
+        assert payload == {"error": "usage", "detail": self.CREATE_DETAIL}
+        assert h.gh_log()[before:] == []
+
+    def test_round62_f62_1_no_gh_call_property_retained(self, tmp_path):
+        # No origin remote and no --state-dir: create detail, zero gh calls.
+        h, repo, main_sha, roots = self._fixture(tmp_path / "no_origin")
+        h.set_state(_state(main_sha, fail_substrings=["repo view"]))
+        proc, payload = h.run(
+            "job", "--token", "tok", "--item", "pr:5", "--motion",
+            "backlog", "--title", "X", "--opens-pr",
+            state_dir=False, policy_ref=False,
+        )
+        assert proc.returncode == 2, (proc.stdout, proc.stderr)
+        assert payload == {"error": "usage", "detail": self.CREATE_DETAIL}
+        assert h.gh_log() == []
+
+        # Parseable but divergent origin remote: the early check derives the
+        # origin root and still raises without calling gh repo view.
+        h, repo, main_sha, roots = self._fixture(
+            tmp_path / "parseable_origin", origin=self.ORIGIN_URL
+        )
+        proc, payload = h.run(
+            "job", "--token", "tok", "--item", "pr:5", "--motion",
+            "backlog", "--title", "X", "--opens-pr",
+            state_dir=False, policy_ref=False,
+        )
+        assert proc.returncode == 2, (proc.stdout, proc.stderr)
+        assert payload == {"error": "usage", "detail": self.CREATE_DETAIL}
+        assert h.gh_log() == []
+        assert not roots["origin"].exists()
+        assert not roots["gh"].exists()
+
+        # Invalid origin host and local-path origins are underivable roots.
+        for label, origin in (
+            ("bad_host", "https://bad_host/owner/repo.git"),
+            ("local_path", None),
+        ):
+            h, repo, main_sha, roots = self._fixture(
+                tmp_path / f"underivable_{label}"
+            )
+            if origin is None:
+                _git(repo, "remote", "add", "origin", str(repo))
+            else:
+                _git(repo, "remote", "add", "origin", origin)
+            proc, payload = h.run(
+                "job", "--token", "tok", "--item", "pr:5", "--motion",
+                "backlog", "--title", "X", "--opens-pr",
+                state_dir=False, policy_ref=False,
+            )
+            assert proc.returncode == 2, (label, proc.stdout, proc.stderr)
+            assert payload == {
+                "error": "usage",
+                "detail": self.CREATE_DETAIL,
+            }, label
+            assert h.gh_log() == [], label
+            assert not roots["origin"].exists(), label
+            assert not roots["gh"].exists(), label
+
+    def test_round62_f62_1_lock_time_create_guard_under_root_divergence(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        import auto_mode
+
+        policy = _policy_text(open_pr_cap=2, motions='["bugs", "backlog"]')
+        repo, main_sha = _setup_repo(tmp_path / "repo_base", policy)
+        root_early = tmp_path / "root_early"
+        root_state = tmp_path / "root_state"
+        root_early.mkdir()
+        job_row = {
+            "v": 1,
+            "event": "job",
+            "at": "2026-12-26T12:00:00Z",
+            "job_id": "j1",
+            "run_id": "r1",
+            "item_key": "pr:5",
+            "motion": "backlog",
+            "title": "PR 5",
+            "opens_pr": False,
+            "stage": "planned",
+            "branch": None,
+            "worktree": None,
+            "plan_path": None,
+            "pr": None,
+            "head_sha": None,
+            "base_sha": None,
+        }
+        (root_early / "ledger.jsonl").write_text(
+            json.dumps(job_row) + "\n", encoding="utf-8"
+        )
+        early_before = _state_snapshot(root_early)
+
+        monkeypatch.setenv("PACT_AUTO_MODE_ALLOW_POLICY_REF", "1")
+        rc = auto_mode.main(
+            [
+                "begin",
+                "--repo",
+                str(repo),
+                "--state-dir",
+                str(root_state),
+                "--policy-ref",
+                "main",
+            ]
+        )
+        begin_out = json.loads(capsys.readouterr().out)
+        assert rc == 0, begin_out
+        token = begin_out["token"]
+
+        ledger_path = root_state / "ledger.jsonl"
+        ledger_before = (
+            ledger_path.read_bytes() if ledger_path.exists() else None
+        )
+        monkeypatch.setattr(
+            auto_mode, "_remote_state_root_for", lambda ctx: root_early
+        )
+        monkeypatch.setattr(auto_mode, "_fetch_open_prs", lambda repo: [])
+        rc = auto_mode.main(
+            [
+                "job",
+                "--repo",
+                str(repo),
+                "--state-dir",
+                str(root_state),
+                "--policy-ref",
+                "main",
+                "--token",
+                token,
+                "--item",
+                "pr:5",
+                "--motion",
+                "backlog",
+                "--title",
+                "X",
+                "--opens-pr",
+            ]
+        )
+        payload = json.loads(capsys.readouterr().out)
+        assert rc == 2, payload
+        assert payload == {"error": "usage", "detail": self.CREATE_DETAIL}
+        assert _state_snapshot(root_early) == early_before
+        ledger_after = (
+            ledger_path.read_bytes() if ledger_path.exists() else None
+        )
+        assert ledger_after == ledger_before
+        if ledger_after is not None:
+            rows = [
+                json.loads(line)
+                for line in ledger_after.decode("utf-8").splitlines()
+                if line.strip()
+            ]
+            assert all(row.get("event") != "job" for row in rows), rows
