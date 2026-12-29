@@ -941,6 +941,7 @@ SHELL_COMMANDS = {
         # The stand-ins for a missing Glob or Grep; awk is on no read-only list, so it counts.
         "find '<folder>/' -maxdepth 1 ! -type d -name '<file name>'": "read",
         "find '<path>/' -maxdepth 0": "read",
+        "find -H '<file>' -maxdepth 0 -type d": "read",
         "awk '/<pattern>/{n++} END{print n+0}' '<file>'": "counted",
         "cat " + _TASK_FILE + '{team_name}/{taskId}.json" | jq .metadata.<key>': "read",
         "gh pr list": "read",

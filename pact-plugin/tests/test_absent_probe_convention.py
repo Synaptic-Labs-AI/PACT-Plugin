@@ -98,9 +98,12 @@ counts are for this module only: other modules may fail too):
                                                                                          TestFindStandIn row except the folder with the file's name, the ./ name
                                                                                          and the second find (39 failed)
   B  grep -c for awk              both copies: grep -c '<pattern>' '<file>'              test_the_copy_is_the_rule_whole + test_no_instruction_file_carries_a_bare_probe
-                                                                                         + the two zero-count rows, on exit 1, + the row with a + in its pattern (9 failed)
+                                                                                         + the two zero-count rows, on exit 1, + the row with a + in its pattern
+                                                                                         + test_a_zero_on_a_folder_is_told_from_a_zero_on_a_file (11 failed)
   B  awk without +0               both copies                                            test_the_copy_is_the_rule_whole + the two zero-count rows, on empty output (6 failed)
-  B  wrong or no quote escape     both copies: '\\'' becomes \\', or its sentence goes     test_the_copy_is_the_rule_whole + every row with a quote in a value (14 failed each)
+  B  no folder check after a 0    both copies: drop the find -H sentence, or its -H,     test_the_copy_is_the_rule_whole + test_a_zero_on_a_folder_is_told_from_a_zero_on_a_file
+                                  -type d or -maxdepth 0, or write ! -type d             (4 failed each; "not a `Grep` error" for the outcome, 2)
+  B  wrong or no quote escape     both copies: '\\'' becomes \\', or its sentence goes     test_the_copy_is_the_rule_whole + every row with a quote in a value (16 failed each)
   B  no name escape               both copies: drop the backslash sentence               test_the_copy_is_the_rule_whole + test_a_literal_name_is_matched_when_escaped_as_the_rule_says
                                                                                          (10 failed; with only the backslash left out of the list, 4)
   B  wrong slash escape           both copies: `/` as `/`                                test_the_copy_is_the_rule_whole + the docs/plans/ row (4 failed)
@@ -127,7 +130,7 @@ counts are for this module only: other modules may fail too):
   Population rename               skills/pact-handoff-harvest -> renamed dir              population test + 5 harvest rows + every other test that reads
                                                                                          the harvest skill (17 failed)
   Revert to the merge base        every instruction .md at the merge base with main        test_the_copy_is_the_rule_whole + both harvest sentences + test_only_the_rule_and_the_two_harvest_steps_say_what_a_missing_tool_means
-                                                                                         + every test that runs a stand-in command (69 failed)
+                                                                                         + every test that runs a stand-in command (71 failed)
 """
 
 from __future__ import annotations
@@ -1098,7 +1101,9 @@ CONVENTION_BULLETS = (
     "- In place of `Grep` with `output_mode` `count`, run one standalone `awk '/<pattern>/{n++} END{print"
     " n+0}' '<file>'` on a file the check above has shown exists. Write `<pattern>` in `awk` syntax: `/`"
     " as `\\/`, and no `(?i)`, `{n}` or backslash before a letter, such as `\\b`, `\\d`, `\\s` or `\\w`."
-    " The printed number is the count. An `awk` error or warning is a `Grep` error.",
+    " The printed number is the count. On a count of 0, run `find -H '<file>' -maxdepth 0 -type d`: if it"
+    " lists the path, the path leads to a folder, and that is a `Grep` error. An `awk` error or warning is"
+    " a `Grep` error.",
     "- Do not probe with `ls`, `stat`, `test`, `cat`, `head`, `wc -l`, `grep -q`, `grep -c` or `Read`. A"
     " shell check guarded so it cannot fail, by an `||` fallback or inside an `if`, is not a probe; keep"
     " it. A read of the form `cat <task file> | jq ...` is not a probe; keep it.",
@@ -1432,12 +1437,17 @@ class TestFindStandIn:
 
 @pytest.mark.parametrize("rel", CONVENTION_COPIES)
 class TestAwkStandIn:
-    """The `awk` count of the shipped bullets, run on real files."""
+    """The `awk` count of the shipped bullets and its folder check, run on real files."""
 
     @staticmethod
     def count(rel, path, pattern="^## a"):
-        command = shipped_command(convention_bullets(rel)[7], "'<file>'")
+        command = shipped_escape(convention_bullets(rel)[7], "run one standalone ")
         return run_command(command, {"<pattern>": pattern, "<file>": path})
+
+    @staticmethod
+    def folder_check(rel, path):
+        command = shipped_escape(convention_bullets(rel)[7], "On a count of 0, run ")
+        return TestFindStandIn.listed(run_command(command, {"<file>": path}))
 
     @pytest.mark.parametrize("text,expected", [
         ("", "0"), ("x\n## b\n", "0"), ("## a\nx\n", "1"), ("## a\nx ## a\n## a", "2")])
@@ -1457,6 +1467,25 @@ class TestAwkStandIn:
 
     def test_a_missing_file_is_an_error(self, rel, tmp_path):
         assert_failed_with(self.count(rel, tmp_path / "gone.md"), "gone.md")
+
+    def test_a_zero_on_a_folder_is_told_from_a_zero_on_a_file(self, rel, tmp_path, monkeypatch):
+        # An `awk` that says nothing about a folder, as on macOS, whichever one is installed.
+        silent = tmp_path / "bin" / "awk"
+        silent.parent.mkdir()
+        silent.write_text("#!/bin/sh\necho 0\n", encoding="utf-8")
+        silent.chmod(0o755)
+        monkeypatch.setenv("PATH", str(silent.parent), prepend=os.pathsep)
+        folder, file, empty = tmp_path / "it's a folder", tmp_path / "f.md", tmp_path / "empty.md"
+        (folder / "sub").mkdir(parents=True)
+        file.write_text("x\n", encoding="utf-8")
+        empty.touch()
+        to_folder, to_file = tmp_path / "to-folder.md", tmp_path / "to-file.md"
+        to_folder.symlink_to(folder)
+        to_file.symlink_to(file)
+        for path, is_folder in ((to_folder, True), (folder, True), (file, False), (empty, False), (to_file, False)):
+            result = self.count(rel, path)
+            assert (result.returncode, result.stdout, result.stderr) == (0, "0\n", ""), result
+            assert self.folder_check(rel, path) == ([path] if is_folder else [])
 
 
 class TestHarvestStandIns:
