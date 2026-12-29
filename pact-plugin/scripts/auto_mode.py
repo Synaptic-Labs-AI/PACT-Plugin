@@ -4948,6 +4948,14 @@ def _manifest_pairs_for_lines(lines, kind: str):
             for line in lines
         ):
             unparseable = True
+    if kind == "go_sum":
+        if not pairs and not any(
+            line.strip()
+            and not line.strip().startswith("#")
+            and not line.strip().startswith("//")
+            for line in lines
+        ):
+            unparseable = True
     if kind == "requirements":
         if requirement_options:
             pairs.source_tables["requirements.options"] = json.dumps(
@@ -7435,6 +7443,17 @@ def _npm_dollar_reference(spec) -> bool:
     )
 
 
+def _canonical_source_table_json(value) -> str:
+    """Canonical JSON for a manifest source table; stable key order."""
+    return json.dumps(
+        value,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+        default=str,
+    )
+
+
 def _parse_npm_content(text: str):
     text = _strip_manifest_bom(text)
     try:
@@ -7666,6 +7685,23 @@ def _parse_npm_content(text: str):
                 bad = True
         elif not isinstance(table, bool) and table is not None:
             bad = True
+    raw_overrides = doc.get("overrides")
+    if isinstance(raw_overrides, dict) and raw_overrides:
+        pairs.source_tables["npm.overrides"] = _canonical_source_table_json(
+            raw_overrides
+        )
+    raw_resolutions = doc.get("resolutions")
+    if isinstance(raw_resolutions, dict) and raw_resolutions:
+        pairs.source_tables["npm.resolutions"] = _canonical_source_table_json(
+            raw_resolutions
+        )
+    raw_pnpm_overrides = (
+        pnpm.get("overrides") if isinstance(pnpm, dict) else None
+    )
+    if isinstance(raw_pnpm_overrides, dict) and raw_pnpm_overrides:
+        pairs.source_tables["npm.pnpmOverrides"] = (
+            _canonical_source_table_json(raw_pnpm_overrides)
+        )
     return pairs, bad
 
 
@@ -8415,6 +8451,16 @@ def _parse_cargo_content(text: str):
                         pairs.record_source(name, key_version, source)
                 else:
                     bad = True
+    raw_patch = doc.get("patch")
+    if isinstance(raw_patch, dict) and raw_patch:
+        pairs.source_tables["cargo.patch"] = _canonical_source_table_json(
+            raw_patch
+        )
+    raw_replace = doc.get("replace")
+    if isinstance(raw_replace, dict) and raw_replace:
+        pairs.source_tables["cargo.replace"] = _canonical_source_table_json(
+            raw_replace
+        )
     return pairs, bad
 
 
@@ -14180,7 +14226,7 @@ def _main_checkout_root(repo: Path) -> Path | None:
     return None
 
 
-def _run_policy_check(cwd: Path, check: dict, env=None) -> dict:
+def _run_policy_check(cwd: Path, check: dict, env) -> dict:
     name = check["name"]
     timeout = check["timeout_seconds"]
     combined = b""

@@ -6858,20 +6858,21 @@ class TestStructuralManifestAnalysis:
         )
         assert "major_updates" in classes
         assert "unclassified" not in classes
-        # "$ref" values are versionless references, accepted without a mismatch.
+        # R71-1: a raw overrides/resolutions table change (including a
+        # $ref retarget) is major_updates.
         ref_old = '{"overrides":{"foo":"$bar","bar":"1.0.0"}}'
         ref_new = '{"overrides":{"foo":"$baz","bar":"1.0.0"}}'
         classes = self._classify(
             self._content_facts("package.json", ref_old, ref_new)
         )
-        assert "major_updates" not in classes
+        assert "major_updates" in classes
         assert "unclassified" not in classes
         res_old = '{"resolutions":{"**/foo":"$bar"}}'
         res_new = '{"resolutions":{"**/foo":"$baz"}}'
         classes = self._classify(
             self._content_facts("package.json", res_old, res_new)
         )
-        assert "major_updates" not in classes
+        assert "major_updates" in classes
         assert "unclassified" not in classes
         dot_ref_old = '{"overrides":{"foo":{".":"$bar"}}}'
         dot_ref_new = '{"overrides":{"foo":{".":"$baz"}}}'
@@ -6880,6 +6881,7 @@ class TestStructuralManifestAnalysis:
         classes = self._classify(
             self._content_facts("package.json", dot_ref_old, dot_ref_new)
         )
+        assert "major_updates" in classes
         assert "unclassified" not in classes
 
     def test_cargo_patch_and_replace_dependencies(self):
@@ -13731,6 +13733,8 @@ snapshots:
             )
 
     def test_round27_npm_one_sided_dollar_override_no_false_major(self):
+        # R71-1 supersedes the pair-only clean cases: any raw overrides-table
+        # add or $ref retarget is major_updates.
         base = '{"dependencies":{"foo":"^1.0.0"}}'
         shared = (
             '{"dependencies":{"foo":"^1.0.0"},"overrides":{"foo":"$foo"}}'
@@ -13741,20 +13745,18 @@ snapshots:
         )
         for other in (shared, dot):
             for left, right in ((base, other), (other, base)):
-                assert (
-                    self._classify(
-                        self._content_facts("package.json", left, right)
-                    )
-                    == []
+                classes = self._classify(
+                    self._content_facts("package.json", left, right)
                 )
+                assert "major_updates" in classes
+                assert "unclassified" not in classes
         ref_old = '{"overrides":{"foo":"$bar","bar":"1.0.0"}}'
         ref_new = '{"overrides":{"foo":"$baz","bar":"1.0.0"}}'
-        assert (
-            self._classify(
-                self._content_facts("package.json", ref_old, ref_new)
-            )
-            == []
+        classes = self._classify(
+            self._content_facts("package.json", ref_old, ref_new)
         )
+        assert "major_updates" in classes
+        assert "unclassified" not in classes
         ver_old = '{"overrides":{"foo":"1.0.0"}}'
         ver_new = '{"overrides":{"foo":"2.0.0"}}'
         classes = self._classify(
@@ -13914,20 +13916,18 @@ snapshots:
         )
         for doc in (self_ref, dot_ref):
             for left, right in ((self_base, doc), (doc, self_base)):
-                assert (
-                    self._classify(
-                        self._content_facts("package.json", left, right)
-                    )
-                    == []
+                classes = self._classify(
+                    self._content_facts("package.json", left, right)
                 )
+                assert "major_updates" in classes
+                assert "unclassified" not in classes
         ref_old = '{"overrides":{"foo":"$bar","bar":"1.0.0"}}'
         ref_new = '{"overrides":{"foo":"$baz","bar":"1.0.0"}}'
-        assert (
-            self._classify(
-                self._content_facts("package.json", ref_old, ref_new)
-            )
-            == []
+        classes = self._classify(
+            self._content_facts("package.json", ref_old, ref_new)
         )
+        assert "major_updates" in classes
+        assert "unclassified" not in classes
         missing = (
             '{"dependencies":{"foo":"^1.0.0"},'
             '"overrides":{"foo":"$missing"}}'
@@ -14350,12 +14350,11 @@ snapshots:
             '"overrides":{"foo":{".":"$foo"}}}',
         ):
             for left, right in ((plain_base, doc), (doc, plain_base)):
-                assert (
-                    self._classify(
-                        self._content_facts("package.json", left, right)
-                    )
-                    == []
+                classes = self._classify(
+                    self._content_facts("package.json", left, right)
                 )
+                assert "major_updates" in classes
+                assert "unclassified" not in classes
         alias_self = (
             '{"dependencies":{"foo":"npm:bar@1.0.0"},'
             '"overrides":{"foo":"$foo"}}'
@@ -14365,12 +14364,11 @@ snapshots:
             (alias_base, alias_self),
             (alias_self, alias_base),
         ):
-            assert (
-                self._classify(
-                    self._content_facts("package.json", left, right)
-                )
-                == []
+            classes = self._classify(
+                self._content_facts("package.json", left, right)
             )
+            assert "major_updates" in classes
+            assert "unclassified" not in classes
         vless_base = (
             '{"dependencies":{"foo":"file:../a.tgz",'
             '"bar":"file:../b.tgz"}}'
@@ -14428,20 +14426,18 @@ snapshots:
             (same_src_base, same_src_ref),
             (same_src_ref, same_src_base),
         ):
-            assert (
-                self._classify(
-                    self._content_facts("package.json", left, right)
-                )
-                == []
+            classes = self._classify(
+                self._content_facts("package.json", left, right)
             )
+            assert "major_updates" in classes
+            assert "unclassified" not in classes
         ref_old = '{"overrides":{"foo":"$bar","bar":"1.0.0"}}'
         ref_new = '{"overrides":{"foo":"$baz","bar":"1.0.0"}}'
-        assert (
-            self._classify(
-                self._content_facts("package.json", ref_old, ref_new)
-            )
-            == []
+        classes = self._classify(
+            self._content_facts("package.json", ref_old, ref_new)
         )
+        assert "major_updates" in classes
+        assert "unclassified" not in classes
 
     def test_round29_override_declared_target_identity(self):
         base = '{"dependencies":{"foo":"1.0.0"}}'
@@ -15067,12 +15063,11 @@ snapshots:
             '"overrides":{"bar":"npm:bar@1.0.0"}}'
         )
         for left, right in ((base, same), (same, base)):
-            assert (
-                self._classify(
-                    self._content_facts("package.json", left, right)
-                )
-                == []
+            classes = self._classify(
+                self._content_facts("package.json", left, right)
             )
+            assert "major_updates" in classes
+            assert "unclassified" not in classes
 
     def test_round30_rename_repoint_alias_declared_targets(self):
         base = (
@@ -15204,23 +15199,21 @@ snapshots:
             (target_base, target_ref),
             (target_ref, target_base),
         ):
-            assert (
-                self._classify(
-                    self._content_facts("package.json", left, right)
-                )
-                == []
+            classes = self._classify(
+                self._content_facts("package.json", left, right)
             )
+            assert "major_updates" in classes
+            assert "unclassified" not in classes
         ref_base = pkg({"foo": "^1.0.0", "alias": "npm:qux"})
         ref_doc = pkg(
             {"foo": "^1.0.0", "alias": "npm:qux"},
             {"qux": "1.5.0", "foo": "$alias"},
         )
-        assert (
-            self._classify(
-                self._content_facts("package.json", ref_base, ref_doc)
-            )
-            == []
+        classes = self._classify(
+            self._content_facts("package.json", ref_base, ref_doc)
         )
+        assert "major_updates" in classes
+        assert "unclassified" not in classes
         link_base = pkg(
             {
                 "foo": "file:../b.tgz",
@@ -15240,12 +15233,11 @@ snapshots:
             (link_base, link_doc),
             (link_doc, link_base),
         ):
-            assert (
-                self._classify(
-                    self._content_facts("package.json", left, right)
-                )
-                == []
+            classes = self._classify(
+                self._content_facts("package.json", left, right)
             )
+            assert "major_updates" in classes
+            assert "unclassified" not in classes
 
     def test_round30_k_dot_parent_non_dollar_alias_override(self):
         base = '{"dependencies":{"foo":"1.0.0"}}'
@@ -15981,13 +15973,6 @@ snapshots:
                 pkg({"flask": "1.0.0", "baz": "1.0.0"}),
             ),
             (
-                pkg({"foo": "npm:bar@1.0.0"}),
-                pkg(
-                    {"foo": "npm:bar@1.0.0"},
-                    {"foo": {"bar": "npm:baz@1.0.0"}},
-                ),
-            ),
-            (
                 pkg({"serde": "^1.0.0", "tokio": "^1.0.0"}),
                 pkg(
                     {
@@ -16035,6 +16020,21 @@ snapshots:
                     )
                     == []
                 ), (left, right)
+
+        override_old = pkg({"foo": "npm:bar@1.0.0"})
+        override_new = pkg(
+            {"foo": "npm:bar@1.0.0"},
+            {"foo": {"bar": "npm:baz@1.0.0"}},
+        )
+        for left, right in (
+            (override_old, override_new),
+            (override_new, override_old),
+        ):
+            classes = self._classify(
+                self._content_facts("package.json", left, right)
+            )
+            assert "major_updates" in classes, (left, right, classes)
+            assert "unclassified" not in classes, (left, right, classes)
 
         mask_pairs = (
             (
@@ -43696,3 +43696,411 @@ class TestRound70Independent:
                     self._v2(legacy_version=protocol),
                     malformed,
                 ) == ["unclassified"], (protocol, label)
+
+
+class TestRound71Remediation:
+    """R71-1 override/patch source tables, R71-2 go.sum guard, R71-3 env required."""
+
+    NPM_BASE = {
+        "name": "app",
+        "version": "1.0.0",
+        "dependencies": {"foo": "^1.0.0"},
+    }
+    CARGO_BASE = (
+        '[package]\nname = "app"\nversion = "1.0.0"\n\n'
+        '[dependencies]\nfoo = "1.0.0"\n'
+    )
+    GO_SUM = "foo v1.0.0 h1:abc=\nbar v1.0.0/go.mod h1:def=\n"
+    NPM_TABLES = ("overrides", "resolutions", "pnpm.overrides")
+
+    def _classify(self, path, old, new):
+        return auto_mode.classify_boundary(
+            _content_facts(path, old, new), _policy()
+        )
+
+    def _npm(self, table=None, value=None):
+        doc = dict(self.NPM_BASE)
+        if table == "pnpm.overrides":
+            doc["pnpm"] = {"overrides": value}
+        elif table is not None:
+            doc[table] = value
+        return json.dumps(doc, sort_keys=True)
+
+    def _cargo_patch(self, body=None):
+        if body is None:
+            return self.CARGO_BASE
+        return self.CARGO_BASE + "\n[patch.crates-io]\n" + body
+
+    def _cargo_replace(self, body=None):
+        if body is None:
+            return self.CARGO_BASE
+        return self.CARGO_BASE + "\n[replace]\n" + body
+
+    @pytest.mark.parametrize("table", NPM_TABLES)
+    def test_round71_npm_table_add_remove_change_undeclared_major(self, table):
+        absent = self._npm()
+        added = self._npm(table, {"bar": "1.0.0"})
+        changed = self._npm(table, {"bar": "2.0.0"})
+        assert self._classify("package.json", absent, added) == [
+            "major_updates"
+        ]
+        assert self._classify("package.json", added, absent) == [
+            "major_updates"
+        ]
+        assert self._classify("package.json", added, changed) == [
+            "major_updates"
+        ]
+        assert self._classify("package.json", changed, added) == [
+            "major_updates"
+        ]
+
+    @pytest.mark.parametrize("table", NPM_TABLES)
+    def test_round71_npm_table_unchanged_empty_and_reordered_clean(self, table):
+        unchanged = self._npm(table, {"bar": "1.0.0"})
+        assert self._classify("package.json", unchanged, unchanged) == []
+        assert self._classify(
+            "package.json", self._npm(), self._npm(table, {})
+        ) == []
+        reordered_old = self._npm(table, {"b": "1.0.0", "a": "1.0.0"})
+        reordered_new = self._npm(table, {"a": "1.0.0", "b": "1.0.0"})
+        assert self._classify(
+            "package.json", reordered_old, reordered_new
+        ) == []
+        assert self._classify(
+            "package.json", reordered_new, reordered_old
+        ) == []
+
+    def test_round71_npm_nested_and_declared_override_change_major(self):
+        nested_old = self._npm(
+            "overrides", {"bar": {".": "1.0.0", "baz": "1.0.0"}}
+        )
+        nested_new = self._npm(
+            "overrides", {"bar": {".": "1.0.0", "baz": "2.0.0"}}
+        )
+        assert self._classify("package.json", self._npm(), nested_old) == [
+            "major_updates"
+        ]
+        assert self._classify("package.json", nested_old, self._npm()) == [
+            "major_updates"
+        ]
+        assert self._classify("package.json", nested_old, nested_new) == [
+            "major_updates"
+        ]
+        declared_old = self._npm("overrides", {"foo": "1.0.0"})
+        declared_new = self._npm("overrides", {"foo": "2.0.0"})
+        assert self._classify("package.json", declared_old, declared_new) == [
+            "major_updates"
+        ]
+
+    def test_round71_cargo_patch_add_remove_change_undeclared_major(self):
+        absent = self._cargo_patch()
+        added = self._cargo_patch('bar = { path = "../bar" }\n')
+        changed = self._cargo_patch('bar = { path = "../baz" }\n')
+        assert self._classify("Cargo.toml", absent, added) == [
+            "major_updates"
+        ]
+        assert self._classify("Cargo.toml", added, absent) == [
+            "major_updates"
+        ]
+        assert self._classify("Cargo.toml", added, changed) == [
+            "major_updates"
+        ]
+        assert self._classify("Cargo.toml", changed, added) == [
+            "major_updates"
+        ]
+
+    def test_round71_cargo_patch_unchanged_and_empty_clean(self):
+        unchanged = self._cargo_patch('bar = { path = "../bar" }\n')
+        assert self._classify("Cargo.toml", unchanged, unchanged) == []
+        assert (
+            self._classify(
+                "Cargo.toml",
+                self._cargo_patch(),
+                self.CARGO_BASE + "\n[patch]\n",
+            )
+            == []
+        )
+
+    def test_round71_cargo_replace_add_remove_change_undeclared_major(self):
+        absent = self._cargo_replace()
+        added = self._cargo_replace('"bar:1.0.0" = { path = "../bar" }\n')
+        changed = self._cargo_replace('"bar:1.0.0" = { path = "../baz" }\n')
+        assert self._classify("Cargo.toml", absent, added) == [
+            "major_updates"
+        ]
+        assert self._classify("Cargo.toml", added, absent) == [
+            "major_updates"
+        ]
+        assert self._classify("Cargo.toml", added, changed) == [
+            "major_updates"
+        ]
+        assert self._classify("Cargo.toml", changed, added) == [
+            "major_updates"
+        ]
+
+    def test_round71_cargo_replace_unchanged_and_empty_clean(self):
+        unchanged = self._cargo_replace('"bar:1.0.0" = { path = "../bar" }\n')
+        assert self._classify("Cargo.toml", unchanged, unchanged) == []
+        assert (
+            self._classify(
+                "Cargo.toml",
+                self._cargo_replace(),
+                self.CARGO_BASE + "\n[replace]\n",
+            )
+            == []
+        )
+
+    def test_round71_gosum_empty_comment_and_whitespace_unclassified(self):
+        for text in ("", "# comment only\n", "// comment only\n", " \n\t\n"):
+            assert self._classify("go.sum", self.GO_SUM, text) == [
+                "unclassified"
+            ], repr(text)
+        assert self._classify("go.sum", "", "") == ["unclassified"]
+
+    def test_round71_gosum_valid_unchanged_clean_and_hash_edit_major(self):
+        assert self._classify("go.sum", self.GO_SUM, self.GO_SUM) == []
+        edited = self.GO_SUM.replace("h1:abc=", "h1:xyz=")
+        assert self._classify("go.sum", self.GO_SUM, edited) == [
+            "major_updates"
+        ]
+        assert self._classify("go.sum", edited, self.GO_SUM) == [
+            "major_updates"
+        ]
+
+    def test_round71_gosum_deletion_semantics_unchanged(self):
+        assert self._classify("go.sum", self.GO_SUM, None) == []
+
+    def test_round71_run_policy_check_requires_env(self):
+        with pytest.raises(TypeError):
+            auto_mode._run_policy_check(
+                Path("/tmp"), {"name": "c", "run": "true", "timeout_seconds": 5}
+            )
+
+
+class TestRound71Independent:
+    BASE_DEPS = {"foo": "^1.0.0"}
+    VALID_GO_SUM = (
+        "github.com/foo/bar v1.5.0 h1:AAA=\n"
+        "github.com/foo/bar v1.5.0/go.mod h1:BBB=\n"
+    )
+
+    def _classify(self, path, old, new):
+        return auto_mode.classify_boundary(
+            _content_facts(path, old, new), _policy()
+        )
+
+    def _pkg(
+        self,
+        *,
+        deps=None,
+        overrides=None,
+        resolutions=None,
+        pnpm_overrides=None,
+    ):
+        doc = {"name": "app", "version": "1.0.0"}
+        if deps is not None:
+            doc["dependencies"] = deps
+        if overrides is not None:
+            doc["overrides"] = overrides
+        if resolutions is not None:
+            doc["resolutions"] = resolutions
+        if pnpm_overrides is not None:
+            doc["pnpm"] = {"overrides": pnpm_overrides}
+        return json.dumps(doc)
+
+    def _with_npm_table(self, table, value):
+        if table == "overrides":
+            return self._pkg(deps=self.BASE_DEPS, overrides=value)
+        if table == "resolutions":
+            return self._pkg(deps=self.BASE_DEPS, resolutions=value)
+        return self._pkg(deps=self.BASE_DEPS, pnpm_overrides=value)
+
+    def _cargo(self, extra=""):
+        return (
+            '[package]\nname = "app"\nversion = "0.1.0"\n\n'
+            '[dependencies]\nfoo = "1.0.0"\n\n' + extra
+        )
+
+    def test_round71_independent_npm_override_tables_undeclared_edges(self):
+        base = self._pkg(deps=self.BASE_DEPS)
+        for table in ("overrides", "resolutions", "pnpm.overrides"):
+            added = self._with_npm_table(table, {"bar": "2.0.0"})
+            changed = self._with_npm_table(table, {"bar": "3.0.0"})
+            assert self._classify("package.json", base, added) == [
+                "major_updates"
+            ], table
+            assert self._classify("package.json", added, base) == [
+                "major_updates"
+            ], table
+            assert self._classify("package.json", added, changed) == [
+                "major_updates"
+            ], table
+        for table in ("overrides", "pnpm.overrides"):
+            nested_added = self._with_npm_table(
+                table, {"bar": {"baz": "2.0.0"}}
+            )
+            nested_changed = self._with_npm_table(
+                table, {"bar": {"baz": "3.0.0"}}
+            )
+            assert self._classify("package.json", base, nested_added) == [
+                "major_updates"
+            ], table
+            assert self._classify(
+                "package.json", nested_added, nested_changed
+            ) == ["major_updates"], table
+
+    def test_round71_independent_npm_override_tables_unchanged_empty_reordered(
+        self,
+    ):
+        base = self._pkg(deps=self.BASE_DEPS)
+        for table in ("overrides", "resolutions", "pnpm.overrides"):
+            value = (
+                {"**/bar": "2.0.0", "**/qux": "1.0.0"}
+                if table == "resolutions"
+                else {"bar": "2.0.0", "qux": "1.0.0"}
+            )
+            same = self._with_npm_table(table, value)
+            reordered = self._with_npm_table(
+                table, dict(reversed(list(value.items())))
+            )
+            empty = self._with_npm_table(table, {})
+            assert self._classify("package.json", same, same) == [], table
+            assert self._classify("package.json", same, reordered) == [], table
+            assert self._classify("package.json", base, empty) == [], table
+            assert self._classify("package.json", empty, base) == [], table
+
+    def test_round71_independent_changed_declared_override_still_major(self):
+        old = self._pkg(deps=self.BASE_DEPS, overrides={"foo": "1.0.0"})
+        new = self._pkg(deps=self.BASE_DEPS, overrides={"foo": "2.0.0"})
+        assert self._classify("package.json", old, new) == ["major_updates"]
+        assert self._classify("package.json", old, old) == []
+
+    def test_round71_independent_cargo_patch_replace_tables_undeclared_edges(
+        self,
+    ):
+        base = self._cargo()
+        patch_added = self._cargo('[patch.crates-io]\nbar = "1.0.0"\n')
+        patch_changed = self._cargo('[patch.crates-io]\nbar = "2.0.0"\n')
+        for old, new in (
+            (base, patch_added),
+            (patch_added, base),
+            (patch_added, patch_changed),
+        ):
+            assert self._classify("Cargo.toml", old, new) == [
+                "major_updates"
+            ]
+        nested_added = self._cargo('[patch.crates-io.bar]\nversion = "1.0.0"\n')
+        nested_changed = self._cargo('[patch.crates-io.bar]\nversion = "2.0.0"\n')
+        assert self._classify("Cargo.toml", base, nested_added) == [
+            "major_updates"
+        ]
+        assert self._classify(
+            "Cargo.toml", nested_added, nested_changed
+        ) == ["major_updates"]
+        replace_added = self._cargo(
+            '[replace]\n"bar:1.0.0" = { path = "vendor/bar" }\n'
+        )
+        replace_changed = self._cargo(
+            '[replace]\n"bar:1.0.0" = { path = "vendor/baz" }\n'
+        )
+        for old, new in (
+            (base, replace_added),
+            (replace_added, base),
+            (replace_added, replace_changed),
+        ):
+            assert self._classify("Cargo.toml", old, new) == [
+                "major_updates"
+            ]
+
+    def test_round71_independent_cargo_patch_replace_unchanged_empty_reordered(
+        self,
+    ):
+        base = self._cargo()
+        for label, extra in (
+            ("patch", '[patch.crates-io]\nbar = "1.0.0"\n'),
+            ("replace", '[replace]\n"bar:1.0.0" = { path = "vendor/bar" }\n'),
+        ):
+            present = self._cargo(extra)
+            assert self._classify("Cargo.toml", present, present) == [], label
+        for label, empty_extra in (("patch", "[patch]\n"), ("replace", "[replace]\n")):
+            empty = self._cargo(empty_extra)
+            assert self._classify("Cargo.toml", base, empty) == [], label
+            assert self._classify("Cargo.toml", empty, base) == [], label
+        patch_old = self._cargo(
+            '[patch.crates-io]\nbar = "1.0.0"\nqux = "2.0.0"\n'
+        )
+        patch_new = self._cargo(
+            '[patch.crates-io]\nqux = "2.0.0"\nbar = "1.0.0"\n'
+        )
+        assert self._classify("Cargo.toml", patch_old, patch_new) == []
+        replace_old = self._cargo(
+            '[replace]\n"bar:1.0.0" = { path = "vendor/bar" }\n'
+            '"qux:1.0.0" = { path = "vendor/qux" }\n'
+        )
+        replace_new = self._cargo(
+            '[replace]\n"qux:1.0.0" = { path = "vendor/qux" }\n'
+            '"bar:1.0.0" = { path = "vendor/bar" }\n'
+        )
+        assert self._classify("Cargo.toml", replace_old, replace_new) == []
+
+    def test_round71_independent_go_sum_empty_comment_whitespace_unclassified(
+        self,
+    ):
+        valid = self.VALID_GO_SUM
+        for empty in (
+            "",
+            "# comment only\n",
+            "// comment only\n",
+            "  \n\t\n",
+        ):
+            assert self._classify("go.sum", empty, empty) == [
+                "unclassified"
+            ], repr(empty)
+            assert self._classify("go.sum", valid, empty) == [
+                "unclassified"
+            ], repr(empty)
+            assert self._classify("go.sum", empty, valid) == [
+                "unclassified"
+            ], repr(empty)
+        assert self._classify("go.sum", valid, valid) == []
+        edited = valid.replace("h1:AAA=", "h1:ZZZ=")
+        assert self._classify("go.sum", valid, edited) == ["major_updates"]
+        assert self._classify("go.sum", edited, valid) == ["major_updates"]
+
+    def test_round71_independent_go_sum_deletion_semantics_unchanged(self):
+        valid = self.VALID_GO_SUM
+        assert self._classify("go.sum", valid, None) == []
+        assert auto_mode._analyse_manifest_content_pair(
+            "go_sum", valid, None, None, None
+        ) == (False, False)
+        assert auto_mode._analyse_manifest_content_pair(
+            "go_sum", None, valid, None, None
+        ) == (False, False)
+        deleted = _content_facts("go.sum", valid, None, status="D")
+        assert auto_mode.classify_boundary(deleted, _policy()) == [
+            "unclassified"
+        ]
+
+    def test_round71_independent_policy_check_env_is_required(
+        self, monkeypatch
+    ):
+        class FakeProc:
+            returncode = 0
+            pid = 4242
+
+            def communicate(self, timeout=None):
+                return (b"", b"")
+
+        popen_calls = []
+
+        def fake_popen(*args, **kwargs):
+            popen_calls.append((args, kwargs))
+            return FakeProc()
+
+        monkeypatch.setattr(auto_mode.subprocess, "Popen", fake_popen)
+        with pytest.raises(TypeError):
+            auto_mode._run_policy_check(
+                Path("/tmp/r71-policy-cwd"),
+                {"name": "lint", "run": "true", "timeout_seconds": 5},
+            )
+        assert popen_calls == []

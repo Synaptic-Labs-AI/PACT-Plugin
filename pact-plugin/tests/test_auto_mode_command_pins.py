@@ -3260,10 +3260,10 @@ class TestRound62ChangelogPins:
 
 ROUND63_CHANGELOG_CLAIMS = (
     "A re-selected non-issue origin item (`main-red:`, `climb:`, `create:`, `security:alert:`) with an attached owned open PR also carries that PR's lowercased `headRefOid` as `head_sha` (round 63 A), and an open PR entry whose `headRefOid` is missing, non-string or not a 40-hex SHA fails closed as exit 3 `gh_unreadable` (round 63 A).",
-    "Stale merge-ready digest entries include the computed PR URL like fresh entries (round 63 A).",
-    "round 63 A documents the accepted limit of origin-first resolution: the state root follows a parseable, valid origin remote URL identity even when `gh repo view` resolves a different repository (for example `GH_REPO` or a non-origin gh default repository), while policy and observation follow gh, so keep the origin remote and the gh target aligned.",
-    "treats an underivable state root (no `--state-dir` and no parseable, valid origin remote) as no existing job",
-    "when no gh-free root exists (no `--state-dir` and no parseable, valid origin remote) the early check still treats the job as creating",
+    'Stale merge-ready digest entries include the computed PR URL like fresh entries (round 63 A).',
+    'round 63 A documents the accepted limit of origin-first resolution: the state root follows a parseable, valid origin remote URL identity even when gh resolves a different repository than the origin remote (for example an inherited `GH_REPO`, which retargets `gh pr list` observation in gh 2.100.0, or a non-origin gh default repository), while policy and observation follow gh, so keep the origin remote and the gh target aligned.',
+    'treats an underivable state root (no `--state-dir` and no parseable, valid origin remote) as no existing job',
+    'when no gh-free root exists (no `--state-dir` and no parseable, valid origin remote) the early check still treats the job as creating',
 )
 ROUND63_OLD_CHANGELOG_LITERALS = (
     'round 61 A resolves the early existing-job lookup without `gh repo view` via the `--state-dir` override or origin-URL-derived identity and treats an underivable state root (no `--state-dir` and no parseable origin remote) as no existing job, so the `pr:` + `--opens-pr` argument error exits 2 `usage` with the create detail without a `gh repo view` call, while a corrupt ledger or unreadable lock from that early lookup falls through to the normal policy/lease path so pre-round-59 precedence applies (bogus policy exits 3 `policy_unreadable`; wrong token exits 1 `lease_lost`; valid token exits 3 `ledger_corrupt` or `state_unwritable`); the early `pr:` prefix test uses the raw `startswith("pr:")` form like `_reject_opens_pr_update`; round 62 A resolves the state root from a parseable, valid origin remote URL identity first (lowercased host/owner/repo, validation shared with `_remote_state_root_for` via `_origin_state_identity`) and falls back to `gh repo view` only when the origin remote is absent, unparseable or invalid, so the early `pr:` + `--opens-pr` existing-job lookup reads the same state root as the rest of the command whenever a gh-free root exists; the lock-time create branch (`existing is None` under the lock) also rejects `--opens-pr` with a raw `startswith("pr:")` item using the create detail so root divergence can never create a `pr:` job with `opens_pr: true`; when no gh-free root exists (no `--state-dir` and no parseable origin remote) the early check still treats the job as creating and raises the create-side usage error without calling `gh repo view` (a `gh repo view`-derived root holding an existing job is not consulted for this pure argument error).',
@@ -3710,9 +3710,9 @@ ROUND68_COMMAND_CLAIMS = (
     '| 14 | worktree-setup branch-already-exists question | Avoided in practice by deterministic branch names (`auto-mode/<motion>-<slug>`) — the slug appends an 8-hex SHA-256 of `item_key` to its readable form (step 4), so distinct item keys differ except on a low-probability 8-hex prefix collision, which lands here as an existing branch — for a new item; when the question fires, run `status`, read `state_dir` from its JSON, and read `<state_dir>/ledger.jsonl` read-only (never write it): a ledger row with `event: "job"`, `item_key` equal to this item\'s key and recorded `branch` equal to `auto-mode/<motion>-<item-slug>` means the branch is this item\'s own prior auto-mode branch (a closed-unmerged retry whose worktree is gone) — answer **Check out existing branch** and continue; no matching row means an unexpected collision (an existing branch that is not this item\'s own prior auto-mode branch), including a slug collision — **park**. |',
 )
 ROUND68_CHANGELOG_CLAIMS = (
-    "Round 67 A records two accepted limits (corrected round 68 C): non-Pipfile lockfiles compare dependency-edge maps and versions by package name, so a same-version package identity rename reads as a removal plus an addition and classifies clean for yarn, Cargo.lock (when no dependency edge changes), poetry, uv and pnpm when the versioned-name sets still overlap, while npm `package-lock.json`/`npm-shrinkwrap.json` are strict-identity and an unpaired same-version package identity rename (overlapping or lone) classifies `unclassified`, and a wholly disjoint versioned-name set fails closed as `unclassified` for every lockfile kind; `Pipfile.lock` is the only lockfile comparing per-version name sets, where overlapping versioned-name sets flag `major_updates`; and npm/yarn package edge maps merge `dependencies`, `optionalDependencies` and `peerDependencies` into one normalized name→constraint map per package, so moving an identical edge between those sections classifies clean. The reverse direction is an accepted limit: a lockfile reduced to its valid empty stub and restored to a populated one classifies clean for `Cargo.lock`, `Pipfile.lock` and `Pipfile` (parser-not-found normalization, unchanged in round 68; round 69 C).",
+    'Round 67 A records two accepted limits (corrected round 68 C): non-Pipfile lockfiles compare dependency-edge maps and versions by package name, so a same-version package identity rename reads as a removal plus an addition and classifies clean for yarn, Cargo.lock (when no dependency edge changes), poetry, uv and pnpm when the versioned-name sets still overlap, while npm `package-lock.json`/`npm-shrinkwrap.json` are strict-identity and an unpaired same-version package identity rename (overlapping or lone) classifies `unclassified`, and a wholly disjoint versioned-name set fails closed as `unclassified` for every lockfile kind; `Pipfile.lock` is the only lockfile comparing per-version name sets, where overlapping versioned-name sets flag `major_updates`; and npm/yarn package edge maps merge `dependencies`, `optionalDependencies` and `peerDependencies` into one normalized name→constraint map per package, so moving an identical edge between those sections classifies clean. The reverse direction is an accepted limit: a lockfile reduced to its valid empty stub and restored to a populated one classifies clean for `Cargo.lock`, `Pipfile.lock` and `Pipfile` (parser-not-found normalization, unchanged in round 68; round 69 C).',
     "pip-compile per-requirement trailing options (`--hash=sha256:...` repeated, `--global-option=...` or `--global-option <value>`, `--install-option=...` or `--install-option <value>`) are accepted and ignored for version comparison, option-like dependency entries (strings starting with `-`) in pyproject dependency lists are not accepted as requirements, so entries such as `--hash=bbb`, `-x` or `--flag` fail closed as `unclassified`, while standalone option lines in a requirements file — known or unknown well-formed syntax (for example `--flag`, `-x`, `--hash sha256:abc`, a bare `--global-option`, or `--no-binary=:all:`) — are recorded as `requirements.options` tokens, so any added, removed or changed option line flags `major_updates`, and a brand-new requirements file carrying options classifies both `major_updates` and `unclassified` (fails closed as `unclassified`); backslash-wrapped continuation lines are joined per pip semantics before validation and parse so wrapped options validate like same-line options and a patch bump with a refreshed hash stays clean, while standalone malformed option lines (such as a bare `--`, `--flag=`, `--hash=`, or a known value-taking option with no value, for example `--index-url`) and unknown or malformed trailing options (such as `--hash sha256:abc`, a bare `--global-option`, or extra trailing text), including malformed option-shaped text after a `;` environment marker (such as `; python_version >= '3.8' --hash=` or `--no-binary=:all:`), fail closed as `unclassified` while legitimate marker text and valid trailing options stay accepted, and line-based manifests strip only one leading UTF-8 BOM so a double leading BOM fails closed as `unclassified`;",
-    'Emptied or comment-only `yarn.lock`, requirements files, `go.mod`, `Cargo.toml`, `Cargo.lock`, `Pipfile.lock` and `Pipfile` fail closed as `unclassified`, including an emptied lockfile reduced to a valid empty stub for `Cargo.lock`, `Pipfile.lock` and `Pipfile` (round 68 C; npm `package-lock.json` v3 `{"lockfileVersion":3,"packages":{}}` and v1 `{"lockfileVersion":1,"dependencies":{}}` empty stubs stay clean per the round-59 rule);',
+    'Emptied or comment-only `yarn.lock`, requirements files, `go.mod`, `go.sum`, `Cargo.toml`, `Cargo.lock`, `Pipfile.lock` and `Pipfile` fail closed as `unclassified`, including an emptied lockfile reduced to a valid empty stub for `Cargo.lock`, `Pipfile.lock` and `Pipfile` (round 68 C; npm `package-lock.json` v3 `{"lockfileVersion":3,"packages":{}}` and v1 `{"lockfileVersion":1,"dependencies":{}}` empty stubs stay clean per the round-59 rule);',
     "The shipped `lint-gate` check needs `ruff` on `PATH`: the main checkout's `.venv` is symlinked into the fresh detached check worktree when present, and the shipped `lint-gate` check's own run command prepends `.venv/bin` to `PATH`, so it works without a global `ruff`; with no `.venv` and no other `ruff` on `PATH`, `verify-local-lint-gate.sh` exits 2 (recorded as `check_failed`; round 66 C; round 68 C).",
 )
 ROUND68_README_VENV_LITERAL = (
@@ -3898,7 +3898,7 @@ class TestRound69ChangelogPins:
 
 
 ROUND70_COMMAND_CLAIMS = (
-    'with the `.venv` symlink: create the symlink directly with `ln -s "<main-checkout>/.venv" "<worktree>/.venv"` when `<main-checkout>/.venv` exists (worktree-setup Step 4\'s venv link skips a detached HEAD), and write the `/.venv` ignore entry in the worktree\'s `info/exclude` (`git -C "<worktree>" rev-parse --git-path info/exclude`, append `/.venv`) so `git add -A` cannot commit it.',
+    'with the `.venv` symlink: create the symlink directly with `ln -s "<main-checkout>/.venv" "<worktree>/.venv"` when `<main-checkout>/.venv` exists (worktree-setup Step 4\'s venv link skips a detached HEAD), and write the `/.venv` ignore entry in the worktree\'s `info/exclude` (`git -C "<worktree>" rev-parse --git-path info/exclude`; append `/.venv` only when `grep -qxF \'/.venv\'` does not already match the file, first terminating the file with a newline when it is non-empty and lacks a trailing newline) so `git add -A` cannot commit it.',
 )
 ROUND70_CHANGELOG_CLAIMS = (
     "The script's git calls, its `gh` subprocess and its policy-check environment all run location-free: they pass the environment from `git_env_without_location()` (removing inherited `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR` and `GIT_OBJECT_DIRECTORY`; the policy-check environment also carries `PACT_AUTO_MODE_BASE_SHA` and `PACT_AUTO_MODE_HEAD_SHA`), so an exported git location override cannot retarget repository reads, `gh` observation or policy checks, and `scripts/auto_mode.py` is listed with a reason in the resolver-git-env module census (its four direct git calls, `gh` subprocess and policy-check environment all run with that stripped environment).",
@@ -3952,4 +3952,62 @@ class TestRound70ChangelogPins:
         assert any(
             literal in problem
             for problem in _round70_changelog_violations(mutated)
+        )
+
+
+ROUND71_COMMAND_CLAIMS = (
+    "append `/.venv` only when `grep -qxF '/.venv'` does not already match the file, first terminating the file with a newline when it is non-empty and lacks a trailing newline",
+)
+ROUND71_CHANGELOG_CLAIMS = (
+    'package.json `overrides`, `resolutions` and `pnpm.overrides` tables and Cargo.toml `[patch]`/`[replace]` tables are recorded and compared so any added, removed or changed entry flags `major_updates` even for a package not declared in the dependency lists, while an empty table equals an absent one and reordered entries stay clean',
+    'Emptied or comment-only `yarn.lock`, requirements files, `go.mod`, `go.sum`, `Cargo.toml`, `Cargo.lock`, `Pipfile.lock` and `Pipfile` fail closed as `unclassified`',
+    'even when gh resolves a different repository than the origin remote (for example an inherited `GH_REPO`, which retargets `gh pr list` observation in gh 2.100.0, or a non-origin gh default repository), while policy and observation follow gh',
+)
+
+
+def _round71_command_violations(text: str) -> list[str]:
+    return [
+        f"R71 COMMAND claim missing or repeated: {literal}"
+        for literal in ROUND71_COMMAND_CLAIMS
+        if text.count(literal) != 1
+    ]
+
+
+def _round71_changelog_violations(text: str) -> list[str]:
+    return [
+        f"R71 CHANGELOG claim missing or repeated: {literal}"
+        for literal in ROUND71_CHANGELOG_CLAIMS
+        if text.count(literal) != 1
+    ]
+
+
+class TestRound71CommandPins:
+    def test_round71_command_claim_is_pinned(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        assert _round71_command_violations(text) == []
+
+    @pytest.mark.parametrize("literal", ROUND71_COMMAND_CLAIMS)
+    def test_deleting_round71_command_claim_reds(self, literal):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace(literal, "", 1)
+        assert mutated != text
+        assert any(
+            literal in problem
+            for problem in _round71_command_violations(mutated)
+        )
+
+
+class TestRound71ChangelogPins:
+    def test_round71_changelog_claims_are_pinned(self):
+        changelog = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+        assert _round71_changelog_violations(changelog) == []
+
+    @pytest.mark.parametrize("literal", ROUND71_CHANGELOG_CLAIMS)
+    def test_deleting_round71_changelog_claim_reds(self, literal):
+        changelog = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+        mutated = changelog.replace(literal, "", 1)
+        assert mutated != changelog
+        assert any(
+            literal in problem
+            for problem in _round71_changelog_violations(mutated)
         )
