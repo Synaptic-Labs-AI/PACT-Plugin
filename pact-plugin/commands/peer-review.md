@@ -116,11 +116,11 @@ This trigger fires only when remediation occurred and changed things. Skip if no
 
 ### Reviewer-to-Fixer Reuse
 
-> ⚠️ **MANDATORY**: When a warm reviewer's findings need fixing in their domain, send the fix task directly to the reviewer via `SendMessage`. Do NOT shut down reviewers and spawn a fresh coder — the reviewer has the most relevant context (files loaded, issues understood, line numbers identified).
+> ⚠️ **MANDATORY**: When a warm reviewer's findings need fixing in their domain, create the fix task with `TaskCreate`, assign it to that reviewer, then message the reviewer via `SendMessage`. Do NOT shut down reviewers and spawn a fresh coder — the reviewer has the most relevant context (files loaded, issues understood, line numbers identified).
 
 | Situation | Action |
 |-----------|--------|
-| Warm reviewer identified issues in their domain | **Reuse** reviewer as fixer via `SendMessage` |
+| Warm reviewer identified issues in their domain | **Reuse** reviewer as fixer: a fix task, then a `SendMessage` |
 | Cold reviewer identified issues | Never a fixer — see Cold Reviewer Lane |
 | Fixes span a different domain | **Spawn** domain specialist (reviewer stays for consultation) |
 | Multiple independent fixes in parallel | **Spawn** additional agents alongside reused reviewer |

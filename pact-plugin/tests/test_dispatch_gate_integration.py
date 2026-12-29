@@ -122,9 +122,9 @@ class TestTaskAssignmentInTheLiveStore:
     CONFIG = {SHORT: {"leadSessionId": SID, "members": [
         {"name": "team-lead", "agentType": "pact-orchestrator"}]}}
 
-    def _spawn(self, tmp_path, *, stores, owner_in=None, configs=None):
+    def _spawn(self, tmp_path, *, stores, owner_in=None, configs=None, ctx_team=SHORT):
         env, config = _hook_world(
-            tmp_path, ctx_team=self.SHORT, session_id=SID, tasks=stores, configs=configs)
+            tmp_path, ctx_team=ctx_team, session_id=SID, tasks=stores, configs=configs)
         env.pop("CLAUDE_CODE_REMOTE", None)
         if owner_in:
             (config / "tasks" / owner_in / "9.json").write_text(json.dumps(
@@ -153,3 +153,24 @@ class TestTaskAssignmentInTheLiveStore:
         code, reason = self._spawn(tmp_path, stores=stores, owner_in=owner_in)
         assert code == 2
         assert f"no Task assigned to owner='coder-9' in team {self.SHORT!r}" in reason
+
+    OLD = "session-00000000"
+
+    @pytest.mark.parametrize("ctx_team, configs, code", [
+        pytest.param(OLD, CONFIG, 2, id="another-team-beside-a-config"),
+        pytest.param(OLD, None, 0, id="the-only-team-there-is"),
+    ])
+    def test_a_leftover_task_of_another_team(self, tmp_path, ctx_team, configs, code):
+        """A resumed session: its context file still names the old team, and the
+        new team has a config but no task folder yet."""
+        got, reason = self._spawn(
+            tmp_path, stores=[self.OLD], owner_in=self.OLD, configs=configs, ctx_team=ctx_team)
+        assert got == code
+        assert ("no Task assigned to owner='coder-9'" in reason) is bool(code)
+
+    def test_no_store_at_all_is_a_plain_refusal(self, tmp_path):
+        """Not a gate failure: the reason has to name the missing task."""
+        code, reason = self._spawn(tmp_path, stores=[])
+        assert code == 2
+        assert f"no Task assigned to owner='coder-9' in team {self.SHORT!r}" in reason
+        assert "failure" not in reason

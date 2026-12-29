@@ -42,6 +42,7 @@ and O_EXCL marker root, with tlg.append_event spied to capture events — EXCEPT
 the seam-integration class at the bottom, which leaves the journal write real.
 """
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -426,13 +427,16 @@ class TestEvaluationOrderNegations:
         tlg.evaluate_lifecycle(wiring())
         assert len(sites(events)) == 1, "control: the same write is recordable"
 
-    def test_partial_wiring_blockers_only_does_not_emit(self, env, events):
-        """No owner named → no witness, whatever the lane: membership is
-        path-blind, so any dispatch's write — work, review, coordination —
-        that never names owner cannot witness a dispatch site."""
+    def test_a_write_without_owner_witnesses_only_as_a_claim(self, env, events):
+        """A write that names no owner is no witness, whatever the lane, unless
+        it claims the task: then the owner on disk stands for it."""
         seed(env, metadata={"variety": STAMP})
-        tlg.evaluate_lifecycle(wiring(owner=None))
+        write = wiring(owner=None)
+        del write["tool_input"]["status"]
+        tlg.evaluate_lifecycle(write)
         assert sites(events) == []
+        tlg.evaluate_lifecycle(wiring(owner=None))
+        assert len(sites(events)) == 1
 
     def test_non_specialist_owner_does_not_emit(self, env, events):
         seed(env, owner="explorer", metadata={"variety": STAMP})
@@ -601,17 +605,34 @@ class TestDedup:
         assert len(sites(captured)) == 1, "rollback did not release the marker"
 
 
+class TestADeadClaimIsTakenOverOnce:
+    def test_the_second_process_does_not_get_it(self, env):
+        """Neither has written its row yet, so only the refreshed marker can
+        tell the second process that the first one is at work."""
+        assert tlg._claim_dispatch_site(TEAM, "42") is True
+        assert tlg._claim_dispatch_site(TEAM, "42") is False
+        marker = (env / ".claude" / "teams" / TEAM
+                  / tlg.DISPATCH_SITE_MARKER_NAMESPACE / "42-dispatch_site")
+        os.utime(marker, (1, 1))
+        assert tlg._claim_dispatch_site(TEAM, "42") is True
+        assert tlg._claim_dispatch_site(TEAM, "42") is False
+
+
 class TestAntiWidening:
     def test_signal_shaped_dispatch_STILL_emits(self, env, events):
-        """TRIPWIRE. Signal-shaped dispatches are stamped 0-of-6 — a clean
-        categorical zero that looks symmetric with the secretary's 0-of-51 and
-        invites 'exempt them too'. Whether completion_type is a variety
-        boundary is an UNRULED PROTOCOL QUESTION, and the current ruling is the
-        opposite: auditor observation dispatches are genuine coverage gaps
-        whose remedy is stamping, not exempting. This reddens if anyone adds a
-        completion_type / metadata.type exemption to the emit."""
-        seed(env, owner="auditor", subject="auditor: observe wave 2",
+        """TRIPWIRE. completion_type alone is not a variety boundary: an auditor's
+        observation task carries it, is a real dispatch, and has to be stamped.
+        This reddens if anyone exempts completion_type=signal from the emit.
+
+        The boundary is the ordering gate's exemption, which also needs
+        type blocker or algedonic. Such a task reports a problem and is no
+        dispatch; the second half holds that side."""
+        seed(env, "43", owner="auditor", subject="BLOCKER: x",
              metadata={"completion_type": "signal", "type": "blocker"})
+        tlg.evaluate_lifecycle(wiring("43", owner="auditor"))
+        assert sites(events) == []
+        seed(env, owner="auditor", subject="auditor: observe wave 2",
+             metadata={"completion_type": "signal"})
         tlg.evaluate_lifecycle(wiring(owner="auditor"))
         s = sites(events)
         assert len(s) == 1, "a signal-shaped dispatch must COUNT as a site"
@@ -920,7 +941,7 @@ class TestSpawnRecordsFirstDispatches:
         self._seed(env, "5", owner="backend-coder")
         rules = [rule for rule, _ in self._spawn()]
         assert sorted(e["task_id"] for e in sites(events)) == ["2", "3"]
-        assert rules == ["variety_missing_on_recorded_dispatch"] * 2
+        assert rules == ["variety_missing_on_recorded_dispatch"]
 
     @pytest.mark.parametrize("kwargs", [
         {"agent_type": "PACT:pact-secretary"},

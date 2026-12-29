@@ -384,6 +384,7 @@ _SEAM_HOOK_HELPER_CLOSURE: dict[str, frozenset[str]] = {
         "background_launch", "background_work", "state_file",
         "actor_identity", "subagent_meta",
         "cloud_roster",  # actor_identity's roster read (#1670)
+        "pact_config",  # handoff_ordering_gate's mode, read by the dispatch advisory
         "wait_target",  # the arm-command builder
         "frame_role", "failure_log",  # the no-context deferral report
         # failure_log's file_lock edge (claude_md_manager) and what that

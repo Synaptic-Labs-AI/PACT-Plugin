@@ -164,11 +164,17 @@ def is_dispatchable_specialist_type(raw: object) -> bool:
     The registry globs ``agents/pact-*.md``, which includes the orchestrator,
     so the lead is excluded here: work the lead owns is not a dispatch.
     """
-    if not isinstance(raw, str):
-        return False
-    agent_type = pact_context.strip_pact_namespace(raw)
+    return isinstance(raw, str) and _is_dispatchable_bare_type(
+        pact_context.strip_pact_namespace(raw)
+    )
+
+
+def _is_dispatchable_bare_type(agent_type: object) -> bool:
+    """``is_dispatchable_specialist_type`` for a type already read without its
+    ``PACT:``, so that only one prefix is ever stripped."""
     return (
-        agent_type not in pact_context.LEAD_AGENT_TYPES
+        isinstance(agent_type, str)
+        and agent_type not in pact_context.LEAD_AGENT_TYPES
         and is_registered_pact_specialist(agent_type)
     )
 
@@ -193,7 +199,7 @@ def _cloud_owner_is_specialist(
         return False
     types = [i.type for i in roster.intents.values() if i.name == owner]
     return bool(types) and all(
-        is_dispatchable_specialist_type(typed_without_frame(t)) for t in types
+        _is_dispatchable_bare_type(typed_without_frame(t)) for t in types
     )
 
 
@@ -212,8 +218,8 @@ def is_pact_specialist_owner(
     is the team-config agentType, never the owner. So identifying "this owner is
     a pact specialist teammate" requires resolving the bare owner through team
     config to its agentType (``pact_context.member_agent_type``, which
-    ``intentional_wait._is_exempt_agent_type`` also uses), then checking it with
-    ``is_dispatchable_specialist_type``.
+    ``intentional_wait._is_exempt_agent_type`` also uses), then checking it as
+    ``is_dispatchable_specialist_type`` does.
 
     ``cloud_roster_leg``: a cloud session has no team config. When this is True
     and the config gives no type, the roster of the lead's own spawns is asked
@@ -241,7 +247,7 @@ def is_pact_specialist_owner(
     try:
         agent_type = pact_context.member_agent_type(team_name, owner, teams_dir)
         if agent_type is not None:
-            return is_dispatchable_specialist_type(agent_type)
+            return _is_dispatchable_bare_type(agent_type)
         return cloud_roster_leg and _cloud_owner_is_specialist(
             owner, team_name, teams_dir
         )

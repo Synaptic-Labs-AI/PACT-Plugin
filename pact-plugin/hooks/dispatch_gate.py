@@ -301,6 +301,17 @@ def _team_member_names(team_name: str) -> set[str]:
     return names
 
 
+def _fallback_store(session_team: str) -> str:
+    """The task folder rule ⑧ also reads, or "" when there is none to trust."""
+    store_dir = resolve_task_dir()
+    if store_dir is None:
+        return ""
+    config = get_claude_config_dir() / "teams" / session_team / "config.json"
+    if config.exists() and store_dir.name != pact_context.get_session_id():
+        return ""
+    return store_dir.name
+
+
 # ─── pure rule-eval composition (testable without stdin/stdout) ────────────
 
 # Rule ⑥'s refusal in a registered teammate's own process. That process never has
@@ -514,10 +525,11 @@ def evaluate_dispatch(
     # the live task store). In a config-less session outside the cloud the
     # store can be named by the session id while the team is still
     # session-<id8>. resolve_task_dir gives another name only when
-    # tasks/<session team> does not exist, so this only adds an allow there.
-    store_dir = resolve_task_dir()
+    # tasks/<session team> does not exist. That other name can be an older team
+    # of a resumed session, so for a session team with a config only the folder
+    # named by this session's own id counts.
     if not (has_task_assigned(session_team, name)
-            or (store_dir is not None and has_task_assigned(store_dir.name, name))):
+            or has_task_assigned(_fallback_store(session_team), name)):
         return ("DENY",
                 f"PACT dispatch_gate: no Task assigned to owner={name!r} "
                 f"in team {session_team!r}. Create Task A (teachback) + "

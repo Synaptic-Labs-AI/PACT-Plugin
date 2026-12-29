@@ -74,3 +74,15 @@ def test_follow_up_tasks_carry_their_own_variety_stamp():
         "`TaskCreate`: Remediation agent tasks, each with its own full "
         "metadata.variety stamp\n"
     ) == 2
+
+
+def test_a_fix_goes_to_the_reviewer_as_a_task():
+    content = PEER_REVIEW.read_text(encoding="utf-8")
+    assert content.count(
+        "need fixing in their domain, create the fix task with `TaskCreate`, "
+        "assign it to that reviewer, then message the reviewer via "
+        "`SendMessage`. Do NOT shut down reviewers"
+    ) == 1
+    assert content.count(
+        "| **Reuse** reviewer as fixer: a fix task, then a `SendMessage` |"
+    ) == 1

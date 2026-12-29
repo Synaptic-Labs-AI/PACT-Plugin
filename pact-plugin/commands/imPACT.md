@@ -23,7 +23,7 @@ These are orchestrator-side operations (agents report blockers via `SendMessage`
      python3 "{plugin_root}/hooks/shared/backlog.py" set <item-id> --status blocked
    This is the ONLY site that writes blocked; without it the status is unreachable.
 4. On resolution path chosen:
-   - If delegating: `TaskCreate` resolution agent task
+   - If delegating: `TaskCreate` resolution agent task, with its own full metadata.variety stamp
    - If self-resolving: proceed directly
 5. On resolution complete: `TaskUpdate(blocker_id, status="completed")`
 6. Backlog boundary write: the clear is witnessed too, so set the same item back to

@@ -334,8 +334,10 @@ def project_dispatch_variety(stamp: object) -> dict:
     When ``total`` is ABSENT, the total the stamp resolves to is added, so a
     stamp the enforcement gate accepts (for example one keyed ``score``) is not
     recorded as missing. A ``total`` that is present is never replaced, even an
-    invalid one: that stamp must still count as malformed. Resolved from the
-    stamp alone, so a ``variety_score`` sibling cannot create a stamp.
+    invalid one: a reader then resolves the event from its four dimensions when
+    all are valid, and counts it as malformed otherwise. Resolved from the stamp
+    alone: a task whose only total is the ``variety_score`` sibling passes the
+    gate and is still recorded without a total.
 
     Pure; never raises; does not change its input. A non-dict gives {}.
     """

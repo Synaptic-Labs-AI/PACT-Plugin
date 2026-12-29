@@ -655,7 +655,8 @@ def extract_final_dispatch_coverage(
     `score` alone resolves on the dispatch side too. Events written before
     that rule carry no `variety` for such a task; there the member is counted
     in `late_stamped`. A `total` that is present but invalid is never
-    replaced, and keeps its malformed cell.
+    replaced: the event then resolves from its four dimensions when all are
+    valid, and is malformed otherwise.
 
     **THE FALLBACK, in order:**
 

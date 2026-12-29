@@ -175,6 +175,7 @@ def test_follow_up_tasks_carry_their_own_variety_stamp():
         "specialist other than the secretary is a dispatch. At `TaskCreate`, give it its own full `metadata.variety` "
         "stamp, scored for that task and never copied from an earlier one. Write "
         "its dispatch-scoped `variety_assessed` event before you message the "
-        "specialist. A secretary task needs neither stamp nor event. A `SendMessage` that creates no task is not a "
+        "specialist, with the first command in step 5 of **Dispatch coder(s)** in "
+        "[orchestrate.md](../commands/orchestrate.md). A secretary task needs neither stamp nor event. A `SendMessage` that creates no task is not a "
         "dispatch and needs neither.\n"
     ) == 1

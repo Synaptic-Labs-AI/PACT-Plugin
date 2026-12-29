@@ -525,6 +525,7 @@ class TestDispatchSiteOwnerLeg:
         (["pact-backend-coder", "PACT:pact-backend-coder"], True),
         (["pact-backend-coder", "general-purpose"], False),
         (["PACT:pact-orchestrator"], False),
+        (["PACT:PACT:pact-backend-coder"], False),
         ([], False),
     ])
     def test_every_recorded_type_must_be_a_specialist(self, cloud, types, expected):
@@ -539,3 +540,10 @@ class TestDispatchSiteOwnerLeg:
         write_team_config(cloud, TEAM, [{"name": "lead", "agentType": "team-lead"}])
         assert not dispatch_helpers.is_pact_specialist_owner(
             "coder", TEAM, cloud_roster_leg=True)
+
+    @pytest.mark.parametrize("ns, expected", [
+        ("", True), ("PACT:", True), ("PACT:PACT:", False)])
+    def test_one_prefix_is_stripped_from_a_config_type(self, cloud, ns, expected):
+        write_team_config(
+            cloud, TEAM, [{"name": "coder", "agentType": f"{ns}pact-backend-coder"}])
+        assert dispatch_helpers.is_pact_specialist_owner("coder", TEAM) is expected

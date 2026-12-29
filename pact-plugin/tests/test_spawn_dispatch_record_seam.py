@@ -20,10 +20,13 @@ with the tested property put right, which must then leave a row.
 """
 
 import ast
+import fcntl
 import json
 import os
 import re
 import subprocess
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import NamedTuple
 
@@ -521,13 +524,18 @@ class TestOneRowPerTask:
         assert owned.recorded == ["4"]
 
 
-def advice_text(problem, task_id="4", owner=CODER):
+def advice_text(problem, *, tasks=("4",), owner=CODER, subject="implement the parser"):
+    return listed_text(
+        f"{', '.join(f'Task {t} ({subject!r})' for t in tasks)}: {problem}", owner)
+
+
+def listed_text(listed, owner=CODER):
     return (
-        f"PACT task_lifecycle_gate: Task {task_id} ('implement the parser') is "
-        f"dispatched to {owner!r}, but {problem}. Write the whole metadata.variety "
-        "block in one TaskUpdate: novelty, scope, uncertainty and risk (1-4), a "
-        "rationale for each, and total (4-16). The dispatch is recorded and "
-        "nothing is blocked. A stamp written now still counts.")
+        f"PACT task_lifecycle_gate: dispatched to {owner!r} without a valid variety "
+        f"stamp. {listed}. Write the whole metadata.variety block of each in one "
+        "TaskUpdate: novelty, scope, uncertainty and risk (1-4), a rationale for "
+        "each, and total (4-16). The dispatch is recorded and nothing is blocked. A "
+        "stamp written now still counts.")
 
 
 NO_STAMP = "it carries no metadata.variety stamp"
@@ -590,12 +598,40 @@ class TestMissingStampAdvice:
             "its metadata.variety stamp is not valid: missing required "
             "per-dimension rationales: risk_rationale")]
 
-    def test_each_unstamped_task_is_named(self, world):
+    def test_one_message_names_every_unstamped_task(self, world):
         world.task("4", owner=CODER)
         world.task("5", owner=CODER)
+        world.task("6", owner=CODER, metadata={"variety": RATIONALES})
         world.spawned()
-        assert sorted(world.advice) == [
-            advice_text(NO_STAMP), advice_text(NO_STAMP, task_id="5")]
+        [text] = world.advice
+        assert f": {NO_STAMP}" in text
+        assert "Task 6 ('implement the parser'): its metadata.variety stamp resolves to no total" in text
+        assert {"Task 4 ", "Task 5 ", "Task 6 "} <= set(re.findall(r"Task \d ", text))
+        assert text.count(NO_STAMP) == 1
+
+    def test_the_message_is_bounded(self, world):
+        for i in range(25):
+            world.task(str(i + 1), owner=CODER, subject="s" * 400)
+        world.spawned()
+        [text] = world.advice
+        assert len(world.recorded) == 25
+        assert text.count("Task ") == 20 and "; and 5 more." in text
+        assert "s" * 60 + "..." in text and "s" * 61 not in text
+        assert len(text) < 2500
+
+    @pytest.mark.parametrize("metadata, problem", [
+        pytest.param({"variety": "8"}, "its metadata.variety is not an object", id="text"),
+        pytest.param({"variety": []}, "its metadata.variety is not an object", id="list"),
+        pytest.param({"variety_score": 8}, "it carries only metadata.variety_score, which "
+                     "the wiring gate accepts and the dispatch record does not read",
+                     id="variety-score-only"),
+        pytest.param({"variety_score": 99}, NO_STAMP, id="invalid-variety-score"),
+    ])
+    def test_a_stamp_in_the_wrong_shape_is_named_as_such(self, world, metadata, problem):
+        world.task("4", owner=CODER, metadata=metadata)
+        world.spawned()
+        assert world.sites == [("4", None)]
+        assert world.advice == [advice_text(problem)]
 
     def test_a_teammates_own_write_records_without_advice(self, world):
         """Advice is for the lead. The marker is spent, so none follows."""
@@ -609,7 +645,7 @@ class TestMissingStampAdvice:
         assert world.advice == []
         world.task("5")
         world.update("5", owner=CODER)
-        assert world.advice == [advice_text(NO_STAMP, task_id="5")]
+        assert world.advice == [advice_text(NO_STAMP, tasks=["5"])]
 
     def test_a_stamp_written_after_the_advice_reaches_the_journal(self, world):
         world.task("4", owner=CODER)
@@ -619,6 +655,233 @@ class TestMissingStampAdvice:
         snapshots = [row for row in world.rows("task_metadata_snapshot")
                      if row["task_id"] == "4"]
         assert snapshots[-1]["metadata"]["variety"]["total"] == 8
+
+
+class TestTheMessageFollowsTheMode:
+    """PACT_DISPATCH_VARIETY_MODE is read by the wiring gate; the message for a
+    recorded dispatch follows it."""
+
+    @pytest.fixture(params=[None, "deny", "warn", "shadow", "no-such-mode"])
+    def moded(self, request, world):
+        if request.param:
+            world.env["PACT_DISPATCH_VARIETY_MODE"] = request.param
+        world.mode = request.param
+        return world
+
+    def test_a_first_dispatch(self, moded):
+        moded.task("3", owner=CODER, subject=f"{CODER}: TEACHBACK for the parser")
+        moded.task("4")
+        runs = moded.update("4", owner=CODER, addBlockedBy=["3"])
+        assert "dispatch-variety" not in "".join(r.context for r in runs)
+        moded.spawn()
+        assert moded.sites == [("4", None)]
+        assert moded.advice == ([] if moded.mode == "shadow" else [advice_text(NO_STAMP)])
+
+    def test_a_wiring_write_to_a_member(self, moded):
+        """The gate refuses it, reports it, or stays silent. It is never told twice."""
+        moded.join(CODER, CODER_TYPE)
+        moded.task("4")
+        runs = moded.update("4", owner=CODER, addBlockedBy=["3"])
+        denies = moded.mode in (None, "deny")
+        assert bool(refused(runs)) is denies
+        told = [r.hook for r in runs if "variety" in r.context]
+        assert told == (["handoff_ordering_gate"]
+                        if moded.mode in ("warn", "no-such-mode") else [])
+        assert moded.sites == ([] if denies else [("4", None)])
+        assert moded.advice == []
+
+    @pytest.mark.parametrize("change, metadata, problem", [
+        pytest.param({}, {}, NO_STAMP, id="owner-only"),
+        pytest.param({"addBlockedBy": ["3"]}, {"variety": NUMBERS},
+                     "its metadata.variety stamp is not valid: missing required "
+                     "per-dimension rationales: " + ", ".join(RATIONALES),
+                     id="wiring-with-a-total-but-no-rationales"),
+    ])
+    def test_a_write_the_gate_does_not_report(self, moded, change, metadata, problem):
+        moded.join(CODER, CODER_TYPE)
+        moded.task("4", metadata=metadata)
+        assert refused(moded.update("4", owner=CODER, **change)) == []
+        assert moded.recorded == ["4"]
+        assert moded.advice == ([] if moded.mode == "shadow" else [advice_text(problem)])
+
+
+class TestSignalTasks:
+    """The wiring gate exempts a blocker and an algedonic task, so the record
+    leaves them out too, at both witnesses and at the claim."""
+
+    @pytest.mark.parametrize("kind", ["blocker", "algedonic"])
+    def test_not_recorded_and_not_told(self, world, kind):
+        signal = {"completion_type": "signal", "type": kind}
+        world.task("4", owner=CODER, metadata=signal)
+        world.spawn()
+        world.task("5", metadata=signal)
+        assert refused(world.update("5", owner=CODER, addBlockedBy=["3"])) == []
+        world.update("5", {"agent_type": CODER}, status="in_progress")
+        assert world.sites == [] and world.advice == []
+        world.task("6", metadata={"completion_type": "signal"})
+        world.update("6", owner=CODER)
+        assert world.recorded == ["6"]
+
+
+class TestTheClaimRecordsAMissedDispatch:
+    ME = {"agent_type": CODER}
+
+    @pytest.fixture
+    def missed(self, owned):
+        """The spawn found no owned task: the owner landed after its hook."""
+        owned.join(CODER, CODER_TYPE)
+        assert owned.sites == []
+        return owned
+
+    def test_a_claim_records_once(self, missed):
+        missed.update("4", self.ME, status="in_progress")
+        assert missed.sites == [("4", NUMBERS)]
+        missed.update("4", self.ME, status="in_progress")
+        missed.update("4", owner=CODER)
+        missed.spawned()
+        assert missed.recorded == ["4"]
+
+    def test_a_failed_append_at_the_spawn_is_made_up_for(self, owned):
+        owned.journal.mkdir()
+        owned.spawn()
+        owned.journal.rmdir()
+        assert owned.sites == []
+        owned.update("4", self.ME, status="in_progress")
+        assert owned.sites == [("4", NUMBERS)]
+
+    def test_only_the_lead_is_told(self, missed):
+        for task_id in "56":
+            missed.task(task_id, owner=CODER)
+        missed.update("5", self.ME, status="in_progress")
+        assert missed.recorded == ["5"] and missed.advice == []
+        missed.update("6", status="in_progress")
+        assert missed.advice == [advice_text(NO_STAMP, tasks=["6"])]
+
+    @pytest.mark.parametrize("task, change, frame", [
+        pytest.param({"subject": f"{CODER}: TEACHBACK for x"}, {"status": "in_progress"},
+                     ME, id="teachback"),
+        pytest.param({"owner": "team-lead"}, {"status": "in_progress"}, {}, id="lead-owned"),
+        pytest.param({"owner": ""}, {"status": "in_progress"}, ME, id="no-owner"),
+        pytest.param({}, {"status": "pending"}, ME, id="another-status"),
+        pytest.param({}, {"metadata": {"progress": "x"}}, ME, id="no-status"),
+        pytest.param({}, {"status": "in_progress", "owner": ""}, ME, id="owner-cleared"),
+        pytest.param({}, {"status": "in_progress"}, {**ME, "session_id": OTHER_SID},
+                     id="teammate-in-its-own-process"),
+    ])
+    def test_not_recorded(self, missed, task, change, frame):
+        missed.task("5", **{"owner": CODER, **task})
+        missed.update("5", frame, **change)
+        assert missed.sites == []
+        missed.update("4", self.ME, status="in_progress")
+        assert missed.recorded == ["4"]
+
+
+class TestAKilledRecorder:
+    """A process killed between its claim and its row leaves a pending marker."""
+
+    def marker(self, world, mark, age):
+        path = world.team / ".dispatch_site_emitted" / "4-dispatch_site"
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(mark)
+        os.utime(path, (time.time() - age,) * 2)
+        return path
+
+    def test_the_next_witness_records_it(self, owned):
+        path = self.marker(owned, "pending", 3600)
+        owned.spawned()
+        assert owned.sites == [("4", NUMBERS)]
+        assert path.read_text() == "done"
+
+    def test_a_real_kill(self, owned):
+        """The append blocks on the journal's lock, and the hook is killed there."""
+        owned.journal.touch()
+        with owned.journal.open("a") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            data = {"hook_event_name": "PostToolUse", "tool_name": "Agent",
+                    "tool_input": spawn_input(CODER, CODER_TYPE), "session_id": SID,
+                    "agent_type": LEAD, "tool_response": local_response(CODER, CODER_TYPE)}
+            hook = subprocess.Popen(
+                [CHILD_PYTHON, str(HOOKS / "task_lifecycle_gate.py")],
+                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                text=True, env=owned.env, cwd=str(owned.project))
+            hook.stdin.write(json.dumps(data))
+            hook.stdin.close()
+            path = owned.team / ".dispatch_site_emitted" / "4-dispatch_site"
+            deadline = time.time() + 30
+            while not (path.exists() and path.read_text()) and time.time() < deadline:
+                time.sleep(0.02)
+            hook.kill()
+            hook.wait()
+        assert owned.sites == [] and path.read_text() == "pending"
+        os.utime(path, (time.time() - 3600,) * 2)
+        owned.spawned()
+        assert owned.sites == [("4", NUMBERS)]
+
+    @pytest.mark.parametrize("mark, age", [
+        pytest.param("pending", 0, id="still-running"),
+        pytest.param("done", 3600, id="done"),
+        pytest.param("", 3600, id="from-an-older-version"),
+    ])
+    def test_any_other_marker_stays_claimed(self, owned, mark, age):
+        self.marker(owned, mark, age)
+        owned.spawned()
+        assert owned.sites == []
+
+    def test_a_pending_marker_with_its_row_stays_claimed(self, owned):
+        owned.spawned()
+        self.marker(owned, "pending", 3600)
+        owned.spawned()
+        assert owned.recorded == ["4"]
+
+    @pytest.mark.parametrize("dead", [False, True], ids=["fresh", "dead-claim"])
+    def test_eight_hooks_at_once_leave_one_row(self, owned, dead):
+        if dead:
+            self.marker(owned, "pending", 3600)
+        with ThreadPoolExecutor(8) as pool:
+            list(pool.map(lambda _: owned.spawned(), range(8)))
+        assert owned.sites == [("4", NUMBERS)]
+
+
+class TestAResumedSessionWithTwoStores:
+    """The context file still names the old team, whose task folder is still there."""
+
+    OLD = "session-00000000"
+
+    @pytest.fixture
+    def resumed(self, world):
+        context = world.session / "pact-session-context.json"
+        context.write_text(json.dumps(
+            {**json.loads(context.read_text()), "team_name": self.OLD}))
+        old = world.config / "tasks" / self.OLD
+        old.mkdir()
+        (old / "4.json").write_text(json.dumps(
+            {"id": "4", "subject": "old work", "status": "pending", "owner": CODER,
+             "metadata": {}}))
+        return world
+
+    def test_both_witnesses_record_in_the_team_of_this_session(self, resumed):
+        resumed.task("7", owner=CODER, metadata={"variety": STAMP})
+        assert refused(resumed.spawn()) == []
+        assert resumed.recorded == ["7"]
+        resumed.task("8", metadata={"variety": STAMP})
+        resumed.update("8", owner=CODER)
+        resumed.task("9", owner=CODER, metadata={"variety": STAMP})
+        resumed.update("9", status="in_progress")
+        assert resumed.recorded == ["7", "8", "9"]
+
+    def test_unclear_stores_record_nothing(self, tmp_path):
+        """No config: a team folder named by the session id beside the one in
+        the context file, and a task folder for each."""
+        world = World(tmp_path, cloud=True, store=SID)
+        world.task("4", owner=CODER)
+        (world.config / "teams" / SID).mkdir()
+        other = world.config / "tasks" / TEAM
+        other.mkdir()
+        world.spawned()
+        assert world.sites == []
+        other.rmdir()
+        world.spawned()
+        assert world.recorded == ["4"]
 
 
 def shipped_auditor_metadata(path):
@@ -892,7 +1155,7 @@ class TestCloudFollowUps:
         cloud.task("9")
         assert refused(cloud.update("9", owner=CODER, addBlockedBy=["8"])) == []
         assert cloud.sites == [("4", NUMBERS), ("9", None)]
-        assert cloud.advice == [advice_text(NO_STAMP, task_id="9")]
+        assert cloud.advice == [advice_text(NO_STAMP, tasks=["9"])]
 
     @pytest.mark.parametrize("agent_type", [
         "pact-secretary", "PACT:pact-secretary", "pact-orchestrator",

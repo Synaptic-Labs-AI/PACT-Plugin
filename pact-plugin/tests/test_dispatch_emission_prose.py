@@ -248,13 +248,17 @@ class TestPopulationAndAuditorWording:
         "`shadow` opts a consumer DOWN. A first dispatch, whose owner is "
         "listed only after the spawn, and an owner-only write are never "
         "refused, and neither is a stamp that resolves to a total but is "
-        "otherwise invalid: in each case a missing or invalid stamp gets "
-        "one non-blocking advisory when the dispatch is recorded. On that "
+        "otherwise invalid: in each case a missing or invalid stamp is "
+        "reported to you once, in a non-blocking advisory, when your own "
+        "spawn or write records the dispatch; a teammate's write or claim "
+        "that records it gives no advisory. `warn` refuses nothing and "
+        "reports each such stamp once; `shadow` refuses nothing and gives "
+        "no advisory. On that "
         "advisory, write the whole `metadata.variety` block in one "
         "`TaskUpdate`; a stamp written then still counts.",
         "Its membership is the WITNESSED dispatch sites: the emit fires "
-        "when a lead's `Agent` spawn or an owner-bearing `TaskUpdate` puts "
-        "a non-teachback, non-exempt task in a pact specialist's hands, "
+        "when a lead's `Agent` spawn, an owner-bearing `TaskUpdate` or a "
+        "claim puts a non-teachback, non-exempt task in a pact specialist's hands, "
         "and on nothing else — one event witnesses a dispatch and "
         "contributes one counted site per (team, task), never by "
         "inference; it does not prove one dispatch per task across arcs. "
@@ -264,21 +268,26 @@ class TestPopulationAndAuditorWording:
         "already a member, an owner write in a SPLIT wiring (owner set in "
         "one update, blockers at creation or in another) is a full "
         "witness; the composite owner+addBlockedBy write is NOT required. "
-        "Membership is PATH-BLIND: a reviewer dispatch that either witness "
+        "A claim is a `TaskUpdate` that sets `status` to `in_progress` and "
+        "names no `owner`; the owner is read from the task, so it records a "
+        "dispatch that neither the spawn nor the owner write recorded. "
+        "Membership is PATH-BLIND: a reviewer dispatch that any witness "
         "records IS a dispatch site, exactly like a work dispatch — the "
         "dispatching path is never a membership input. The stream counts "
         "ONE SITE PER (team, task), not one per witness: the emit's dedup "
         "marker is task-scoped, so a repeat owner write on the same task, "
-        "a respawn of its owner, and a later arc reusing the same task id, "
+        "a respawn of its owner, a claim of a recorded task, and a later arc "
+        "reusing the same task id, "
         "each leave no second event. The last is UNREPORTABLE: no counter "
         "records a deduped emit, so a reused-task-id dispatch is silently "
         "absent and the arc cannot be reported as fully accounted for. The "
         "dark set is DEFINED BY MECHANISM, never by lane: a dispatch is "
-        "dark when neither witness records it — owner absent, owner or "
+        "dark when no witness records it — owner absent, owner or "
         "spawned type that is not a pact specialist, teachback-shaped "
-        "subject, teachback-exempt owner — when the emit's own "
-        "preconditions fail (a write from a non-canonical journal frame, a "
-        "spawn not made by the lead, a failed spawn call, an unresolvable "
+        "subject, teachback-exempt owner, blocker or algedonic signal task — "
+        "when the emit's own "
+        "preconditions fail (a write or claim from a non-canonical journal "
+        "frame, such as a teammate that runs in its own process, a spawn not made by the lead, a failed spawn call, an unresolvable "
         "team or task id, a write that also sets `status` to `completed`, "
         "a task already `completed` when the spawn is recorded), or when "
         "there is no task at all, as with a taskless or anonymous subagent "
@@ -324,16 +333,28 @@ class TestPopulationAndAuditorWording:
             "resolvable `metadata.variety` is blocked when its owner is "
             "listed in the team config as a non-exempt pact specialist. A "
             "first dispatch, whose owner is listed only after the spawn, is "
-            "never blocked; a missing or invalid stamp on it gets an advisory. "
+            "never blocked; a missing or invalid stamp on it gets one advisory. "
+        ) in rows[0]
+        assert "and each missing or invalid stamp is reported once in an advisory" in rows[0]
+        assert (
+            "`shadow` (journal only: nothing is blocked and no advisory is given)"
         ) in rows[0]
 
-    def test_auditor_prohibition_names_real_consequences_and_unchanged_q5(self):
+    def test_a_resolution_agent_task_carries_a_stamp(self):
+        text = (COMMANDS / "imPACT.md").read_text(encoding="utf-8")
+        assert text.count(
+            "`TaskCreate` resolution agent task, with its own full "
+            "metadata.variety stamp\n"
+        ) == 1
+
+    def test_auditor_prohibition_names_its_consequences(self):
         text = (
             PLUGIN_ROOT / "agents" / "pact-orchestrator.md"
         ).read_text(encoding="utf-8")
-        assert "self-completion authority and harvest propagation" in text
-        assert "would NOT change Q5 `dispatch_site` membership" in text
-        assert "would silently move those dispatches out of the Q5" not in text
+        assert text.count(
+            "that would change self-completion authority and harvest propagation, "
+            "and take the task out of Q5 `dispatch_site` membership.\n"
+        ) == 1
 
     def test_t5_keys_on_owner_write_not_path_or_subject_heuristic(self):
         text = (
