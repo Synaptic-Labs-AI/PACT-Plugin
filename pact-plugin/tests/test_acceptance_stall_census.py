@@ -938,6 +938,10 @@ SHELL_COMMANDS = {
         "git worktree list": "read",
         "test -e '<path>' -o -L '<path>' && echo PRESENT || echo ABSENT": "read",
         "find '<folder>/' -maxdepth 1 -name '<file name>'": "read",
+        # The stand-ins for a missing Glob or Grep; awk is on no read-only list, so it counts.
+        "find '<folder>/' -maxdepth 1 ! -type d -name '<file name>'": "read",
+        "find '<path>/' -maxdepth 0": "read",
+        "awk '/<pattern>/{n++} END{print n+0}' '<file>'": "counted",
         "cat " + _TASK_FILE + '{team_name}/{taskId}.json" | jq .metadata.<key>': "read",
         "gh pr list": "read",
         "gh issue create": "counted",
@@ -1068,6 +1072,10 @@ NOT_SHELL = {
         "\"pr_state\": \"MERGED\"",
         "Agent(name=..., team_name=\"{team_name}\", subagent_type=..., description=..., run_in_background: false, prompt=...)",
         "run_in_background: false",  # an Agent argument, not a command
+        # A placeholder, an option and an error name in the stand-in for a missing Glob.
+        "<file name>",
+        "-maxdepth 1",
+        "Directory does not exist",
         "TaskCreate(subject=\"{name}: TEACHBACK for {topic}\", description=\"<teac…",
         "TaskCreate(subject=\"{name}: {primary work subject}\", description=\"<ful…",
         "TaskUpdate(A_id, owner=\"{name}\", addBlocks=[B_id])",
