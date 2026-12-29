@@ -1082,6 +1082,20 @@ def test_a_failed_pin_shows_where_the_text_parts(text, shown):
      "The task files under {config_dir}/tasks/{prior store}/ carry a quiescent completed task"),
     ("skills/pact-handoff-harvest/SKILL.md",
      "1. Read {config_dir}/tasks/{prior store}/, the folder of step 3. Directory absent,"),
+    # Every name the journal gives a session counts; only a realigned `from` is censused.
+    ("skills/pact-handoff-harvest/SKILL.md",
+     "each from and to of a team_realigned event and each team, saved_team and session_id of "
+     'a session_start event is a name of this session. Pass all of them, each as {"from": '
+     "name}, to the safe_from_teams route: it keeps each valid name that is not this team, "
+     "once. That list is from_teams wherever this file routes an event; the Step 3 block "
+     "builds it from the journal. Census ONLY the stores that a from names: another name can "
+     "be a live session's team, so there read only the task file of an id that a journal "
+     "event names under it. For the census, read team_realigned events the same way as source "
+     "1 (--type team_realigned) and pass them to the same route."),
+    ("skills/pact-handoff-harvest/SKILL.md",
+     "processed_tokens is every token in your section that starts with {prior team}/ or with "
+     "another name of that session (Step 1 source 4), both as it is and with that prefix "
+     "removed."),
     # The secretary is stopped last, and its stop is recorded just before it.
     ("commands/pause.md",
      "Shut down each active teammate **by name**, staggered 1 teammate per turn, the "

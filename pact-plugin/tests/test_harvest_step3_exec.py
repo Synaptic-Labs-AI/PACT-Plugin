@@ -170,6 +170,64 @@ def test_a_folder_named_for_the_session_id_is_this_section(drained):
                    processed=known).processed == []
 
 
+_MIDDLE, _SID = "session-mid", "8a1f0c2e-0000-4000-8000-000000000001"
+
+
+# 1c -- mutants: one of the name fields is dropped; the other names are censused
+@pytest.mark.parametrize("naming, name", [
+    ({"type": "team_realigned", "from": FROM, "to": _MIDDLE}, _MIDDLE),
+    ({"type": "team_realigned", "from": _MIDDLE, "to": THIS}, _MIDDLE),
+    ({"type": "session_start", "team": _MIDDLE}, _MIDDLE),
+    ({"type": "session_start", "team": THIS, "saved_team": _MIDDLE}, _MIDDLE),
+    ({"type": "session_start", "team": THIS, "session_id": _SID}, _SID),
+], ids=["to", "from", "team", "saved_team", "session_id"])
+@pytest.mark.parametrize("drained", [False, True], ids=["files", "journal-only"])
+def test_every_name_the_journal_gives_the_session_is_its_own(naming, name, drained):
+    """A resume can leave a team that no `from` names. Its events are the
+    session's; its folder can be another live session's, so only the file of a
+    task that such an event names is read, never what else is there."""
+    stores = {} if drained else {name: {"5": task(sib="a"), "6": task(_handoff("not ours"))}}
+    journal = [naming, ev("5", name), ev("7", THIS), ev("9", OTHER)]
+    run = Run(journal, stores, realign=())
+    assert sorted(run.sections(), key=str) == [None, f"team={name}"]
+    assert run.recorded == [f"{name}/5#{key(H)}", f"7#{key(H)}"]
+    assert [m and m.get("sib") for s, _, m in run.processed if s] == [None if drained else "a"]
+    assert (name, "6") not in run.reads
+    assert run.count(f"journal event names team {OTHER}") == 1
+    ledger = "Processed task IDs: " + ", ".join(run.recorded)
+    again = Run(journal, {}, realign=(), processed=handoff_merge.parse_ledger_tokens(ledger))
+    assert again.processed == []
+
+
+# 1d -- mutant: an identity that differs is united with the other session's file
+def test_another_sessions_file_of_the_same_number_is_not_united():
+    stores = {_MIDDLE: {"5": task(_handoff("not ours"), owner="other", sib="x")}}
+    run = Run([{"type": "session_start", "team": _MIDDLE}, ev("5", _MIDDLE)], stores, realign=())
+    assert [(h, m) for _, h, m in run.processed] == [(H, None)]
+
+
+# 1e -- mutant: an old event is compared with a store that only a name gives
+def test_an_old_format_event_is_compared_with_the_realigned_stores_only():
+    stores = {_MIDDLE: {"5": task(owner="other")}, THIS: {"5": task()}}
+    run = Run([{"type": "session_start", "team": _MIDDLE}, ev("5")], stores, realign=())
+    assert run.sections() == [None]
+    assert all(team != _MIDDLE for team, _ in run.reads)
+
+
+# 1f -- mutant: the recovery keeps only one form of a token of the session
+@pytest.mark.parametrize("first, later", [(_SID, _SID), ("session-8a1f0c2e", _SID)],
+                         ids=["id-folder", "both-folders-then-none"])
+def test_a_recovery_of_a_session_with_both_names_takes_each_handoff_once(first, later):
+    team = "session-8a1f0c2e"
+    journal = [{"type": "session_start", "team": team, "session_id": _SID},
+               ev("5", team, handoff=_handoff("a")), ev("5", _SID, handoff=_handoff("b"))]
+    run = Run(journal, {}, this=first, realign=())
+    assert sorted(h["produced"] for _, h, _ in run.processed) == ["a", "b"]
+    recorded = {t if "/" in t else f"{team}/{t}" for t in run.recorded}
+    known = recorded | {t.split("/", 1)[1] for t in recorded}
+    assert Run(journal, {}, this=later, realign=(), processed=known).processed == []
+
+
 # 2 -- mutant: the from section reads THIS team's store
 def test_from_team_unit_unions_with_its_own_store():
     stores = {FROM: {"5": task(_handoff(reasoning_chain="from disk"), sib="F")},

@@ -931,7 +931,8 @@ class TestHarvestRuleProse:
         """P6: a filter-shaped fix fails here — the realigned earlier team is
         routed to its own section, not dropped."""
         assert (
-            "Each partition naming a team the journal realigned FROM"
+            "Each partition naming another of the session's names (Step 1 "
+            "source 4) is THAT team's work unit"
             in SKILL_TEXT
         )
         assert "synthesize it under that team's `team={from}` label" in SKILL_TEXT
@@ -1275,7 +1276,7 @@ class TestHarvestRuleProse:
         is ONLY this team's must never admit a same-numbered stranger's file,
         and admission is per store."""
         assert (
-            "for team in from_teams:\n"
+            "for team in from_stores:\n"
             "    for task_id in census.get(team, set()):\n"
             "        candidates.add((team, task_id))" in SKILL_TEXT
         )
@@ -1689,15 +1690,16 @@ class TestHarvestRuleProse:
         assert "Skipping leaves the event UNMATCHED" not in SKILL_TEXT
 
     def test_s3_realign_team_names_go_through_the_shared_filter(self):
-        """`from_teams` is built from journal-supplied `team_realigned` `from`
-        fields, so it goes through `safe_from_teams`: a non-str, an unsafe
-        path component and this team's own name never enter the list, and
+        """`from_stores` and `from_teams` are built from journal-supplied
+        names, so they go through `safe_from_teams`: a non-str, an unsafe
+        path component and this team's own name never enter a list, and
         each rejection is reported."""
         assert (
-            "from_teams, from_reports = safe_from_teams(realign_events, this_team)"
+            "from_stores, _ = safe_from_teams(realign_events, this_team)"
             in SKILL_TEXT
         )
-        assert "for line in from_reports:" in SKILL_TEXT
+        assert "from_teams, from_reports = safe_from_teams(\n    [*realign_events," in SKILL_TEXT
+        assert "for line in dict.fromkeys(from_reports):" in SKILL_TEXT
         assert "Never join a `from` that route rejected into a path" in SKILL_TEXT
 
     def test_step31_item1_uses_only_the_metadata_step3_passed(self):
