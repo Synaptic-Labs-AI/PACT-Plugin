@@ -1957,7 +1957,7 @@ class TestRound17CommandPins:
 ROUND18_EQUAL_HEAD_LITERAL = (
     "When the worktree HEAD equals the live PR head (`gh pr view <n> --json headRefOid`), there is nothing to push: skip the fork and write-access check and continue read-only to record `stage: reviewed`, then run `check`, `review` and `gate`."
 )
-ROUND18_DIFFERS_HEAD_LITERAL = 'When the worktree HEAD differs from the live PR head, establish the ancestry direction before pushing: read the live PR head (`live_head=$(gh pr view <n> --json headRefOid --jq .headRefOid)`) and run `git merge-base --is-ancestor "$live_head" HEAD`. When that check fails (non-zero: the worktree lacks the live PR head, or the histories diverged), do not push; fetch the live PR head as in step 4 (`git fetch origin refs/pull/<n>/head` or the PR\'s head ref); run `git merge-base --is-ancestor HEAD "$live_head"`: when it succeeds (the worktree HEAD is behind the live head; a fast-forward), for a new-PR item keep the job branch checked out and move it to the live head (`git -C "<worktree>" checkout auto-mode/<motion>-<item-slug>`, then `git -C "<worktree>" reset --hard <live_head>`), while for a PR-sourced item check out the detached worktree at the live head (`git -C "<worktree>" checkout --detach <live_head>`), then re-run peer-review at the live PR head and `check` and `review` again with the new reviewed head; when it fails (the histories diverged), do not reset --hard or discard local commits — park the item with `--needs owner`, or rebase/cherry-pick the local commits onto the fetched live head and re-run peer-review at the live PR head and `check` and `review` again with the new reviewed head. Only when `git merge-base --is-ancestor "$live_head" HEAD` succeeds — the worktree HEAD is ahead of the live PR head, from local commits made during review — does the publish apply: for a new-PR item, push the job branch from the job worktree (the job-branch push command above) and create the PR if peer-review has not (peer-review Step 2); for a PR-sourced item, read the PR head branch into a shell variable (`head_ref=$(gh pr view <n> --json headRefName --jq .headRefName)`) and validate it (`git check-ref-format --branch "$head_ref"`; when it fails, park the item with `--needs access` and end the job); reject before pushing a `head_ref` that equals the default branch name (`default_branch=$(gh repo view --json defaultBranchRef --jq .defaultBranchRef.name)`), is literally `HEAD`, or begins with `refs/` (a full ref such as `refs/heads/main` would make the refspec address the default branch), parking the item with `--needs access` and ending the job in each case; read the PR\'s head repository (`head_repo=$(gh pr view <n> --json headRepositoryOwner,headRepository --jq \'"\\(.headRepositoryOwner.login)/\\(.headRepository.name)"\')`) and compare it with the current repository\'s slug (`repo_slug=$(gh repo view --json nameWithOwner --jq .nameWithOwner)`): when `$head_repo` equals `$repo_slug`, the PR is from this repository — push the new commit to that branch with a quoted refspec, for example `git push origin "HEAD:$head_ref"`; if the push fails, or the PR comes from a fork or you lack write access, park the item with `--needs access` (see the park branch below) and end the job. Then read the live PR head (`gh pr view <n> --json headRefOid`) and confirm it equals the worktree HEAD; when it still differs (someone else pushed), fetch the live PR head as in step 4 (`git fetch origin refs/pull/<n>/head` or the PR\'s head ref); check `git merge-base --is-ancestor HEAD "$live_head"`: when it succeeds (the worktree HEAD is behind the live head; a fast-forward), for a new-PR item keep the job branch checked out and move it to the live head (`git -C "<worktree>" checkout auto-mode/<motion>-<item-slug>`, then `git -C "<worktree>" reset --hard <live_head>`), while for a PR-sourced item check out the detached worktree at the live head (`git -C "<worktree>" checkout --detach <live_head>`), then re-run peer-review at the live PR head; when it fails (the histories diverged), do not reset --hard or discard local commits — park the item with `--needs owner`, or rebase/cherry-pick the local commits onto the fetched live head and re-run peer-review at the live PR head.'
+ROUND18_DIFFERS_HEAD_LITERAL = 'When the worktree HEAD differs from the live PR head, establish the ancestry direction before pushing: read the live PR head (`live_head=$(gh pr view <n> --json headRefOid --jq .headRefOid)`) and run `git merge-base --is-ancestor "$live_head" HEAD`. When that check fails (non-zero: the worktree lacks the live PR head, or the histories diverged), do not push; fetch the live PR head as in step 4 (`git fetch origin refs/pull/<n>/head` or the PR\'s head ref); run `git merge-base --is-ancestor HEAD "$live_head"`: when it succeeds (the worktree HEAD is behind the live head; a fast-forward), for a new-PR item keep the job branch checked out and move it to the live head (`git -C "<worktree>" checkout auto-mode/<motion>-<item-slug>`, then `git -C "<worktree>" reset --hard <live_head>`), while for a PR-sourced item check out the detached worktree at the live head (`git -C "<worktree>" checkout --detach <live_head>`), then re-run peer-review at the live PR head and `check` and `review` again with the new reviewed head; when it fails (the histories diverged), do not reset --hard or discard local commits — park the item with `--needs owner`, or rebase/cherry-pick the local commits onto the fetched live head and re-run peer-review at the live PR head and `check` and `review` again with the new reviewed head. Only when `git merge-base --is-ancestor "$live_head" HEAD` succeeds — the worktree HEAD is ahead of the live PR head, from local commits made during review — does the publish apply: for a new-PR item, push the job branch from the job worktree (the job-branch push command above) and create the PR if peer-review has not (peer-review Step 2); if that push fails, park the item with `--needs access` (see the park branch below) and end the job; for a PR-sourced item, read the PR head branch into a shell variable (`head_ref=$(gh pr view <n> --json headRefName --jq .headRefName)`) and validate it (`git check-ref-format --branch "$head_ref"`; when it fails, park the item with `--needs access` and end the job); reject before pushing a `head_ref` that equals the default branch name (`default_branch=$(gh repo view --json defaultBranchRef --jq .defaultBranchRef.name)`), is literally `HEAD`, or begins with `refs/` (a full ref such as `refs/heads/main` would make the refspec address the default branch), parking the item with `--needs access` and ending the job in each case; read the PR\'s head repository (`head_repo=$(gh pr view <n> --json headRepositoryOwner,headRepository --jq \'"\\(.headRepositoryOwner.login)/\\(.headRepository.name)"\')`) and compare it with the current repository\'s slug (`repo_slug=$(gh repo view --json nameWithOwner --jq .nameWithOwner)`): when `$head_repo` equals `$repo_slug`, the PR is from this repository — push the new commit to that branch with a quoted refspec, for example `git push origin "HEAD:$head_ref"`; if the push fails, or the PR comes from a fork or you lack write access, park the item with `--needs access` (see the park branch below) and end the job. Then read the live PR head (`gh pr view <n> --json headRefOid`) and confirm it equals the worktree HEAD; when it still differs (someone else pushed), fetch the live PR head as in step 4 (`git fetch origin refs/pull/<n>/head` or the PR\'s head ref); check `git merge-base --is-ancestor HEAD "$live_head"`: when it succeeds (the worktree HEAD is behind the live head; a fast-forward), for a new-PR item keep the job branch checked out and move it to the live head (`git -C "<worktree>" checkout auto-mode/<motion>-<item-slug>`, then `git -C "<worktree>" reset --hard <live_head>`), while for a PR-sourced item check out the detached worktree at the live head (`git -C "<worktree>" checkout --detach <live_head>`), then re-run peer-review at the live PR head; when it fails (the histories diverged), do not reset --hard or discard local commits — park the item with `--needs owner`, or rebase/cherry-pick the local commits onto the fetched live head and re-run peer-review at the live PR head.'
 ROUND18_FORK_GATE_LITERALS = (
     ROUND18_EQUAL_HEAD_LITERAL,
     ROUND18_DIFFERS_HEAD_LITERAL,
@@ -2031,7 +2031,7 @@ ROUND20_PREREQ_LITERALS = (
 ROUND20_NEW_PR_ANCESTRY_LITERALS = (
     "For a new-PR item, when no PR exists yet, push the job branch from the job worktree — for example `git push -u origin auto-mode/<motion>-<item-slug>` — and create the PR if peer-review has not (peer-review Step 2).",
     "For a new-PR item whose PR already exists, and for a PR-sourced item (the worktree is detached at `head_sha`), check the live PR head before pushing.",
-    "does the publish apply: for a new-PR item, push the job branch from the job worktree (the job-branch push command above) and create the PR if peer-review has not (peer-review Step 2); for a PR-sourced item,",
+    'does the publish apply: for a new-PR item, push the job branch from the job worktree (the job-branch push command above) and create the PR if peer-review has not (peer-review Step 2); if that push fails, park the item with `--needs access` (see the park branch below) and end the job; for a PR-sourced item,',
 )
 ROUND20_PROSE_LITERALS = (
     *ROUND20_PREREQ_LITERALS,
@@ -3053,9 +3053,9 @@ class TestRound60CommandPins:
 
 ROUND60_CHANGELOG_CLAIMS = (
     "round 60 A makes the quote handling for identity-bearing pnpm metadata values quote-aware: only a matching outer quote pair is removed and inner content is not trimmed, while unmatched quote characters are preserved rather than stripped, so a block or scalar `patchedDependencies` path (lockfile or workspace), a simple-map `settings` value, a yarn `integrity` value or `lockfileVersion` that differs by an inner trailing space or an unmatched quote character parses as a distinct value and flags `major_updates` (or fails closed as `unclassified`) instead of staying clean (matched-quote equivalents such as `'x'` vs `x` stay clean; a leading unmatched `lockfileVersion` quote fails closed as `unclassified` while a trailing unmatched quote flags `major_updates`);",
-    'round 60 A also fails closed as `unclassified` on a `#` at nesting depth greater than zero inside a scanned pnpm flow collection when preceded by a space or a `{`, `[` or `,` delimiter (for example `dependenciesMeta: {bar: [x] # c}`, `dependenciesMeta: {bar: {injected: {a: 1} # c}}`, an importer entry `foo: {injected: {a: 1} # c}` or an importer header `dependenciesMeta: {foo: {injected: {a: 1} # c}}`), while outer-brace comment behavior and the block-child `injected: {a: 1} # c` clean control stay as documented)',
+    'round 60 A and round 61 A fail closed as `unclassified` on a `#` at nesting depth greater than zero inside a scanned pnpm flow collection when preceded by any whitespace (space or tab), a `{`, `[` or `,` delimiter, or a flow closer `]` or `}` immediately before `#` (for example `dependenciesMeta: {bar: [x] # c}`, `dependenciesMeta: {bar: [x]# c}`, `dependenciesMeta: {bar: {injected: {a: 1} # c}}`, an importer entry `foo: {injected: {a: 1} # c}` or an importer header `dependenciesMeta: {foo: {injected: {a: 1} # c}}`), while embedded-hash plain scalars such as `{a: 1# c}` and `{a:#c}`, quoted `#` and URL fragments stay clean and outer-brace comment behavior and the block-child `injected: {a: 1} # c` clean control stay as documented)',
     'a `Pipfile` `[[source]]` table is recorded and compared when an empty `[packages]` or `[dev-packages]` section is present, so a source URL or `verify_ssl` change still flags `major_updates`, while a `[[source]]`-only `Pipfile` with neither section fails closed as `unclassified`',
-    'the create-side check runs only when no open job exists for that `pr:` item, so an existing `pr:`-keyed job update with `--opens-pr` is checked on the update path after the read-only policy and lease checks with the update-path detail `--opens-pr cannot be used when updating a PR-attached job; a PR-attached job opens no new PR` (round 60 A).',
+    'the create-side check runs only when no open job exists for that `pr:` item, so an existing `pr:`-keyed job update with `--opens-pr` is checked on the update path after the read-only policy and lease checks with the update-path detail `--opens-pr cannot be used when updating a PR-attached job; a PR-attached job opens no new PR` (round 60 A)',
 )
 ROUND60_OLD_CHANGELOG_LITERALS = (
     'a `Pipfile` `[[source]]` table is recorded and compared even when there are no dependency entries, so a source URL or `verify_ssl` change still flags `major_updates`',
@@ -3099,4 +3099,109 @@ class TestRound60ChangelogPins:
             assert any(
                 old in problem
                 for problem in _round60_changelog_violations(mutated)
+            ), old
+
+ROUND61_COMMAND_CLAIMS = (
+    "create it from the live default-branch tip that `select` returns (`main_health.tip`) instead of from the main checkout's current HEAD: pass that tip as the start point to `git worktree add -b auto-mode/<motion>-<item-slug> '<main-checkout>/.worktrees/auto-mode/<motion>-<item-slug>' <default-tip>` (the worktree-setup Step 3 command with the start-point argument added), so unrelated commits in the main checkout never enter the fresh job branch or the gated PR diff.",
+    'If the push fails, park the item with `--needs access` (see the park branch below) and end the job.',
+    'if that push fails, park the item with `--needs access` (see the park branch below) and end the job;',
+)
+ROUND61_OLD_COMMAND_LITERALS = (
+    'following the `worktree-setup` skill (`{plugin_root}/skills/worktree-setup/SKILL.md`), which resolves the main checkout from the common git dir: `git worktree add`, the `.venv` symlink, and the ignore entry.',
+    'does the publish apply: for a new-PR item, push the job branch from the job worktree (the job-branch push command above) and create the PR if peer-review has not (peer-review Step 2); for a PR-sourced item,',
+)
+
+
+def _round61_command_violations(text: str) -> list[str]:
+    problems = [
+        f"R61 COMMAND claim missing or repeated: {literal}"
+        for literal in ROUND61_COMMAND_CLAIMS
+        if text.count(literal) != 1
+    ]
+    problems.extend(
+        f"old R61 COMMAND literal present: {literal}"
+        for literal in ROUND61_OLD_COMMAND_LITERALS
+        if literal in text
+    )
+    step4 = _numbered_step(text, 4)
+    if ROUND61_COMMAND_CLAIMS[0] not in step4:
+        problems.append("R61 step 4 branch anchoring claim missing")
+    step8 = _numbered_step(text, 8)
+    for literal in ROUND61_COMMAND_CLAIMS[1:]:
+        if literal not in step8:
+            problems.append(f"R61 step 8 push-failure claim missing: {literal}")
+    return problems
+
+
+class TestRound61CommandPins:
+    def test_round61_branch_anchoring_and_push_failure_prose_is_pinned(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        assert _round61_command_violations(text) == []
+
+    @pytest.mark.parametrize("literal", ROUND61_COMMAND_CLAIMS)
+    def test_deleting_round61_command_claim_reds(self, literal):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace(literal, "", 1)
+        assert mutated != text
+        assert any(
+            literal in problem
+            for problem in _round61_command_violations(mutated)
+        )
+
+    def test_restoring_old_round61_command_literal_reds(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        for old in ROUND61_OLD_COMMAND_LITERALS:
+            mutated = text + "\n" + old + "\n"
+            assert any(
+                old in problem
+                for problem in _round61_command_violations(mutated)
+            ), old
+
+
+ROUND61_CHANGELOG_CLAIMS = (
+    'round 60 A and round 61 A fail closed as `unclassified` on a `#` at nesting depth greater than zero inside a scanned pnpm flow collection when preceded by any whitespace (space or tab), a `{`, `[` or `,` delimiter, or a flow closer `]` or `}` immediately before `#` (for example `dependenciesMeta: {bar: [x] # c}`, `dependenciesMeta: {bar: [x]# c}`, `dependenciesMeta: {bar: {injected: {a: 1} # c}}`, an importer entry `foo: {injected: {a: 1} # c}` or an importer header `dependenciesMeta: {foo: {injected: {a: 1} # c}}`), while embedded-hash plain scalars such as `{a: 1# c}` and `{a:#c}`, quoted `#` and URL fragments stay clean and outer-brace comment behavior and the block-child `injected: {a: 1} # c` clean control stay as documented)',
+    'round 61 A resolves the early existing-job lookup without `gh repo view` via the `--state-dir` override or origin-URL-derived identity and treats an underivable state root (no `--state-dir` and no parseable origin remote) as no existing job, so the `pr:` + `--opens-pr` argument error exits 2 `usage` with the create detail without a `gh repo view` call, while a corrupt ledger or unreadable lock from that early lookup falls through to the normal policy/lease path so pre-round-59 precedence applies (bogus policy exits 3 `policy_unreadable`; wrong token exits 1 `lease_lost`; valid token exits 3 `ledger_corrupt` or `state_unwritable`); the early `pr:` prefix test uses the raw `startswith("pr:")` form like `_reject_opens_pr_update`.',
+)
+ROUND61_OLD_CHANGELOG_LITERALS = (
+    'round 60 A also fails closed as `unclassified` on a `#` at nesting depth greater than zero inside a scanned pnpm flow collection when preceded by a space or a `{`, `[` or `,` delimiter (for example `dependenciesMeta: {bar: [x] # c}`, `dependenciesMeta: {bar: {injected: {a: 1} # c}}`, an importer entry `foo: {injected: {a: 1} # c}` or an importer header `dependenciesMeta: {foo: {injected: {a: 1} # c}}`), while outer-brace comment behavior and the block-child `injected: {a: 1} # c` clean control stay as documented)',
+    'the create-side check runs only when no open job exists for that `pr:` item, so an existing `pr:`-keyed job update with `--opens-pr` is checked on the update path after the read-only policy and lease checks with the update-path detail `--opens-pr cannot be used when updating a PR-attached job; a PR-attached job opens no new PR` (round 60 A).',
+)
+
+
+def _round61_changelog_violations(text: str) -> list[str]:
+    problems = [
+        f"R61 CHANGELOG claim missing or repeated: {literal}"
+        for literal in ROUND61_CHANGELOG_CLAIMS
+        if text.count(literal) != 1
+    ]
+    problems.extend(
+        f"old R61 CHANGELOG literal present: {literal}"
+        for literal in ROUND61_OLD_CHANGELOG_LITERALS
+        if literal in text
+    )
+    return problems
+
+
+class TestRound61ChangelogPins:
+    def test_round61_changelog_claims_are_pinned(self):
+        changelog = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+        assert _round61_changelog_violations(changelog) == []
+
+    @pytest.mark.parametrize("literal", ROUND61_CHANGELOG_CLAIMS)
+    def test_deleting_round61_changelog_claim_reds(self, literal):
+        changelog = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+        mutated = changelog.replace(literal, "", 1)
+        assert mutated != changelog
+        assert any(
+            literal in problem
+            for problem in _round61_changelog_violations(mutated)
+        )
+
+    def test_restoring_old_round61_changelog_literal_reds(self):
+        changelog = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+        for old in ROUND61_OLD_CHANGELOG_LITERALS:
+            mutated = changelog + "\n" + old + "\n"
+            assert any(
+                old in problem
+                for problem in _round61_changelog_violations(mutated)
             ), old

@@ -37782,3 +37782,443 @@ class TestRound60Remediation:
         assert self._classify("pnpm-lock.yaml", old, old) == []
         classes = self._classify("pnpm-lock.yaml", old, new)
         assert "major_updates" in classes, classes
+
+
+class TestRound61Base:
+    def _classify(self, path, old, new):
+        return auto_mode.classify_boundary(
+            _content_facts(path, old, new), _policy()
+        )
+
+    def _lock(self, body):
+        return "lockfileVersion: '9.0'\n" + body
+
+    def test_round61_f61_1_flow_comment_predecessors(self):
+        tab = chr(9)
+        for text in (
+            "{bar: [x]# c}",
+            "{bar: {a: 1}# c}",
+            f"{{bar:{tab}# c}}",
+            f"{{a:{tab}# c}}",
+            f"{{bar: [x]{tab}# c}}",
+            f"{{bar: [x]:{tab}# c}}",
+            f"{{bar:{tab}[x] # c}}",
+        ):
+            assert auto_mode._pnpm_resolution_balance_ok(text) is False, text
+        for text in (
+            "[x] # c",
+            "{a: 1} # c",
+            "{a: 1# c}",
+            "{a:#c}",
+            "{a: 'x # y'}",
+            '["# c"]',
+            "{tarball: https://host/x.tgz#rev1}",
+            "{bar: {tarball: https://host/x.tgz#rev1}}",
+        ):
+            assert auto_mode._pnpm_resolution_balance_ok(text) is True, text
+
+        def field(value, section="packages"):
+            return self._lock(
+                f"{section}:\n  foo@1.0.0:\n"
+                f"    dependenciesMeta: {value}\n"
+            )
+
+        def flow_value(value, section="packages"):
+            return self._lock(
+                f"{section}:\n  foo@1.0.0:\n"
+                f"    dependenciesMeta: {{bar: {{injected: {value}}}}}\n"
+            )
+
+        def importer_entry(value):
+            return self._lock(
+                "importers:\n  .:\n    dependencies:\n      foo:\n"
+                "        specifier: ^1.0.0\n        version: 1.0.0\n"
+                "    dependenciesMeta:\n"
+                f"      foo: {{injected: {value}}}\n"
+                "packages:\n  foo@1.0.0: {}\n"
+            )
+
+        def importer_block(value):
+            return self._lock(
+                "importers:\n  .:\n    dependencies:\n      foo:\n"
+                "        specifier: ^1.0.0\n        version: 1.0.0\n"
+                "    dependenciesMeta:\n      foo:\n"
+                f"        injected: {value}\n"
+                "packages:\n  foo@1.0.0: {}\n"
+            )
+
+        rejected_docs = (
+            field(f"{{bar: {{a:{tab}# c}}}}"),
+            field(f"{{bar: {{a: 1}}{tab}# c}}"),
+            field("{bar: [x]# c}", "snapshots"),
+            field("{bar: {a: 1}# c}", "snapshots"),
+            flow_value(f"{{a:{tab}# c}}"),
+            flow_value(f"{{a: [x]{tab}# c}}", "snapshots"),
+            flow_value("[x]# c"),
+            flow_value("{a: 1}# c", "snapshots"),
+            importer_entry(f"{{a:{tab}# c}}"),
+            importer_entry("[x]# c"),
+        )
+        for doc in rejected_docs:
+            assert auto_mode._parse_pnpm_content(doc)[1] is True, doc
+            assert self._classify("pnpm-lock.yaml", doc, doc) == [
+                "unclassified"
+            ], doc
+
+        clean_docs = (
+            field("{bar: {a: 1# c}}"),
+            field("{bar: {a:#c}}"),
+            field("{bar: {a: 'x # y'}}"),
+            field("{bar: {a: [x]}}"),
+            flow_value("{a: 1# c}"),
+            flow_value("{a:#c}"),
+            flow_value("{a: 'x # y'}"),
+            flow_value("{a: [x]}"),
+            flow_value("{tarball: https://host/x.tgz#rev1}"),
+            self._lock(
+                "packages:\n  foo@1.0.0:\n    dependenciesMeta:\n"
+                "      bar:\n        injected: {a: 1} # c\n"
+            ),
+            self._lock(
+                "snapshots:\n  foo@1.0.0:\n    dependenciesMeta:\n"
+                "      bar:\n        injected: [x] # c\n"
+            ),
+            importer_block("{a: 1} # c"),
+        )
+        for doc in clean_docs:
+            assert auto_mode._parse_pnpm_content(doc)[1] is False, doc
+            assert self._classify("pnpm-lock.yaml", doc, doc) == [], doc
+
+        outer_docs = (
+            self._lock(
+                "packages:\n  foo@1.0.0:\n"
+                "    dependenciesMeta: {bar: [x]} # c\n"
+            ),
+            self._lock(
+                "snapshots:\n  foo@1.0.0:\n"
+                "    dependenciesMeta: {bar: {a: 1}} # c\n"
+            ),
+            self._lock(
+                "packages:\n  foo@1.0.0:\n"
+                "    dependenciesMeta: {bar: {a: 1} # c}\n"
+            ),
+        )
+        for doc in outer_docs:
+            assert auto_mode._parse_pnpm_content(doc)[1] is True, doc
+            assert self._classify("pnpm-lock.yaml", doc, doc) == [
+                "unclassified"
+            ], doc
+
+    def test_round61_f61_2_yarn_hash_invalid_double_quote_escape(self):
+        bs = chr(92)
+
+        def doc(line):
+            return (
+                'foo@1.0.0:\n  version "1.0.0"\n'
+                '  resolved "https://registry.example/foo"\n'
+                f"  {line}\n"
+            )
+
+        plain_integrity = doc(f"integrity sha512-abc{bs}q")
+        invalid_integrity = doc(f'integrity "sha512-abc{bs}q"')
+        invalid_checksum = doc(f'checksum: "sha512-abc{bs}q"')
+        for invalid in (invalid_integrity, invalid_checksum):
+            assert auto_mode._parse_yarn_content(invalid)[1] is True, invalid
+            assert self._classify("yarn.lock", invalid, invalid) == [
+                "unclassified"
+            ], invalid
+        for left, right in (
+            (plain_integrity, invalid_integrity),
+            (invalid_integrity, plain_integrity),
+        ):
+            assert self._classify("yarn.lock", left, right) == [
+                "unclassified"
+            ], (left, right)
+
+        escaped = doc(f'integrity "sha512-a{bs}"b"')
+        plain_quote = doc('integrity sha512-a"b')
+        single_quote = doc("integrity 'sha512-a\"b'")
+        assert auto_mode._parse_yarn_content(escaped)[1] is False
+        for left, right in (
+            (escaped, plain_quote),
+            (plain_quote, escaped),
+            (escaped, single_quote),
+            (single_quote, escaped),
+        ):
+            assert self._classify("yarn.lock", left, right) == [], (
+                left,
+                right,
+            )
+        other = doc(f'integrity "sha512-a{bs}"c"')
+        classes = self._classify("yarn.lock", escaped, other)
+        assert "major_updates" in classes, classes
+        assert "unclassified" not in classes, classes
+
+        checksum_escaped = doc(f'checksum: "sha512-a{bs}"b"')
+        checksum_other = doc(f'checksum: "sha512-a{bs}"c"')
+        assert auto_mode._parse_yarn_content(checksum_escaped)[1] is False
+        assert self._classify("yarn.lock", checksum_escaped, plain_quote) == []
+        classes = self._classify("yarn.lock", checksum_escaped, checksum_other)
+        assert "major_updates" in classes, classes
+        assert "unclassified" not in classes, classes
+
+        for control in (
+            doc(f"integrity sha512-abc{bs}q"),
+            doc(f"integrity 'sha512-abc{bs}q'"),
+            doc(f"checksum: sha512-abc{bs}q"),
+        ):
+            assert auto_mode._parse_yarn_content(control)[1] is False, control
+            assert self._classify("yarn.lock", control, control) == [], control
+
+    def test_round61_f61_3_remote_state_root_without_gh(
+        self, monkeypatch, tmp_path
+    ):
+        class StubCtx:
+            def __init__(self, override=None):
+                self.repo = tmp_path
+                self.state_dir_override = override
+
+            def repo_info(self):
+                raise AssertionError("repo_info must not be consulted")
+
+        monkeypatch.setattr(
+            auto_mode,
+            "_remote_url",
+            lambda repo: "git@github.com:Owner/Repo.git",
+        )
+        monkeypatch.setattr(
+            auto_mode, "get_auto_mode_dir", lambda: tmp_path / "state"
+        )
+        root = auto_mode._remote_state_root_for(StubCtx())
+        assert root == tmp_path / "state" / "github.com" / "owner" / "repo"
+
+        def fail_remote(repo):
+            raise AssertionError("remote must not be read with --state-dir")
+
+        monkeypatch.setattr(auto_mode, "_remote_url", fail_remote)
+        override = tmp_path / "override"
+        assert (
+            auto_mode._remote_state_root_for(StubCtx(override)) == override
+        )
+
+        monkeypatch.setattr(auto_mode, "_remote_url", lambda repo: "")
+        assert auto_mode._remote_state_root_for(StubCtx()) is None
+        monkeypatch.setattr(
+            auto_mode,
+            "_remote_url",
+            lambda repo: "https://bad_host/owner/repo.git",
+        )
+        assert auto_mode._remote_state_root_for(StubCtx()) is None
+
+
+class TestRound61Remediation:
+    def _classify(self, path, old, new):
+        return auto_mode.classify_boundary(
+            _content_facts(path, old, new), _policy()
+        )
+
+    def _lock(self, body):
+        return "lockfileVersion: '9.0'\n" + body
+
+    def test_round61_f61_1_nested_flow_comment_predecessors(self):
+        for bad in (
+            "{bar: [x]# c}",
+            "{bar: {a: 1}# c}",
+            "{bar: [x]\t# c}",
+            "{bar: {a: 1}\t# c}",
+            "{a:\t# c}",
+            "{a: 1\t# c}",
+        ):
+            assert (
+                auto_mode._pnpm_resolution_balance_ok(bad) is False
+            ), bad
+        for good in (
+            "{a: 1# c}",
+            "{a: plain# c}",
+            "{a: true# c}",
+            "{a: '# c'}",
+            '{a: "# c"}',
+            "{tarball: https://host/x.tgz#rev1}",
+            "[x] # c",
+            "{a: 1} # c",
+        ):
+            assert (
+                auto_mode._pnpm_resolution_balance_ok(good) is True
+            ), good
+
+        def field_header(section, value):
+            return self._lock(
+                f"{section}:\n  foo@1.0.0:\n"
+                f"    dependenciesMeta: {{bar: {value}}}\n"
+            )
+
+        def flow_value(section, value):
+            return self._lock(
+                f"{section}:\n  foo@1.0.0:\n"
+                f"    dependenciesMeta: {{bar: {{injected: {value}}}}}\n"
+            )
+
+        def block_child(section, value):
+            return self._lock(
+                f"{section}:\n  foo@1.0.0:\n    dependenciesMeta:\n"
+                "      bar:\n"
+                f"        injected: {value}\n"
+            )
+
+        def importer_entry(value):
+            return self._lock(
+                "importers:\n  .:\n    dependencies:\n      foo:\n"
+                "        specifier: ^1.0.0\n        version: 1.0.0\n"
+                "    dependenciesMeta:\n"
+                f"      foo: {{injected: {value}}}\n"
+                "packages:\n  foo@1.0.0: {}\n"
+            )
+
+        def importer_header(value):
+            return self._lock(
+                "importers:\n  .:\n    dependencies:\n      foo:\n"
+                "        specifier: ^1.0.0\n        version: 1.0.0\n"
+                f"    dependenciesMeta: {{foo: {{injected: {value}}}}}\n"
+                "packages:\n  foo@1.0.0: {}\n"
+            )
+
+        def importer_block(value):
+            return self._lock(
+                "importers:\n  .:\n    dependencies:\n      foo:\n"
+                "        specifier: ^1.0.0\n        version: 1.0.0\n"
+                "    dependenciesMeta:\n      foo:\n"
+                f"        injected: {value}\n"
+                "packages:\n  foo@1.0.0: {}\n"
+            )
+
+        nested_shapes = (
+            "[x]# c",
+            "{a: 1}# c",
+            "[x]\t# c",
+            "{a: 1}\t# c",
+            "{a:\t# c}",
+            "{a: [x]\t# c}",
+            "{a: {b: 1}\t# c}",
+        )
+        builders = (
+            ("packages-field-header", lambda v: field_header("packages", v)),
+            ("snapshots-field-header", lambda v: field_header("snapshots", v)),
+            ("packages-flow-value", lambda v: flow_value("packages", v)),
+            ("snapshots-flow-value", lambda v: flow_value("snapshots", v)),
+            ("importer-entry", importer_entry),
+            ("importer-header", importer_header),
+        )
+        for label, build in builders:
+            for shape in nested_shapes:
+                doc = build(shape)
+                assert auto_mode._parse_pnpm_content(doc)[1] is True, (
+                    label,
+                    shape,
+                )
+                assert self._classify("pnpm-lock.yaml", doc, doc) == [
+                    "unclassified"
+                ], (label, shape)
+
+        outer_comment_docs = (
+            self._lock(
+                "packages:\n  foo@1.0.0:\n"
+                "    dependenciesMeta: {bar: [x]} # c\n"
+            ),
+            self._lock(
+                "snapshots:\n  foo@1.0.0:\n"
+                "    dependenciesMeta: {bar: {a: 1}} # c\n"
+            ),
+            self._lock(
+                "importers:\n  .:\n    dependencies:\n      foo:\n"
+                "        specifier: ^1.0.0\n        version: 1.0.0\n"
+                "    dependenciesMeta:\n"
+                "      foo: {injected: true} # c\n"
+                "packages:\n  foo@1.0.0: {}\n"
+            ),
+            self._lock(
+                "importers:\n  .:\n    dependencies:\n      foo:\n"
+                "        specifier: ^1.0.0\n        version: 1.0.0\n"
+                "    dependenciesMeta: {foo: {injected: true}} # c\n"
+                "packages:\n  foo@1.0.0: {}\n"
+            ),
+        )
+        for doc in outer_comment_docs:
+            assert auto_mode._parse_pnpm_content(doc)[1] is True, doc
+            assert self._classify("pnpm-lock.yaml", doc, doc) == [
+                "unclassified"
+            ], doc
+        for doc in (
+            block_child("packages", "{a: 1} # c"),
+            block_child("snapshots", "{a: 1} # c"),
+            importer_block("{a: 1} # c"),
+        ):
+            assert auto_mode._parse_pnpm_content(doc)[1] is False, doc
+            assert self._classify("pnpm-lock.yaml", doc, doc) == [], doc
+        for label, build in builders:
+            for value in ("{a: 1# c}", "{a: plain# c}", "{a: true# c}"):
+                doc = build(value)
+                assert self._classify("pnpm-lock.yaml", doc, doc) == [], (
+                    label,
+                    value,
+                )
+
+    def test_round61_f61_2_yarn_invalid_double_quote_escape_fails_closed(self):
+        v1_base = (
+            'foo@1.0.0:\n  version "1.0.0"\n'
+            '  resolved "https://registry.example/foo"\n'
+            "  integrity %s\n"
+        )
+        berry_base = (
+            '"foo@npm:1.0.0":\n  version: 1.0.0\n'
+            '  resolution: "foo@npm:1.0.0"\n'
+            "  checksum: %s\n"
+        )
+        for value in (
+            '"sha512-a\\q"',
+            '"sha512-a\\z"',
+            '"sha512-a\\x1"',
+            '"sha512-a\\U00110000"',
+        ):
+            doc = v1_base % value
+            assert auto_mode._parse_yarn_content(doc)[1] is True, value
+            assert self._classify("yarn.lock", doc, doc) == [
+                "unclassified"
+            ], value
+        for value in ('"10/a\\q"', '"10/a\\x1"'):
+            doc = berry_base % value
+            assert auto_mode._parse_yarn_content(doc)[1] is True, value
+            assert self._classify("yarn.lock", doc, doc) == [
+                "unclassified"
+            ], value
+
+        # Previous clean collapse: plain value equal to an invalid quoted one.
+        collapsed = self._classify(
+            "yarn.lock",
+            v1_base % "sha512-a\\q",
+            v1_base % '"sha512-a\\q"',
+        )
+        assert "unclassified" in collapsed, collapsed
+        assert collapsed != [], collapsed
+
+        # Valid escaped-quote equivalence stays clean.
+        assert self._classify(
+            "yarn.lock",
+            v1_base % '"sha512-a\\"b"',
+            v1_base % "'sha512-a\"b'",
+        ) == []
+        assert self._classify(
+            "yarn.lock",
+            berry_base % '"10/a\\"b"',
+            berry_base % "'10/a\"b'",
+        ) == []
+        # Distinct valid values still classify major_updates.
+        assert "major_updates" in self._classify(
+            "yarn.lock",
+            v1_base % "sha512-abc",
+            v1_base % '"sha512-def"',
+        )
+        assert "major_updates" in self._classify(
+            "yarn.lock",
+            berry_base % "10/abc",
+            berry_base % "10/def",
+        )

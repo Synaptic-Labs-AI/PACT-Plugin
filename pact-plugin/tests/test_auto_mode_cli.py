@@ -6428,7 +6428,9 @@ class TestRound59BaseCli:
         h = Harness(tmp_path, repo, _state(main_sha))
         token, _ = _begin(h)
         before = h.ledger_rows()
-        for item in ("pr:5", "pr:6", " pr:7 ", "pr:not-a-number"):
+        # Leading-space " pr:7 " is not a raw "pr:" item (all raw-prefix
+        # consumers, including the update-side guard, treat it as non-PR).
+        for item in ("pr:5", "pr:6", "pr:not-a-number"):
             proc, payload = h.run(
                 "job", "--token", token, "--item", item, "--motion",
                 "backlog", "--title", "PR item", "--opens-pr",
@@ -6945,3 +6947,437 @@ class TestRound60RemediationCli:
         assert proc.returncode == 2, (proc.stdout, proc.stderr)
         assert payload["error"] == "usage", payload
         assert payload["detail"] == update_detail, payload
+
+class TestRound61BaseCli:
+    CREATE_DETAIL = (
+        "--opens-pr cannot be used with a pr: item; "
+        "a PR-attached job opens no new PR"
+    )
+    UPDATE_DETAIL = (
+        "--opens-pr cannot be used when updating a PR-attached job; "
+        "a PR-attached job opens no new PR"
+    )
+
+    def _fixture(self, base, live_policy=False):
+        base.mkdir(parents=True, exist_ok=True)
+        policy = _policy_text(
+            open_pr_cap=2, motions='["bugs", "backlog"]'
+        )
+        repo, main_sha = _setup_repo(base, policy)
+        extra = _live_policy_api(repo) if live_policy else None
+        h = Harness(base, repo, _state(main_sha, api_extra=extra))
+        return h, repo, main_sha
+
+    def test_round61_f61_3_create_pr_usage_without_state_dir_or_gh(
+        self, tmp_path
+    ):
+        # No origin remote and no --state-dir: create usage, no gh repo view.
+        h, repo, main_sha = self._fixture(tmp_path / "no_origin")
+        proc, payload = h.run(
+            "job", "--token", "tok", "--item", "pr:5", "--motion",
+            "backlog", "--title", "X", "--opens-pr",
+            state_dir=False, policy_ref=False,
+        )
+        assert proc.returncode == 2, (proc.stdout, proc.stderr)
+        assert payload == {"error": "usage", "detail": self.CREATE_DETAIL}
+        assert h.gh_log() == []
+
+        # Same when gh repo view itself is failing.
+        h, repo, main_sha = self._fixture(tmp_path / "gh_fails")
+        h.set_state(_state(main_sha, fail_substrings=["repo view"]))
+        proc, payload = h.run(
+            "job", "--token", "tok", "--item", "pr:5", "--motion",
+            "backlog", "--title", "X", "--opens-pr",
+            state_dir=False, policy_ref=False,
+        )
+        assert proc.returncode == 2, (proc.stdout, proc.stderr)
+        assert payload == {"error": "usage", "detail": self.CREATE_DETAIL}
+        assert h.gh_log() == []
+
+        # Origin remote present: derive the lookup from the remote, no gh call.
+        h, repo, main_sha = self._fixture(tmp_path / "origin_remote")
+        _git(repo, "remote", "add", "origin", "git@github.com:owner/repo.git")
+        proc, payload = h.run(
+            "job", "--token", "tok", "--item", "pr:5", "--motion",
+            "backlog", "--title", "X", "--opens-pr",
+            state_dir=False, policy_ref=False,
+        )
+        assert proc.returncode == 2, (proc.stdout, proc.stderr)
+        assert payload == {"error": "usage", "detail": self.CREATE_DETAIL}
+        assert h.gh_log() == []
+
+        # Origin remote present and gh unavailable on PATH: still create usage.
+        h, repo, main_sha = self._fixture(tmp_path / "gh_absent")
+        _git(repo, "remote", "add", "origin", "git@github.com:owner/repo.git")
+        bin_dir = tmp_path / "git_only_bin"
+        bin_dir.mkdir()
+        git_bin = shutil.which("git")
+        assert git_bin is not None
+        (bin_dir / "git").symlink_to(git_bin)
+        h.env["PATH"] = str(bin_dir)
+        proc, payload = h.run(
+            "job", "--token", "tok", "--item", "pr:5", "--motion",
+            "backlog", "--title", "X", "--opens-pr",
+            state_dir=False, policy_ref=False,
+        )
+        assert proc.returncode == 2, (proc.stdout, proc.stderr)
+        assert payload == {"error": "usage", "detail": self.CREATE_DETAIL}
+
+    def test_round61_f61_3_no_state_dir_existing_job_via_remote(
+        self, tmp_path
+    ):
+        base = tmp_path / "existing"
+        base.mkdir()
+        home = base / "home"
+        home.mkdir()
+        h, repo, main_sha = self._fixture(base, live_policy=True)
+        _git(repo, "remote", "add", "origin", "git@github.com:owner/repo.git")
+        h.env["HOME"] = str(home)
+        expected = (
+            home
+            / ".claude"
+            / "pact-auto-mode"
+            / "github.com"
+            / "owner"
+            / "repo"
+        )
+        proc, payload = h.run("begin", state_dir=False, policy_ref=False)
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        token = payload["token"]
+        assert expected.exists()
+        proc, payload = h.run(
+            "job", "--token", token, "--item", "pr:8", "--motion",
+            "backlog", "--title", "PR 8",
+            state_dir=False, policy_ref=False,
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+
+        # A create-side pr: argument error still makes no gh repo view call.
+        before = len(h.gh_log())
+        proc, payload = h.run(
+            "job", "--token", token, "--item", "pr:9", "--motion",
+            "backlog", "--title", "PR 9", "--opens-pr",
+            state_dir=False, policy_ref=False,
+        )
+        assert proc.returncode == 2, (proc.stdout, proc.stderr)
+        assert payload == {"error": "usage", "detail": self.CREATE_DETAIL}
+        assert h.gh_log()[before:] == []
+
+        # The existing pr:8 job is found through the remote-derived root.
+        proc, payload = h.run(
+            "job", "--token", "wrong-token-123", "--item", "pr:8",
+            "--opens-pr", state_dir=False, policy_ref=False,
+        )
+        assert proc.returncode == 1, (proc.stdout, proc.stderr)
+        assert payload["reasons"] == ["lease_lost"], payload
+        proc, payload = h.run(
+            "job", "--token", token, "--item", "pr:8", "--opens-pr",
+            state_dir=False, policy_ref=False,
+        )
+        assert proc.returncode == 2, (proc.stdout, proc.stderr)
+        assert payload == {"error": "usage", "detail": self.UPDATE_DETAIL}
+
+    def test_round61_f61_3_corrupt_ledger_falls_through_to_precedence(
+        self, tmp_path
+    ):
+        h, repo, main_sha = self._fixture(tmp_path / "corrupt")
+        token, _ = _begin(h)
+        proc, payload = h.run(
+            "job", "--token", token, "--item", "pr:8", "--motion",
+            "backlog", "--title", "PR 8",
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        ledger_path = h.state_dir / "ledger.jsonl"
+        state_path = h.state_dir / "state.json"
+        ledger_path.write_text("{not-json\n", encoding="utf-8")
+        ledger_bytes = ledger_path.read_bytes()
+        state_bytes = state_path.read_bytes()
+
+        for args, policy_ref, rc, error in (
+            (
+                ("job", "--token", token, "--item", "pr:5",
+                 "--motion", "backlog", "--title", "X", "--opens-pr"),
+                "does-not-exist",
+                3,
+                "policy_unreadable",
+            ),
+            (
+                ("job", "--token", "wrong-token-123", "--item", "pr:5",
+                 "--motion", "backlog", "--title", "X", "--opens-pr"),
+                "main",
+                1,
+                "lease_lost",
+            ),
+            (
+                ("job", "--token", token, "--item", "pr:5",
+                 "--motion", "backlog", "--title", "X", "--opens-pr"),
+                "main",
+                3,
+                "ledger_corrupt",
+            ),
+            (
+                ("job", "--token", token, "--item", "pr:8", "--opens-pr"),
+                "does-not-exist",
+                3,
+                "policy_unreadable",
+            ),
+            (
+                ("job", "--token", "wrong-token-123", "--item", "pr:8",
+                 "--opens-pr"),
+                "main",
+                1,
+                "lease_lost",
+            ),
+            (
+                ("job", "--token", token, "--item", "pr:8", "--opens-pr"),
+                "main",
+                3,
+                "ledger_corrupt",
+            ),
+        ):
+            proc, payload = h.run(*args, policy_ref=policy_ref)
+            assert proc.returncode == rc, (args, policy_ref, proc.stdout)
+            if rc == 1:
+                assert payload["reasons"] == [error], payload
+            else:
+                assert payload["error"] == error, payload
+            assert ledger_path.read_bytes() == ledger_bytes
+            assert state_path.read_bytes() == state_bytes
+
+    def test_round61_f61_3_unreadable_lock_falls_through_to_precedence(
+        self, tmp_path
+    ):
+        h, repo, main_sha = self._fixture(tmp_path / "lock")
+        token, _ = _begin(h)
+        lock_path = h.state_dir / "lock"
+        assert lock_path.exists()
+        lock_path.chmod(0)
+        try:
+            proc, payload = h.run(
+                "job", "--token", token, "--item", "pr:5", "--motion",
+                "backlog", "--title", "X", "--opens-pr",
+                policy_ref="does-not-exist",
+            )
+            assert proc.returncode == 3, (proc.stdout, proc.stderr)
+            assert payload["error"] == "policy_unreadable", payload
+            proc, payload = h.run(
+                "job", "--token", "wrong-token-123", "--item", "pr:5",
+                "--motion", "backlog", "--title", "X", "--opens-pr",
+            )
+            assert proc.returncode == 1, (proc.stdout, proc.stderr)
+            assert payload["reasons"] == ["lease_lost"], payload
+            proc, payload = h.run(
+                "job", "--token", token, "--item", "pr:5", "--motion",
+                "backlog", "--title", "X", "--opens-pr",
+            )
+            assert proc.returncode == 3, (proc.stdout, proc.stderr)
+            assert payload["error"] == "state_unwritable", payload
+        finally:
+            lock_path.chmod(0o600)
+
+    def test_round61_f61_3_pr_prefix_alignment_raw_startswith(self, tmp_path):
+        h, repo, main_sha = self._fixture(tmp_path / "prefix")
+        token, _ = _begin(h)
+        proc, payload = h.run(
+            "job", "--token", token, "--item", " pr:5 ", "--motion",
+            "backlog", "--title", "X", "--opens-pr",
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert payload["item_key"] == " pr:5 ", payload
+        assert payload["opens_pr"] is True, payload
+
+
+class TestRound61RemediationCli:
+    def _fixture(self, tmp_path, motions='["bugs", "backlog"]'):
+        policy = _policy_text(open_pr_cap=2, motions=motions)
+        repo, main_sha = _setup_repo(tmp_path, policy)
+        return Harness(tmp_path, repo, _state(main_sha))
+
+    def test_round61_f61_3_pr_item_without_state_dir_or_gh_raises_create_usage(
+        self, tmp_path
+    ):
+        create_detail = (
+            "--opens-pr cannot be used with a pr: item; "
+            "a PR-attached job opens no new PR"
+        )
+        policy = _policy_text(open_pr_cap=2, motions='["bugs", "backlog"]')
+        repo, main_sha = _setup_repo(tmp_path, policy)
+        home = tmp_path / "home"
+        home.mkdir()
+        h = Harness(
+            tmp_path, repo, _state(main_sha, fail_substrings=["repo view"])
+        )
+        h.env["HOME"] = str(home)
+        proc, payload = h.run(
+            "job", "--token", "tok", "--item", "pr:5", "--motion",
+            "backlog", "--title", "X", "--opens-pr",
+            state_dir=False, policy_ref=False,
+        )
+        assert proc.returncode == 2, (proc.stdout, proc.stderr)
+        assert payload["error"] == "usage", payload
+        assert payload["detail"] == create_detail, payload
+        assert h.gh_log() == [], h.gh_log()
+        assert not (home / ".claude").exists()
+
+        # With an origin remote, the lookup resolves via remote-URL identity
+        # and still makes no gh repo view call for this pure argument error.
+        repo2, main_sha2 = _setup_repo(tmp_path / "r2", policy)
+        _git(
+            repo2, "remote", "add", "origin",
+            "git@github.com:owner/repo.git",
+        )
+        h2 = Harness(
+            tmp_path / "h2", repo2,
+            _state(main_sha2, fail_substrings=["repo view"]),
+        )
+        h2.env["HOME"] = str(tmp_path / "home2")
+        (tmp_path / "home2").mkdir()
+        proc, payload = h2.run(
+            "job", "--token", "tok", "--item", "pr:5", "--motion",
+            "backlog", "--title", "X", "--opens-pr",
+            state_dir=False, policy_ref=False,
+        )
+        assert proc.returncode == 2, (proc.stdout, proc.stderr)
+        assert payload["error"] == "usage", payload
+        assert payload["detail"] == create_detail, payload
+        assert h2.gh_log() == [], h2.gh_log()
+
+    def test_round61_f61_3_corrupt_state_error_precedence(self, tmp_path):
+        h = self._fixture(tmp_path)
+        token, _ = _begin(h)
+        (h.state_dir / "ledger.jsonl").write_text(
+            "{not json\n", encoding="utf-8"
+        )
+        # policy is checked before lease/ledger.
+        proc, payload = h.run(
+            "job", "--token", token, "--item", "pr:5", "--opens-pr",
+            policy_ref="does-not-exist",
+        )
+        assert proc.returncode == 3, (proc.stdout, proc.stderr)
+        assert payload["error"] == "policy_unreadable", payload
+        # lease is checked before the ledger read.
+        proc, payload = h.run(
+            "job", "--token", "wrong-token-123", "--item", "pr:5",
+            "--opens-pr",
+        )
+        assert proc.returncode == 1, (proc.stdout, proc.stderr)
+        assert payload["reasons"] == ["lease_lost"], payload
+        # the readable policy + valid lease reaches the corrupt ledger.
+        proc, payload = h.run(
+            "job", "--token", token, "--item", "pr:5", "--opens-pr"
+        )
+        assert proc.returncode == 3, (proc.stdout, proc.stderr)
+        assert payload["error"] == "ledger_corrupt", payload
+
+    def test_round61_f61_3_unreadable_lock_error_precedence(self, tmp_path):
+        h = self._fixture(tmp_path)
+        token, _ = _begin(h)
+        lock = h.state_dir / "lock"
+        lock.unlink()
+        lock.symlink_to("lock")
+        proc, payload = h.run(
+            "job", "--token", token, "--item", "pr:5", "--opens-pr",
+            policy_ref="does-not-exist",
+        )
+        assert proc.returncode == 3, (proc.stdout, proc.stderr)
+        assert payload["error"] == "policy_unreadable", payload
+        proc, payload = h.run(
+            "job", "--token", "wrong-token-123", "--item", "pr:5",
+            "--opens-pr",
+        )
+        assert proc.returncode == 1, (proc.stdout, proc.stderr)
+        assert payload["reasons"] == ["lease_lost"], payload
+        proc, payload = h.run(
+            "job", "--token", token, "--item", "pr:5", "--opens-pr"
+        )
+        assert proc.returncode == 3, (proc.stdout, proc.stderr)
+        assert payload["error"] == "state_unwritable", payload
+
+    def test_round61_f61_3_readable_state_keeps_new60_ordering(self, tmp_path):
+        update_detail = (
+            "--opens-pr cannot be used when updating a PR-attached job; "
+            "a PR-attached job opens no new PR"
+        )
+        create_detail = (
+            "--opens-pr cannot be used with a pr: item; "
+            "a PR-attached job opens no new PR"
+        )
+        h = self._fixture(tmp_path)
+        token, _ = _begin(h)
+        proc, created = h.run(
+            "job", "--token", token, "--item", "pr:5", "--motion",
+            "backlog", "--title", "PR 5",
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert created["opens_pr"] is False
+        proc, payload = h.run(
+            "job", "--token", "wrong-token-123", "--item", "pr:5",
+            "--opens-pr",
+        )
+        assert proc.returncode == 1, (proc.stdout, proc.stderr)
+        assert payload["reasons"] == ["lease_lost"], payload
+        proc, payload = h.run(
+            "job", "--token", token, "--item", "pr:5", "--opens-pr",
+            policy_ref="does-not-exist",
+        )
+        assert proc.returncode == 3, (proc.stdout, proc.stderr)
+        assert payload["error"] == "policy_unreadable", payload
+        proc, payload = h.run(
+            "job", "--token", token, "--item", "pr:5", "--opens-pr"
+        )
+        assert proc.returncode == 2, (proc.stdout, proc.stderr)
+        assert payload["detail"] == update_detail, payload
+
+        h_create = self._fixture(tmp_path / "create")
+        token_create, _ = _begin(h_create)
+        proc, payload = h_create.run(
+            "job", "--token", token_create, "--item", "pr:5", "--motion",
+            "backlog", "--title", "X", "--opens-pr",
+            policy_ref="does-not-exist",
+        )
+        assert proc.returncode == 2, (proc.stdout, proc.stderr)
+        assert payload["detail"] == create_detail, payload
+        proc, created = h_create.run(
+            "job", "--token", token_create, "--item", "issue:1", "--motion",
+            "bugs", "--title", "Okay", "--opens-pr",
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert created["opens_pr"] is True, created
+
+    def test_round61_pr_prefix_consistency_with_raw_consumers(self, tmp_path):
+        create_detail = (
+            "--opens-pr cannot be used with a pr: item; "
+            "a PR-attached job opens no new PR"
+        )
+        h = self._fixture(tmp_path)
+        token, _ = _begin(h)
+        proc, payload = h.run(
+            "job", "--token", token, "--item", "pr:5", "--motion",
+            "backlog", "--title", "X", "--opens-pr",
+        )
+        assert proc.returncode == 2, (proc.stdout, proc.stderr)
+        assert payload["detail"] == create_detail, payload
+
+        h_spaced = self._fixture(tmp_path / "spaced")
+        token_s, _ = _begin(h_spaced)
+        proc, created = h_spaced.run(
+            "job", "--token", token_s, "--item", " pr:5 ", "--motion",
+            "backlog", "--title", "spaced", "--opens-pr",
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert created["item_key"] == " pr:5 ", created
+        assert created["opens_pr"] is True, created
+
+        h_update = self._fixture(tmp_path / "update")
+        token_u, _ = _begin(h_update)
+        proc, created = h_update.run(
+            "job", "--token", token_u, "--item", " pr:5 ", "--motion",
+            "backlog", "--title", "spaced",
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert created["opens_pr"] is False, created
+        proc, updated = h_update.run(
+            "job", "--token", token_u, "--item", " pr:5 ", "--opens-pr"
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert updated["opens_pr"] is True, updated

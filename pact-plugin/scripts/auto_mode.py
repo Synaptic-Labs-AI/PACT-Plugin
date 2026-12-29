@@ -1300,6 +1300,32 @@ def _state_root_for(ctx: "Context") -> Path:
     return _default_state_root_for(ctx)
 
 
+def _remote_state_root_for(ctx: "Context") -> Path | None:
+    """Resolve the state root from --state-dir or the origin URL without gh.
+
+    Used by the early pr: + --opens-pr argument check so a pure usage error
+    never invokes `gh repo view`. Returns None when the root cannot be derived
+    from the override or a recognized origin remote; callers then treat the
+    lookup as having no existing job rather than falling back to gh.
+    """
+    if ctx.state_dir_override is not None:
+        return ctx.state_dir_override
+    parsed = _parse_remote_url(_remote_url(ctx.repo))
+    if parsed is None:
+        return None
+    host, owner, name = parsed
+    try:
+        _validate_slug_segments(owner, name)
+    except FactError:
+        return None
+    host = host.lower()
+    owner = owner.lower()
+    name = name.lower()
+    if not HOST_RE.match(host):
+        return None
+    return get_auto_mode_dir() / host / owner / name
+
+
 def _lease_is_valid_shape(lease) -> bool:
     if not isinstance(lease, dict):
         return False
@@ -8393,15 +8419,20 @@ def _parse_yarn_content(text: str):
             integrity_match = re.match(r"^integrity\s+(.+)$", stripped)
             checksum_match = re.match(r"^checksum\s*:\s*(.+)$", stripped)
             hash_match = integrity_match or checksum_match
-            value = (
-                _strip_pnpm_quotes(hash_match.group(1))
-                if hash_match
-                else ""
+            raw_value = hash_match.group(1).strip() if hash_match else ""
+            value = _strip_pnpm_quotes(raw_value) if hash_match else ""
+            invalid_double_quoted = (
+                len(raw_value) >= 2
+                and raw_value[0] == '"'
+                and raw_value[-1] == '"'
+                and not _pnpm_double_quoted_escapes_ok(raw_value[1:-1])
             )
             if not value:
                 bad = True
             else:
                 state["hashes"].append(value)
+                if invalid_double_quoted:
+                    bad = True
             continue
         match = _YARN_VERSION_RE.match(stripped)
         if match is None:
@@ -9910,12 +9941,14 @@ def _pnpm_resolution_balance_ok(inner: str) -> bool:
             index = end
             continue
         if char == "#" and index > 0:
-            if text[index - 1] == " ":
-                if stack:
-                    return False
-                break
-            if stack and text[index - 1] in ("{", "[", ","):
+            previous = text[index - 1]
+            if stack and (
+                previous.isspace()
+                or previous in ("{", "[", ",", "]", "}")
+            ):
                 return False
+            if previous == " ":
+                break
         if char in "{[":
             if not stack:
                 flow_start = index
@@ -14139,21 +14172,32 @@ def cmd_job(ctx: Context, args):
     if (
         args.opens_pr is True
         and isinstance(args.item, str)
-        and args.item.strip().startswith("pr:")
+        and args.item.startswith("pr:")
     ):
-        early_root = ctx.state_root()
-        existing_pr_item = next(
-            (
-                job
-                for job in open_jobs(read_ledger(early_root))
-                if job.get("item_key") == args.item
-            ),
-            None,
-        )
-        if existing_pr_item is None:
+        early_root = _remote_state_root_for(ctx)
+        if early_root is None:
             raise UsageError(
                 "--opens-pr cannot be used with a pr: item; a PR-attached job opens no new PR"
             )
+        try:
+            early_ledger = read_ledger(early_root)
+        except FactError:
+            # A corrupt ledger or unreadable lock must not preempt the normal
+            # policy/lease error precedence.
+            early_ledger = None
+        if early_ledger is not None:
+            existing_pr_item = next(
+                (
+                    job
+                    for job in open_jobs(early_ledger)
+                    if job.get("item_key") == args.item
+                ),
+                None,
+            )
+            if existing_pr_item is None:
+                raise UsageError(
+                    "--opens-pr cannot be used with a pr: item; a PR-attached job opens no new PR"
+                )
     provided_base = None
     if args.base is not None:
         candidate = args.base.strip() if isinstance(args.base, str) else ""
