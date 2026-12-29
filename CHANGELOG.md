@@ -42,6 +42,7 @@ Claude Code can make a teammate deliver a report and end its run while the teamm
 - Orchestrator persona: before it acts on a report from a teammate whose task is still in progress, the lead reads the task file. If the teammate is waiting, the lead does not dispatch again, respawn, reject, complete the task or run `/PACT:imPACT` because of the report. It resolves the wait, and its message resumes the teammate.
 - Stall detection: a teammate whose run ended is not a stall while its task carries a live wait.
 - Tests: `tests/test_handback_during_wait_pins.py` compares each of these passages in full. It does not show how a live lead or teammate follows them.
+- Runbook: `tests/runbooks/non-tty-harness-probe.md` has a new section for checking in a real cloud session that PACT recognises a teammate when its turn ends, and that a restart shows no false notice. The automated tests use files built from a captured session, so they cannot show that.
 
 ### Why
 

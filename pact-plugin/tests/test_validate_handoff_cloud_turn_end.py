@@ -291,15 +291,17 @@ def _before_the_launch() -> str:
     return roster.iso(minutes_ago=10)
 
 
-def test_the_agent_itself_and_the_leads_watcher_are_not_its_jobs(tmp_path):
-    """The captured stop after the teachback was accepted: no job of its own."""
+@pytest.mark.parametrize("others, verdict", [
+    ([cloud.LEAD_WATCHER], "allow_flagged"), ([], "allow_no_job")], ids=["leads-watcher", "none"])
+def test_the_agent_itself_and_the_leads_watcher_are_not_its_jobs(tmp_path, others, verdict):
+    """The captured stops with no job of its own: during the work, and the last one."""
     world = _world(tmp_path, CELLS[CONFIRMED])
     world.add_task(3, NAME)
-    jobs = [cloud.own_entry(AGENT, TYPE), cloud.LEAD_WATCHER]
+    jobs = [cloud.own_entry(AGENT, TYPE), *others]
 
     assert only_decision(run(world, _stop(world, jobs=jobs))) == SUPPRESS
-    assert _traces(world) == [("teammate", "allow_flagged", [])]
-    assert [t["running"] for t in world.traces(LEAD_SID)] == [1], "only a shell is counted"
+    assert _traces(world) == [("teammate", verdict, [])]
+    assert [t["running"] for t in world.traces(LEAD_SID)] == [len(others)], "only a shell is counted"
 
 
 @pytest.mark.parametrize("status, wait, blocked", [

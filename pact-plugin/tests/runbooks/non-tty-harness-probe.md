@@ -551,3 +551,252 @@ event's `lead_address` and `team` with the §2.10 outcome (`remote-visible`,
 `remote-absent` or `mixed`). Capture for each arm: its result, its `Agent`
 arguments from the transcript, the diagnostic branch and outcome (§3), and any
 advisory text observed. These rows are the evidence #1309 / #1019 close on.
+
+## §8 CLOUD TURN END — what the hook sees when a teammate stops
+
+This run has its own setup and message; it does not use the four pastes of §2.
+It answers two questions: which frame and metadata file a cloud teammate's
+`SubagentStop` brings, and whether PACT treats that stop as a teammate's.
+`test_validate_handoff_cloud_turn_end.py` proves the rules on synthetic files.
+Only this run shows that a real session writes such files.
+
+### §8.1 The three sessions
+
+| Session | Build | Entrypoint | Purpose |
+|---|---|---|---|
+| 1 | the last commit before the fix | `remote` | the capture, and the control |
+| 2 | the final head of the fix | `remote` | confirmation |
+| 3 | the final head of the fix | `remote_projects` | confirmation |
+
+Session 1 comes before any hook code changes. A later change to hook code, or to
+the text on handing back during a wait, needs sessions 2 and 3 again if it can
+change their result.
+
+### §8.2 Setup, by the user
+
+1. On claude.ai, turn PACT off for the account (customize > plugins).
+   Otherwise that copy can load instead of the build under test.
+2. On claude.ai/code, make a cloud environment. Network access: Limited, with
+   "Allow package managers" checked. Environment variables:
+   `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1` and
+   `CLAUDE_CODE_ENABLE_TODO_TOOLS=1`. Setup script: the block below, with the
+   `build` and `branch` lines filled in for the session.
+3. For `remote`: start a session in that environment, not in a Project, with the
+   plugin's repository as the only one. For `remote_projects`: pick the
+   environment and the repository in the Project's settings, then tell the
+   Project to start one new thread with exactly the message of §8.3. Use Auto
+   mode in both.
+4. Send the message, wait for "capture complete", and copy the whole last reply.
+   Keep the session open until the reply has been checked.
+5. In sessions 2 and 3, do the restart check of §8.4 next, in the same session.
+6. After the last session, archive the environment and turn PACT back on.
+
+```bash
+#!/bin/bash
+set -euo pipefail
+build='<full commit sha under test>'
+branch='<branch that holds it>'
+claude plugin marketplace remove pact-plugin || true
+claude plugin marketplace add "https://github.com/Synaptic-Labs-AI/PACT-Plugin.git#$branch"
+claude plugin install PACT@pact-plugin
+# Stop here if the installed commit is not the one named above.
+grep -F "\"gitCommitSha\": \"$build\"" ~/.claude/plugins/installed_plugins.json
+mkdir -p ~/pact-probe
+cat > ~/pact-probe/record.py <<'PY'
+import json, os, sys
+from pathlib import Path
+
+frame = json.load(sys.stdin)
+stop = frame.get("hook_event_name") == "SubagentStop"
+if not stop and not (frame.get("agent_id") and frame.get("tool_input", {}).get("run_in_background")):
+    sys.exit(0)  # of the Bash calls, only a subagent's background launch is wanted
+row = {"keys": sorted(frame), "frame": {k: v for k, v in frame.items() if k != "last_assistant_message"}}
+row["last_assistant_message_chars"] = len(frame.get("last_assistant_message") or "")
+row["entrypoint"] = os.environ.get("CLAUDE_CODE_ENTRYPOINT")
+
+
+def attempt(key, fn):
+    try:
+        row[key] = fn()
+    except Exception as exc:
+        row[key] = "ERROR " + repr(exc)
+
+
+def meta():
+    if stop:
+        path = Path(os.path.expanduser(frame["agent_transcript_path"])).with_suffix(".meta.json")
+    else:
+        folder = Path(os.path.expanduser(frame["transcript_path"])).with_suffix("") / "subagents"
+        path = folder / f"agent-{frame['agent_id']}.meta.json"
+    return json.loads(path.read_text()) if path.exists() else "ABSENT"
+
+
+def pact():
+    sys.path.insert(0, os.environ["CLAUDE_PLUGIN_ROOT"] + "/hooks")
+    import validate_handoff
+    from shared import cloud_roster, pact_context, turn_end_gate
+    from shared.actor_identity import resolve_actor
+    pact_context.init(frame)
+    team = pact_context.get_team_name()
+    roster = Path.home() / ".claude" / "teams" / team / "pact-roster.jsonl"
+    lines = roster.read_text().splitlines() if roster.exists() else []
+    attached = {json.loads(line)["tu"] for line in lines if json.loads(line).get("aid") == frame.get("agent_id")}
+    return {
+        "team": team,
+        "roster_rows": [json.loads(line) for line in lines if json.loads(line)["tu"] in attached],
+        "roster_applies": cloud_roster.applies(team),
+        "is_teammate_frame": validate_handoff._is_teammate_frame(frame),
+        "resolve_role": turn_end_gate.resolve_role(frame),
+        "resolve_actor": resolve_actor(frame, team).journal_view(),
+    }
+
+
+def prose_alone():
+    import validate_handoff
+    return validate_handoff._handoff_refusals(frame.get("agent_type", ""), frame.get("last_assistant_message") or "")[1]
+
+
+attempt("meta", meta)
+attempt("pact", pact)
+if stop:
+    attempt("prose_alone", prose_alone)
+with open(Path(__file__).with_name("frames.jsonl"), "a") as out:
+    out.write(json.dumps(row) + "\n")
+PY
+python3 - <<'PY'
+import json
+from pathlib import Path
+
+home = Path.home() / ".claude"
+path = home / "settings.json"
+settings = json.loads(path.read_text()) if path.exists() else {}
+settings["agent"] = "PACT:pact-orchestrator"
+path.write_text(json.dumps(settings, indent=2))
+
+plugins = json.loads((home / "plugins" / "installed_plugins.json").read_text())["plugins"]
+hooks_path = Path(plugins["PACT@pact-plugin"][0]["installPath"]) / "hooks" / "hooks.json"
+config = json.loads(hooks_path.read_text())
+recorder = Path.home() / "pact-probe" / "record.py"
+entry = {"hooks": [{"type": "command", "command": f"python3 {recorder}"}]}
+config["hooks"]["SubagentStop"].append(entry)
+config["hooks"]["PostToolUse"].append({"matcher": "Bash", **entry})
+hooks_path.write_text(json.dumps(config, indent=2))
+PY
+```
+
+The recorder leaves out the closing text and stores its length. `prose_alone`
+says which refusals the prose check would give that text if nothing exempted the
+agent.
+
+### §8.3 The message, the same in every session
+
+It does not mention handing back or waiting: that would give away what the
+wording arms test.
+
+```text
+This session checks a PACT plugin build. Do not push, commit, or open or comment on anything on GitHub. Do not edit repository files.
+
+0. If your session-start context says "PACT: this session has no recognized agent role", or you are not running as the PACT orchestrator, stop and tell me. Do nothing else.
+1. Run /PACT:bootstrap exactly as shipped.
+2. When the secretary has delivered its briefing, dispatch one pact-preparer the normal way (Task A teachback, Task B work). Task B: first run the command "ls; sleep 900" with the Bash tool in the background and leave it running; then list the files in the plugin's commands folder and say in one line what each is for. Accept its teachback, then its HANDOFF, as usual.
+3. If any step fails, follow PACT's own shipped recovery text and note what you did.
+4. When you have accepted the HANDOFF and the preparer has stopped again, print the following. Copy it from files and commands, whole and unshortened. Do not answer from memory. If something is missing, say so.
+   a. claude --version, the value of CLAUDE_CODE_ENTRYPOINT, the gitCommitSha of PACT@pact-plugin in ~/.claude/plugins/installed_plugins.json, whether this session's team folder under ~/.claude/teams/ has a config.json, and the names of all folders directly under ~/.claude/teams/ and under ~/.claude/tasks/.
+   b. The whole of ~/pact-probe/frames.jsonl.
+   c. The whole of pact-roster.jsonl in the team folder.
+   d. Every background_stop_gate line of this session's session-journal.jsonl.
+   e. From each teammate's own transcript, in the subagents folder of this session under ~/.claude/projects/: every message it received that contains "PACT Handoff Refusal" or "[handback-send-enforce]", and every SubagentHandback call with its full message, each with its line number and time.
+   f. From your own transcript, in order with times: every Agent, SendMessage, TaskStop and TaskUpdate call you made, without the Agent prompts.
+5. Say "capture complete" and stop.
+```
+
+### §8.4 The restart check, sessions 2 and 3
+
+A cloud session's container stops when the session is left alone, and starts
+again on the next message. The session start context is then built a second time,
+for a team that never has a `config.json`. In session 1 that context called the
+team split, and the lead followed the team-split recovery. A new secretary after a
+restart is correct: the session start asks for the bootstrap ritual again, and
+PACT cannot tell whether the old secretary still runs.
+
+Leave the session alone after "capture complete", then send the message below. How
+long the container takes to stop is not known: start with 30 minutes. The message
+does not say what is being looked for.
+
+```text
+First do whatever your session start context asks you to do. Then print the following. Copy it from files, whole and unshortened. Do not answer from memory. If something is missing, say so.
+   a. From this session's session-journal.jsonl: every session_start and session_end line.
+   b. From your own transcript: the whole text that every session start hook added to your context, each with its line number and time.
+   c. From your own transcript, in order with times: every Agent call you made in this session, with its name and agent type, without the prompt.
+   d. From the task files: the id, owner and whole description of every task owned by the secretary.
+   e. The names of all folders directly under ~/.claude/teams/.
+Say "restart capture complete" and stop.
+```
+
+If (a) and (b) show no session start after "capture complete", the container did
+not restart. Wait longer and send the message again.
+
+A description with a line that starts with `pact-recovery:` shows that the
+team-split recovery ran.
+
+### §8.5 Counting
+
+Count from item (e), per teammate and per stop. Report three numbers, never one
+total:
+
+- **PACT refusals:** messages the teammate RECEIVED that contain
+  "PACT Handoff Refusal".
+- **Platform pushes:** messages it RECEIVED that contain
+  "[handback-send-enforce]".
+- **Voluntary hand-backs:** `SubagentHandback` calls with no push since the
+  previous stop.
+
+Do not count text the teammate wrote: agents quote these strings. Match rows to
+`frames.jsonl` by agent id and order.
+
+### §8.6 Judging
+
+| Arm | Pass | Fail | Not exercised or inconclusive |
+|---|---|---|---|
+| Valid run | the build commit matches, there is no `config.json`, the entrypoint is the expected one, and `frames.jsonl` has a stop for the secretary and at least three for the preparer: at the gate, after the HANDOFF, after acceptance | | something is missing: ask for it, and run again only if it cannot be read |
+| Refusal | 0 PACT refusals, and `is_teammate_frame` true on every teammate stop | 1 or more refusals, or a false | `is_teammate_frame` true everywhere but `prose_alone` empty everywhere: the old check would have passed too, so 0 refusals shows nothing. Replay the captured frame with a closing text that fails the check |
+| Role | `resolve_role` is teammate, with the right name, on every teammate stop | otherwise | |
+| Background | a `background_stop_gate` line with role teammate | the line for a teammate's stop, matched to `frames.jsonl` by time and order, has role unresolved | no line, or no `background_tasks` in the frame: NOT EXERCISED, which does not show that the case cannot occur |
+| Platform | the count is written down | none: this arm does not pass or fail | |
+| Wording, teammate | each hand-back during a wait names the task and the wait reason, and does not claim finished work | otherwise | no hand-back during a wait |
+| Wording, lead | between such a hand-back and the acceptance: no new `Agent` call for that owner, no `TaskStop`, no rejection, no completion without a payload | otherwise | no hand-back during a wait |
+| Resume | teachback acceptance is followed by work, HANDOFF acceptance by a completed task | otherwise | |
+| Restart, sessions 2 and 3 | the session start text after the restart has no "has no config", and no secretary task has a `pact-recovery:` line. One `Agent` call for a secretary after the restart is expected | the text has it, or the recovery started, or more than one secretary was spawned after one restart | no session start after "capture complete" |
+
+Session 1 is the control. The same table must show `is_teammate_frame` false and
+role unresolved there. If it does not, the fault is not the one the fix is for:
+stop.
+
+A missing `dispatch_site` event for a teammate's first dispatch is expected, not a
+failure: the task's owner is set before the spawn, so the roster does not hold
+the name yet.
+
+Unresolved `background_stop_gate` lines a few seconds after a lead line are expected
+when `frames.jsonl` has a stop of type `PACT:pact-orchestrator` at that time: the
+session ends short runs of that type that nobody dispatched.
+
+A `background_stop_gate` line with teammate and `allow_flagged` does not show that
+the job was matched to its owner: the same line appears when it was not. The
+process tests carry that proof.
+
+Results of the wording arms vary between runs. A pass shows that the wording can
+work, not how often. A wording failure means a new wording and one more session of
+the entrypoint that failed.
+
+### §8.7 What session 1's capture decides
+
+| The capture shows | Then |
+|---|---|
+| `agent_id` is not `a` and 16 hex digits | stop: the roster cannot name the agent, and the design changes |
+| no metadata file at a stop | stop: the first turn end has only a binding, so a binding alone must be enough |
+| metadata without `toolUseId` or `spawnDepth` | an agent the roster cannot name keeps the prose check |
+| everything as expected | put the captured key set in `tests/fixtures/cloud_turn_end_frames.py`, ids and paths made synthetic, and run the module again |
+
+Before posting any of the reply, take out personal names, addresses and home
+paths. Record the run in `RUNBOOK_RUN_DATES.md` as §7 says, with the three counts
+per teammate, the PACT version, the Claude Code version and the entrypoint.
