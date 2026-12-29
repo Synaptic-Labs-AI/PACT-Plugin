@@ -411,7 +411,7 @@ def test_only_a_teammate_gets_the_launch_advisory(tmp_path, name, advised):
 
 
 @pytest.mark.parametrize("name, opening", [
-    (BOUND, "As a teammate,"),
+    (BOUND, "As an in-process or cloud teammate,"),
     ("09-unnamed-no-roster-row", "As an Agent-tool subagent,"),
 ], ids=["teammate", "unnamed"])
 def test_the_filler_wait_advice_fits_the_agent(tmp_path, name, opening):

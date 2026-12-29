@@ -1,11 +1,11 @@
 """Pins for the stall layers' wording about whether a job is still running.
 
 Location: pact-plugin/tests/test_stall_layer_wording.py
-Summary: the launch advisory says nothing wakes "a teammate", local or cloud, and
+Summary: the launch advisory says nothing wakes "an in-process or cloud teammate", and
          the Layer 2 advisory and Layer 3 surface no longer call a launched job
          "outstanding", since it may already have finished. The launch advisory
-         need not name a mode: the gate does not send it to a separate-process
-         (tmux) teammate, which its own job does wake.
+         names the two kinds it is true for: a separate-process (tmux) teammate
+         is woken by its own job, and the gate does not send it the advisory.
 Used by: the suite. Path setup is conftest-owned.
 
 Both arms are REVERT PROOFS: each fails against the texts as they were before.
@@ -18,9 +18,9 @@ def test_the_launch_advisory_scopes_nothing_wakes_you_to_a_teammate():
     import wait_filler_gate
 
     text = wait_filler_gate._BACKGROUND_ADVISORY
-    assert "As a teammate, NOTHING WILL WAKE YOU when it finishes" in text
+    assert "As an in-process or cloud teammate, NOTHING WILL WAKE YOU when it finishes" in text
     assert "default" not in text.lower(), (
-        "no teammate mode is the default everywhere; scope by role"
+        "no teammate mode is the default everywhere; name the kinds"
     )
 
 

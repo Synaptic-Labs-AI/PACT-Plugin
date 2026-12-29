@@ -353,7 +353,7 @@ OUTLET = {
     },
     "in_process": {
         "preamble": (
-            "As a teammate, a background watcher's completion "
+            "As an in-process or cloud teammate, a background watcher's completion "
             "will NOT wake you — the lead's message will."
         ),
         "resolver": "`lead`",
@@ -818,8 +818,8 @@ def _escalate_verdict(input_data, normalized, turn, base=None):
 # is the decision it addresses. It is advice, not enforcement: nothing
 # downstream may assume the agent acted on it.
 _BACKGROUND_ADVISORY = (
-    "This Bash call runs in the background. As a teammate, "
-    "NOTHING WILL WAKE YOU when it "
+    "This Bash call runs in the background. As an in-process or cloud "
+    "teammate, NOTHING WILL WAKE YOU when it "
     "finishes — the result waits for you to collect it. Before you end this "
     "turn, either collect the result or SET metadata.intentional_wait on "
     "every task the wait covers, naming what you are waiting for. "
