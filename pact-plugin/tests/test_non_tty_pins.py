@@ -131,6 +131,12 @@ _CALL_SIGN = re.compile(rf"""
     | {_WORD_PARAMETER}(?: = | :\s*(?:["'{{<]|\.\.\.) | :[^,]*,\s*{_WORD_PARAMETER}: )
     """, re.VERBOSE)
 _COLD_REVIEWER = ("commands/peer-review.md", 'description="Cold diff-only review"')
+# The lead's sentence for a task folder that has another name than the team.
+_TASK_FOLDER_RULE = (
+    "When {config_dir}/tasks/ has no folder named {team_name}, use the session id, which is the "
+    "last path segment of {session_dir}, in place of this session's team name in every tasks/ path, "
+    "here and in every other PACT text."
+)
 # The persona's MANDATORY template: a shape with elided values, pinned whole.
 _PERSONA_TEMPLATE = (
     "agents/pact-orchestrator.md",
@@ -982,6 +988,14 @@ def test_a_failed_pin_shows_where_the_text_parts(text, shown):
      "If you stop the secretary outside /PACT:refresh, /PACT:pause and /PACT:wrap-up and work goes "
      "on, spawn it again at once, without the journal check, with steps 1 to 3 of /PACT:bootstrap "
      "Step 2, before any message to that name."),
+    # The task folder can be named for the session id.
+    ("agents/pact-orchestrator.md", _TASK_FOLDER_RULE),
+    ("protocols/pact-state-recovery.md", _TASK_FOLDER_RULE),
+    ("skills/pact-agent-teams/SKILL.md",
+     "read it from pact-session-context.json (team_name field). When tasks/ has no folder of that "
+     "name, use the session_id field of the same file in its place in every tasks/ path, here and "
+     "in every other PACT text. If you have no such file, or tasks/ has neither folder, ask the "
+     "team-lead for the folder's path."),
     ("commands/pause.md",
      "If this block fails, run it once more; a second copy of the event does no harm. Then stop the "
      "teammates, whether or not the block succeeded. For each active teammate:"),

@@ -67,7 +67,7 @@ team-lead to relay this information:
 cat "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/tasks/{team_name}/{taskId}.json" | jq .metadata.<key>
 ```
 
-The `{team_name}` segment is the realigned team name — read it from `pact-session-context.json` (`team_name` field).
+The `{team_name}` segment is the realigned team name — read it from `pact-session-context.json` (`team_name` field). When `tasks/` has no folder of that name, use the `session_id` field of the same file in its place in every `tasks/` path, here and in every other PACT text. If you have no such file, or `tasks/` has neither folder, ask the team-lead for the folder's path.
 
 Common chain-reads:
 - **Coders** → read architect's task for design decisions and interface contracts
