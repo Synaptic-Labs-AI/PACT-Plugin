@@ -959,7 +959,7 @@ def test_a_failed_pin_shows_where_the_text_parts(text, shown):
     ("agents/pact-orchestrator.md",
      "Re-invoke Skill(\"PACT:bootstrap\") when: - The session has just resumed, with claude "
      "--resume or after a cloud container restart, or /PACT:refresh or /PACT:pause has stopped "
-     "your teammates and work goes on. The first run after either also respawns the secretary. "
+     "your teammates and work goes on. The first run after any of these also respawns the secretary. "
      "- The team config"),
     ("agents/pact-orchestrator.md",
      "In a cloud session, a teammate follows every rule for an in-process teammate, in this file "
