@@ -111,9 +111,16 @@ The timestamp (`ts`) is set automatically by `make_event()`.
 
 ### 6. Shut Down Teammates
 
-Shut down each active teammate **by name**, staggered 1 teammate per turn. `TaskStop("{teammate_name}")` is the termination primitive and the only call this loop makes: do NOT send a `shutdown_request` first.
+Shut down each active teammate **by name**, staggered 1 teammate per turn, the secretary last. `TaskStop("{teammate_name}")` is the termination primitive and the only call this loop makes: do NOT send a `shutdown_request` first.
 
-Before the first stop, record it, so that `/PACT:bootstrap` respawns the secretary if work goes on:
+```
+For each active teammate except the secretary:
+  TaskStop("{teammate_name}")
+```
+
+Treat a `TaskStop` not-found / already-exited error as already-stopped success and CONTINUE the loop — never abort mid-iteration; an abort strands later teammates unstopped.
+
+The secretary must have completed consolidation tasks (steps 1 and 3) before it is stopped. Stop it last. Just before that, record its stop, also when it is no longer running, so that `/PACT:bootstrap` respawns it if work goes on:
 
 ```bash
 python3 "{plugin_root}/hooks/shared/session_journal.py" write \
@@ -125,16 +132,7 @@ python3 -I "{plugin_root}/hooks/shared/session_journal.py" verify-last --stdin <
 JSON
 ```
 
-If this block fails, run it once more; a second copy of the event does no harm. Then stop the teammates, whether or not the block succeeded. If it failed twice and work goes on after the stop, spawn the secretary again without the journal check, with steps 1 to 3 of `/PACT:bootstrap` Step 2, before any message to that name.
-
-```
-For each active teammate:
-  TaskStop("{teammate_name}")
-```
-
-Treat a `TaskStop` not-found / already-exited error as already-stopped success and CONTINUE the loop — never abort mid-iteration; an abort strands later teammates unstopped.
-
-The secretary must have completed consolidation tasks (steps 1 and 3) before it is stopped.
+If this block fails, run it once more; a second copy of the event does no harm. Then stop the secretary at once with `TaskStop("secretary")`, whether or not the block succeeded; a not-found error counts as stopped. If it failed twice and work goes on after the stop, spawn the secretary again without the journal check, with steps 1 to 3 of `/PACT:bootstrap` Step 2, before any message to that name.
 
 EXPECTED post-state: each stop removes that member's roster entry — the config FILE and the team IDENTITY survive; a lead-only roster is the correct post-pause state, not corruption. Do NOT add a synchronous confirmation step — verify by a disk re-read of the team config, or simply proceed. Do NOT message a stopped teammate: a send resurrects its stale transcript and re-adds the member. If work goes on, run `/PACT:bootstrap` first. Do NOT delete the team — it will be garbage-collected or reused on resume.
 

@@ -965,7 +965,7 @@ def test_a_failed_pin_shows_where_the_text_parts(text, shown):
     ("agents/pact-orchestrator.md",
      "Re-invoke Skill(\"PACT:bootstrap\") when: - The session has just resumed, with claude "
      "--resume or after a cloud container restart, or /PACT:refresh, /PACT:pause or the "
-     "end-session step of /PACT:wrap-up has stopped your teammates and work goes on. The first run after any of these also respawns the secretary. "
+     "end-session step of /PACT:wrap-up has stopped the secretary and work goes on. The first run after any of these also respawns the secretary. "
      "- The team config"),
     ("agents/pact-orchestrator.md",
      "investigate before retrying. A spawn that drew only a warning has started, unless the "
@@ -994,8 +994,8 @@ def test_a_failed_pin_shows_where_the_text_parts(text, shown):
      "secretary again without the journal check, with steps 1 to 3 of /PACT:bootstrap Step 2, "
      "before any message to that name."),
     ("protocols/pact-state-recovery.md",
-     "Written just before the lead stops the teammates: the next /PACT:bootstrap in this session "
-     "respawns the secretary"),
+     "Written just before the lead stops the secretary, after the other teammates: the next "
+     "/PACT:bootstrap in this session respawns it"),
     # The task folder can be named for the session id.
     ("agents/pact-orchestrator.md", _TASK_FOLDER_RULE),
     ("protocols/pact-state-recovery.md", _TASK_FOLDER_RULE),
@@ -1004,16 +1004,6 @@ def test_a_failed_pin_shows_where_the_text_parts(text, shown):
      "name, use the session_id field of the same file in its place in every tasks/ path, here and "
      "in every other PACT text. If you have no such file, or tasks/ has neither folder, ask the "
      "team-lead for the folder's path."),
-    ("commands/pause.md",
-     "If this block fails, run it once more; a second copy of the event does no harm. Then stop the "
-     "teammates, whether or not the block succeeded. If it failed twice and work goes on after the "
-     "stop, spawn the secretary again without the journal check, with steps 1 to 3 of "
-     "/PACT:bootstrap Step 2, before any message to that name. For each active teammate:"),
-    ("commands/wrap-up.md",
-     "If this block fails, run it once more; a second copy of the event does no harm. Then stop the "
-     "teammates, whether or not the block succeeded. If it failed twice and work goes on after the "
-     "stop, spawn the secretary again without the journal check, with steps 1 to 3 of "
-     "/PACT:bootstrap Step 2, before any message to that name. For each active teammate:"),
     ("commands/pause.md",
      "Do NOT message a stopped teammate: a send resurrects its stale transcript and re-adds the "
      "member. If work goes on, run /PACT:bootstrap first."),
@@ -1078,29 +1068,50 @@ def test_a_failed_pin_shows_where_the_text_parts(text, shown):
      "Run sync when a harvest dispatch or any team-lead request carries the sentence Then "
      "propagate the store into the Working Memory block., once, after your last store write, and "
      "report its sync_status to the team-lead. Without that sentence, do not run sync"),
-    ("commands/wrap-up.md",
-     "Run this **only** on the end-session branch. Shut down each active teammate **by name**, "
-     "staggered 1 teammate per turn, the secretary last and only as the cases for it below "
-     "say. Before the first stop, record it, so that /PACT:bootstrap respawns the secretary if "
-     "work goes on:"),
+    # The secretary is stopped last, and its stop is recorded just before it.
     ("commands/pause.md",
-     "do NOT send a shutdown_request first. Before the first stop, record it, so that "
-     "/PACT:bootstrap respawns the secretary if work goes on:"),
+     "Shut down each active teammate **by name**, staggered 1 teammate per turn, the "
+     'secretary last. TaskStop("{teammate_name}") is the termination primitive and the only '
+     "call this loop makes: do NOT send a shutdown_request first. For each active teammate "
+     'except the secretary: TaskStop("{teammate_name}") Treat a TaskStop not-found / '
+     "already-exited error as already-stopped success and CONTINUE the loop — never abort "
+     "mid-iteration; an abort strands later teammates unstopped. The secretary must have "
+     "completed consolidation tasks (steps 1 and 3) before it is stopped. Stop it last. Just "
+     "before that, record its stop, also when it is no longer running, so that "
+     "/PACT:bootstrap respawns it if work goes on:"),
+    ("commands/pause.md",
+     "If this block fails, run it once more; a second copy of the event does no harm. Then "
+     'stop the secretary at once with TaskStop("secretary"), whether or not the block '
+     "succeeded; a not-found error counts as stopped. If it failed twice and work goes on "
+     "after the stop, spawn the secretary again without the journal check, with steps 1 to 3 "
+     "of /PACT:bootstrap Step 2, before any message to that name."),
     ("commands/wrap-up.md",
-     "The secretary is included in the loop. Stop it LAST. Take the first case that applies: - It "
-     "is no longer running (an idle teammate is still running): there is nothing to stop, and you "
-     "send no reminder. If step 6 sent it a propagate request and it did not report the "
-     "sync_status of the sync that request asked for, tell the user that the Working Memory block "
-     "may not be updated. - Step 6 sent it no propagate request, or it has reported the "
-     "sync_status of the sync that request asked for: stop it. A sync_status it reported before "
-     "the request does not count. - Step 6 sent it a propagate request, and that report has not "
-     "come: send it one reminder and end your turn. In your next turn, stop it; if the report has "
-     "still not come, also tell the user that the Working Memory block may not be updated. If the "
-     "user goes on with work instead, let that sync finish first: stop the secretary and run "
-     "/PACT:bootstrap only when the report has come or the secretary has gone idle. **If "
-     "step 5 took its cannot-confirm branch**, the secretary may still be mid-harvest: stop it "
-     "all the same, and say so in the report, so an undrained journal is visible rather than "
-     "silent. EXPECTED post-state:"),
+     "Run this **only** on the end-session branch. Shut down each active teammate **by "
+     "name**, staggered 1 teammate per turn, the secretary last and only as the cases for it "
+     'below say. For each active teammate except the secretary: TaskStop("{teammate_name}") '
+     "Treat a TaskStop not-found / already-exited error as already-stopped success and "
+     "CONTINUE the loop — never abort mid-iteration; an abort strands later teammates "
+     "unstopped. Then the secretary. Take the first case that applies: - It is no longer "
+     "running (an idle teammate is still running): send no reminder, and record its stop as "
+     "below. If step 6 sent it a propagate request and it did not report the sync_status of "
+     "the sync that request asked for, tell the user that the Working Memory block may not "
+     "be updated. - Step 6 sent it no propagate request, or it has reported the sync_status "
+     "of the sync that request asked for: stop it as below. A sync_status it reported before "
+     "the request does not count. - Step 6 sent it a propagate request, and that report has "
+     "not come: send it one reminder and end your turn. In your next turn, stop it as below; "
+     "if the report has still not come, also tell the user that the Working Memory block may "
+     "not be updated. If the user goes on with work instead, do not stop it: it still runs "
+     "and needs no respawn. **If step 5 took its cannot-confirm branch**, the secretary may "
+     "still be mid-harvest: stop it all the same, and say so in the report, so an undrained "
+     "journal is visible rather than silent. Just before you stop the secretary, record its "
+     "stop, also when it is no longer running, so that /PACT:bootstrap respawns it if work "
+     "goes on:"),
+    ("commands/wrap-up.md",
+     "If this block fails, run it once more; a second copy of the event does no harm. Then "
+     'stop the secretary at once with TaskStop("secretary"), whether or not the block '
+     "succeeded; a not-found error counts as stopped. If it failed twice and work goes on "
+     "after the stop, spawn the secretary again without the journal check, with steps 1 to 3 "
+     "of /PACT:bootstrap Step 2, before any message to that name."),
     ("protocols/pact-state-recovery.md",
      "Then spawn the secretary with bootstrap Step 2's Agent call, as every spawn of the "
      "secretary in this item does. If this first spawn succeeds and a realign notice follows, "
@@ -1440,7 +1451,7 @@ def test_the_resume_check_reads_what_the_hooks_write(tmp_path, monkeypatch, has_
         return check()
 
     def stop(command: str) -> str:
-        """The block that the command runs just before it stops the teammates."""
+        """The block that the command runs just before it stops the secretary."""
         block, = (b for b in re.findall(r"```bash\n(.*?)```", _read(_PLUGIN_ROOT / command), re.S)
                   if "teammates_stopped" in b)
         block = block.replace("{plugin_root}", str(_PLUGIN_ROOT)).replace(

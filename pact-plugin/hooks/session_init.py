@@ -166,7 +166,6 @@ from shared.session_resume import (
     check_resumption_context,
     check_resume_state,
     has_unspent_refresh,
-    secretary_was_stopped,
     record_team_realign,
 )
 from shared.stale_session import session_block_rows
@@ -2408,12 +2407,10 @@ def main():
                 # session_refreshed event means /PACT:refresh stopped the
                 # teammates before this compact — a SendMessage to a stopped
                 # teammate's name silently RESUMES its stale pre-refresh
-                # transcript, so the "Re-engage secretary" instruction must
-                # be suppressed until bootstrap respawns it. The FULL refresh
+                # transcript, so the message to the secretary must be
+                # suppressed until bootstrap respawns it. The FULL refresh
                 # prompt comes only from check_resume_state at step 8; this
-                # signal adjusts wording. When False, every byte below is
-                # identical to the non-refresh-aware text (fail-safe default
-                # — a non-lead or errored read keeps today's wording).
+                # signal adjusts wording. An errored read counts as no refresh.
                 refresh_pending = frame_is_lead and has_unspent_refresh(session_dir)
                 if refresh_pending:
                     _secretary_clause = (
@@ -2427,26 +2424,15 @@ def main():
                         f'`{plugin_root}/commands/bootstrap.md`' if plugin_root
                         else "the PACT plugin's `commands/bootstrap.md`"
                     )
-                    # None, a journal that settles nothing, keeps the condition.
-                    _stopped = secretary_was_stopped(session_dir) if frame_is_lead else None
-                    if _stopped:
-                        _secretary_clause = (
-                            "The teammates were stopped by /PACT:pause or /PACT:wrap-up, and "
-                            "the secretary has not been spawned again. Do NOT message it or any "
-                            "other stopped teammate (a send RESUMES its stale transcript). "
-                            f"If work goes on, first read {_bootstrap_file} and follow Step 2 "
-                            "to spawn the secretary again."
-                        )
-                    else:
-                        _secretary_clause = (
-                            "Re-engage secretary: SendMessage(to='secretary', "
-                            "message='Post-compaction: deliver session briefing with current state.')."
-                        )
-                        if _stopped is None:
-                            _secretary_clause += (
-                                " If /PACT:pause or the end-session step of /PACT:wrap-up "
-                                f"stopped it, first read {_bootstrap_file} and follow Step 2 instead."
-                            )
+                    # Step 2 alone decides between reuse and respawn. The hook
+                    # does not read the journal for it: two readers can differ.
+                    _secretary_clause = (
+                        f"If work goes on, first read {_bootstrap_file}, run the journal "
+                        "check of Step 2 and do what it decides, before any message to the "
+                        "secretary. Only when it decides to reuse the secretary, re-engage "
+                        "it: SendMessage(to='secretary', "
+                        "message='Post-compaction: deliver session briefing with current state.')."
+                    )
                 # The compact-summary path is single-use: the secretary ARCHIVES
                 # it after processing, so a lead that reads even slightly later
                 # finds nothing there. Naming only the canonical path sends the

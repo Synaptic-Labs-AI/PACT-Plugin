@@ -345,7 +345,7 @@ _REQUIRED_FIELDS_BY_TYPE: dict[str, dict[str, type]] = {
         "pause_ts": str,
     },
     # commands/pause.md and commands/wrap-up.md (end-session step only) write
-    # teammates_stopped just before they stop the teammates. No fields: the lead's
+    # teammates_stopped just before they stop the secretary, last. No fields: the lead's
     # secretary check in commands/bootstrap.md reads only that it is the last
     # relevant line. It is separate from session_paused and session_end because
     # wrap-up writes those also when the teammates keep running.

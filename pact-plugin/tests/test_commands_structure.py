@@ -87,6 +87,11 @@ def _shipped_population(relative_dir, pattern=None):
 # pause.md, refresh.md and wrap-up.md; a future edit that breaks that identity
 # breaks the pins, which is the point.
 SHUTDOWN_LOOP_CALL = 'For each active teammate:\n  TaskStop("{teammate_name}")'
+# pause.md and wrap-up.md stop the secretary after the loop: the journal records its
+# stop just before it. Both calls must stand, in this order.
+SHUTDOWN_LOOP_THEN_SECRETARY = re.compile(
+    re.escape(SHUTDOWN_LOOP_CALL).replace("teammate:", "teammate\\ except\\ the\\ secretary:")
+    + r'.*stop the secretary at once with `TaskStop\("secretary"\)`', re.S)
 
 # ---------------------------------------------------------------------------
 # KNOWN LIMITS of the shutdown pins below — the SET, in one place, because a
@@ -415,7 +420,7 @@ class TestAskUserQuestionOptions:
         assert -1 not in (yes, pause, end) and yes < pause < end, (
             "step 8's three options must be present in continue/pause/end order"
         )
-        assert SHUTDOWN_LOOP_CALL in section[end:], (
+        assert SHUTDOWN_LOOP_THEN_SECRETARY.search(section[end:]), (
             "the end-session branch must carry the shutdown loop. Anchored on "
             "the LOOP form because the end-session slice contains five prose "
             "mentions of TaskStop against one real call, so a bare-word "
@@ -1824,7 +1829,7 @@ class TestPauseShutdownStructure:
         Anchored on the LOOP form: pause.md names the call in the prose
         sentence introducing the loop as well as in the loop itself, so a
         bare-call anchor stays green when the loop body is deleted."""
-        assert SHUTDOWN_LOOP_CALL in pause_text
+        assert SHUTDOWN_LOOP_THEN_SECRETARY.search(pause_text)
 
     def test_expected_post_state_note_present(self, pause_text):
         """Detects: removal of the post-state expectation. A lead-only
@@ -2039,7 +2044,9 @@ def _section_by_heading(text, heading):
 def test_terminal_flow_carries_taskstop(relpath, heading):
     text = (COMMANDS_DIR.parent / relpath).read_text(encoding="utf-8")
     section = _section_by_heading(text, heading)
-    assert SHUTDOWN_LOOP_CALL in section, (
+    stops = (SHUTDOWN_LOOP_CALL in section if relpath == "commands/refresh.md"
+             else SHUTDOWN_LOOP_THEN_SECRETARY.search(section))
+    assert stops, (
         f"{relpath}'s terminal flow ({heading}) does not call TaskStop. A "
         f"lifecycle command that ends teammate participation must stop them; "
         f"reporting that they will stop is not stopping them."

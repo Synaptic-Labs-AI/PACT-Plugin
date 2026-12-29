@@ -59,7 +59,7 @@ Every session begins with a one-time ritual that identifies the platform-pre-cre
 
 The ritual is per-session and idempotent — the marker survives compaction. Re-invoke `Skill("PACT:bootstrap")` when:
 
-- The session has just resumed, with `claude --resume` or after a cloud container restart, or `/PACT:refresh`, `/PACT:pause` or the end-session step of `/PACT:wrap-up` has stopped your teammates and work goes on. The first run after any of these also respawns the secretary.
+- The session has just resumed, with `claude --resume` or after a cloud container restart, or `/PACT:refresh`, `/PACT:pause` or the end-session step of `/PACT:wrap-up` has stopped the secretary and work goes on. The first run after any of these also respawns the secretary.
 - The team config (`{config_dir}/teams/{team_name}/config.json`) exists, but its `members[]` contains no `secretary` entry. The bootstrap ritual is the only path that re-establishes the entry. This holds right after a compaction too, even though the post-compaction message says not to invoke bootstrap again. Step 2 of the command says when a repeated run respawns the secretary and when it reuses it. A missing team config is no reason to re-invoke. The `{team_name}` segment is the realigned team name — read it from `pact-session-context.json` (`team_name` field).
 
 Steady-state marker absences self-heal automatically: the `bootstrap_marker_writer` UserPromptSubmit hook re-creates the marker on the next prompt whenever team config + secretary are still on disk. `/clear` starts a new session id and session dir with no marker, while the team config persists and the session keeps its team, so `/clear` falls into the self-healing path and does NOT require manual re-invocation.

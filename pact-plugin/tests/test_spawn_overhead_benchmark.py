@@ -240,8 +240,8 @@ class TestSpawnOverheadRegression:
         lazy-load contract.
 
         The one exception names the file and delivers nothing from it: after
-        a compaction, the lead is told to read it when it stopped the
-        secretary, because the same message can forbid the invocation.
+        a compaction, the lead is told to read it for the journal check,
+        because the same message can forbid the invocation.
         """
         session_init_src = (
             _REPO_ROOT / "hooks" / "session_init.py"
