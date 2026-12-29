@@ -35,6 +35,7 @@ A specialist can be started under two spellings of its type: `pact-backend-coder
 - Missing stamp: when a recorded dispatch has no valid `metadata.variety` stamp, the lead gets one message that names the task and what to write. Nothing is blocked, and a stamp added then still counts.
 - Stamps that keep their total under `score`: the journal now records that total instead of losing it, so such a dispatch no longer looks unstamped.
 - Instructions: The protocol and command text now says when a missing variety stamp is refused and when it is only reported, counts a lead's spawn as a recorded dispatch, and gives the auditor's task its own full stamp.
+- Follow-up tasks: the orchestrator and peer-review text now tells the lead to give each follow-up task for a running specialist, other than the secretary, its own full variety stamp.
 - Lead: a task the lead owns is no longer treated as a dispatch, whichever way the lead's own type is recorded.
 - Peer list: an agent whose name is not known no longer sees itself listed as its own peer when the two spellings differ.
 

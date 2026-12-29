@@ -26,7 +26,7 @@ Create a review Task hierarchy:
 9. `TaskUpdate`: Warm reviewer tasks status = "completed" (as each completes)
 10. Synthesize findings
 11. If major issues:
-    a. `TaskCreate`: Remediation agent tasks
+    a. `TaskCreate`: Remediation agent tasks, each with its own full metadata.variety stamp
     b. `TaskUpdate`: Remediation tasks status = "in_progress"
     c. Dispatch, monitor until complete
     d. `TaskUpdate`: Remediation tasks status = "completed"
@@ -34,7 +34,7 @@ Create a review Task hierarchy:
 13. Present minor issues to user, record decisions in step metadata
 14. `TaskUpdate`: Step task status = "completed"
 15. If "fix now" decisions:
-    a. `TaskCreate`: Remediation agent tasks
+    a. `TaskCreate`: Remediation agent tasks, each with its own full metadata.variety stamp
     b. `TaskUpdate`: Remediation tasks status = "in_progress"
     c. Dispatch, monitor until complete
     d. `TaskUpdate`: Remediation tasks status = "completed"
@@ -74,6 +74,8 @@ Review task: in_progress (persists until merge-ready)
 ```
 
 **Key rules**: Review stays `in_progress` until merge-ready; fresh tasks per cycle; warm re-review is verify-only (minimal scope), and the cold lane runs a full first-round review every round, per the Cold Reviewer Lane; imPACT escalation blocks (doesn't complete/delete) review; resume after resolution.
+
+**Stamp follow-up tasks**: a fix task or a verify-only re-review task you give a running warm reviewer is a dispatch. At `TaskCreate`, give it its own full `metadata.variety` stamp in the form shown for a reviewer's Task B below, scored for that task and never copied from an earlier one. Write its `variety_assessed` event with the command shown there before you message the reviewer. A `SendMessage` that creates no task is not a dispatch and needs neither.
 
 **Failed cycle**: a remediation cycle fails when its verify-only re-review leaves a blocking finding open, OR raises a finding in a class an earlier cycle already closed, even if every finding the cycle listed was closed. A finding's class is one sentence naming the behaviour that fails, independent of the file, line or input that exposed it. Write that sentence beside each blocking finding when you synthesize findings; two findings share a class when one sentence describes both.
 

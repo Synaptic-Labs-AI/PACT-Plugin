@@ -57,3 +57,20 @@ class TestPeerReviewMergeReadinessProsePin:
         assert self.CANONICAL_INSTRUCTION in content[start:end], (
             "lint-read instruction drifted out of the merge-readiness step"
         )
+
+
+def test_follow_up_tasks_carry_their_own_variety_stamp():
+    content = PEER_REVIEW.read_text(encoding="utf-8")
+    assert content.count(
+        "**Stamp follow-up tasks**: a fix task or a verify-only re-review task "
+        "you give a running warm reviewer is a dispatch. At `TaskCreate`, give it its "
+        "own full `metadata.variety` stamp in the form shown for a reviewer's "
+        "Task B below, scored for that task and never copied from an earlier one. "
+        "Write its `variety_assessed` event with the command shown there before "
+        "you message the reviewer. A `SendMessage` that creates no task is not a "
+        "dispatch and needs neither.\n"
+    ) == 1
+    assert content.count(
+        "`TaskCreate`: Remediation agent tasks, each with its own full "
+        "metadata.variety stamp\n"
+    ) == 2

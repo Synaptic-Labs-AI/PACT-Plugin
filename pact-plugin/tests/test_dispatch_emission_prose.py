@@ -236,6 +236,10 @@ class TestPopulationAndAuditorWording:
             assert "witnesses a dispatch" in text, path
 
     @pytest.mark.parametrize("sentence", [
+        "So does every other task that hands work to a pact specialist "
+        "other than the secretary: a follow-up task given to a running "
+        "specialist, and an auditor's observation task. A secretary task "
+        "carries no stamp.",
         "A dispatched Task B whose stamp is missing or resolves to no "
         "total is REFUSED at the terminal dispatch-wiring write (the "
         "`TaskUpdate` setting `owner`+`addBlockedBy`) only when its owner "
@@ -282,7 +286,7 @@ class TestPopulationAndAuditorWording:
         "dark through the SAME owner leg — its write names no pact "
         "specialist — never through a separate umbrella rule; those lanes "
         "are examples of the mechanism, never its definition.",
-    ], ids=["enforcement-split", "population"])
+    ], ids=["stamped-tasks", "enforcement-split", "population"])
     @pytest.mark.parametrize("name", ["pact-variety.md", "pact-protocols.md"])
     def test_enforcement_and_population_sentences_are_whole(self, name, sentence):
         text = (PLUGIN_ROOT / "protocols" / name).read_text(encoding="utf-8")

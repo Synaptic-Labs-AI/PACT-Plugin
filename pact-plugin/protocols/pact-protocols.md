@@ -924,7 +924,7 @@ CalibrationRecord:
 
 #### Per-Dispatch Variety Stamping
 
-The feature-level CalibrationRecord above coexists with per-dispatch variety stamping. Every primary work task (Task B in the Teachback-Gated Dispatch shape) receives `metadata.variety` at `TaskCreate`-time using the per-dimension rationale schema. So does every other task that hands work to a pact specialist: a follow-up task given to a running teammate, and an auditor's observation task. The orchestrator scores THIS dispatch's complexity afresh — NOT inherited from feature variety, NOT capped by feature variety.
+The feature-level CalibrationRecord above coexists with per-dispatch variety stamping. Every primary work task (Task B in the Teachback-Gated Dispatch shape) receives `metadata.variety` at `TaskCreate`-time using the per-dimension rationale schema. So does every other task that hands work to a pact specialist other than the secretary: a follow-up task given to a running specialist, and an auditor's observation task. A secretary task carries no stamp. The orchestrator scores THIS dispatch's complexity afresh — NOT inherited from feature variety, NOT capped by feature variety.
 
 **Per-dispatch schema** (stamped at TaskCreate-time on each Task B):
 
