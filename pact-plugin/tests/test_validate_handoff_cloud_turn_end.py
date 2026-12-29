@@ -20,6 +20,7 @@ captured cloud session.
 """
 
 import json
+import shutil
 from dataclasses import dataclass, field
 
 import pytest
@@ -221,6 +222,29 @@ def test_the_orchestrators_own_type_skips_the_prose_check_only_in_the_cloud(
     out = only_decision(run(world, _stop(world, agent_type)))
 
     if has_config:
+        assert out.get("decision") == "block" and PROSE_REFUSAL in out["reason"], out
+    else:
+        assert out == SUPPRESS
+
+
+@pytest.mark.parametrize("in_cloud, has_config, agent_type, checked", [
+    (True, False, LEAD_TYPE, False),
+    (True, False, "pact-orchestrator", False),
+    (True, False, TYPE, True),
+    (True, True, LEAD_TYPE, True),
+    (False, False, LEAD_TYPE, True),
+], ids=["cloud", "cloud-bare-type", "cloud-specialist", "cloud-with-config", "local-before-its-team"])
+def test_the_orchestrators_own_type_needs_no_team_folder_in_the_cloud(
+        tmp_path, monkeypatch, in_cloud, has_config, agent_type, checked):
+    """Before the team folder exists, only the environment says it is a cloud session."""
+    if in_cloud:
+        monkeypatch.setenv("CLAUDE_CODE_REMOTE", "true")
+    world = _world(tmp_path, Cell(None, has_config=has_config))
+    if not has_config:
+        shutil.rmtree(world.config / "teams" / TEAM)
+    out = only_decision(run(world, _stop(world, agent_type)))
+
+    if checked:
         assert out.get("decision") == "block" and PROSE_REFUSAL in out["reason"], out
     else:
         assert out == SUPPRESS

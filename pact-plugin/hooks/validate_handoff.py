@@ -56,6 +56,7 @@ Output: JSON `{"decision": "block", "reason": ...}` refusing the stop when the
 from __future__ import annotations
 
 import json
+import os
 import sys
 import re
 
@@ -293,15 +294,20 @@ def _is_teammate_frame(input_data: dict) -> bool:
 
 def _is_cloud_session_agent_frame(input_data: dict) -> bool:
     """True iff this SubagentStop carries the session agent's own type and the
-    team is a cloud team (no config). Any error yields False, which keeps the
-    check."""
+    team is a cloud team (no config). Before the team folder exists, only the
+    environment says that the session is a cloud one. Any error yields False,
+    which keeps the check."""
     if not pact_context.is_lead(input_data):
         return False
     try:
         from shared import cloud_roster
 
         pact_context.init(input_data)
-        return cloud_roster.applies(pact_context.get_team_name())
+        team = pact_context.get_team_name()
+        return cloud_roster.applies(team) or (
+            pact_context.is_cloud_session()
+            and not os.path.lexists(cloud_roster.teams_root() / team / "config.json")
+        )
     except Exception:
         return False
 

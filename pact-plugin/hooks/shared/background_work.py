@@ -64,8 +64,11 @@ branch and `extend_records_for_claim` are two of them.
 THE SAME CLAIM FROM THE READER'S SIDE, because the paragraph above instructs
 whoever adds a ROW and the person who needs it most is whoever adds a READER: a
 new name-keyed reader must EXCLUDE rows that are not a member's — both of those
-do it with `not record.get("owner_role")` — because matching a name says
-nothing about whether the row belongs to a member at all.
+test `owner_role` before they compare a name — because matching a name says
+nothing about whether the row belongs to a member at all. The turn-end reader
+then matches a marked row by the `agent_id` of the frame, never by a member's
+name: that is how a cloud teammate finds its own launches
+(`turn_end_gate._is_own_row`).
 
 MEASURED FROM SOURCE, NOT COPIED FROM A LIST. Which consumers exist is a
 DECISION to re-derive rather than an inventory to trust: sweep `hooks/**/*.py`
@@ -130,11 +133,11 @@ LEAD_UNIDLED_STALE_MINUTES = 30
 
 UNFLAGGED_IDLE_THRESHOLD = 3
 
-# The owner role a row carries when its launcher is an Agent-tool subagent
-# rather than a teammate. Written only on those rows: a row without it is a
-# teammate row, which is also what every row written before this field existed
-# is, so absence defaulting to "teammate" is correct rather than merely
-# convenient.
+# The owner role a row carries when its launcher has a subagent's agent_id: an
+# Agent-tool subagent, or a cloud teammate, whose id has the same shape.
+# Written only on those rows: a row without it is a local teammate's row, which
+# is also what every row written before this field existed is, so absence
+# defaulting to "teammate" is correct rather than merely convenient.
 #
 # WHY A SUBAGENT ROW EXISTS AT ALL. A shell launched inside a subagent appears
 # in the LEAD's background_tasks with no owner and outlives the subagent, and
@@ -142,16 +145,20 @@ UNFLAGGED_IDLE_THRESHOLD = 3
 # Unrecorded, it is charged to the lead, which is refused a turn end over a job
 # it did not start and cannot flag. The row is what marks it as someone else's.
 #
-# WHY THE ROW CARRIES NO TASK IDS. A subagent holds no task by construction, so
-# there is no anchor task to list. The task-keyed readers of this store —
+# WHY THE ROW CARRIES NO TASK IDS. A subagent holds no task by construction, and
+# a cloud teammate's launch is stored under its agent_id with no name or task
+# lookup. The task-keyed readers of this store —
 # matching_outstanding, any_listed_task_flagged, has_live_listed_task,
 # discharge_acknowledged_for_owner and missed_wake_scan.find_unanchored_waits —
 # skip a row they cannot match a task to, except that has_live_listed_task
 # passes any row whose anchor_completed is True, whatever its task list. So the
-# empty list keeps a subagent row out of every TEAMMATE surface as
-# record_background_launch writes it, with anchor_completed False. This marker
-# is what AUTHORISES that empty list past _sanitize_record, and what states the
-# role rather than leaving the next reader to infer it from an empty field.
+# empty list keeps the row out of every TASK-KEYED surface as
+# record_background_launch writes it, with anchor_completed False. Turn end does
+# read it: the gate matches it by the agent_id of the stopping frame
+# (turn_end_gate._is_own_row), so a cloud teammate answers for its own job.
+# This marker is what AUTHORISES that empty list past _sanitize_record, and what
+# states the role rather than leaving the next reader to infer it from an empty
+# field.
 OWNER_ROLE_SUBAGENT = "subagent"
 
 WAIT_CLASS_MISSING = "missing"
@@ -329,8 +336,9 @@ def _sanitize_record(raw: Any) -> dict | None:
     # GRANT. Only the exact value "subagent" survives this function. Any other
     # value is not kept: a row carrying task ids is then read as a teammate's,
     # and a row without them is dropped whole. Past this function
-    # the marker is read only by the two readers that match on a member's name,
-    # and each skips a marked row, which is what deleting the row would do.
+    # the marker is read only by the two readers that match on a member's name.
+    # Neither matches a marked row by that name, which is what deleting the row
+    # would do; turn end still matches it by the stopping frame's own agent_id.
     # Deletion is the STRONGER power, not an equal one: it also removes the row
     # from every reader keyed on the job id or the task ids, which still read a
     # marked row. Anyone able to write the marker can already delete the row.
