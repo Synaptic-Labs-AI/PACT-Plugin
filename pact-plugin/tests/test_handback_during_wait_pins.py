@@ -25,9 +25,9 @@ STALL_PATHS = [
 
 TEAMMATE_RULE = """
 If the platform makes you deliver a report, for example with `SubagentHandback`,
-while you are waiting for a message, deliver a wait report, not a final report. Do
-this also when you could not SET `intentional_wait`, for example because you lack
-the Task tools:
+while you hold an `intentional_wait` or are waiting for a message, deliver a wait
+report, not a final report. Do this also when you could not SET `intentional_wait`,
+for example because you lack the Task tools:
 
 - Start it with `WAIT REPORT, not a final report.`
 - Next, repeat in full any blocker, HALT or ALERT that you have not sent with
@@ -62,13 +62,15 @@ LEAD_RULE = """
 - **A hand-back during a wait is not a result.** A teammate's run can end with a
 report while its task is still `in_progress`. Before you act on such a report,
 read the task file. If the report says that the teammate could not SET its wait,
-write that `intentional_wait` to the task yourself first. If the task carries an
+write that `intentional_wait` to the task yourself first, and clear it when you
+resolve the wait. If the task carries an
 `intentional_wait`, stale or not, treat the report as a wait notice, even when it says that work is unfinished or not started: it shows
 neither completion nor failure. Do not re-dispatch, respawn, reject, complete the
-task or run `/PACT:imPACT` because of it. Resolve the wait as you would for an
-idle teammate; the resolving message, sent to it by name, resumes it. If the wait
-is stale, nudge the teammate first; go on to stall diagnosis only when the nudge
-stays unanswered. One exception: handle a blocker, a HALT or an ALERT in the report
+task or run `/PACT:imPACT` because of it. If you can resolve the wait, do so,
+stale or not, as you would for an idle teammate; the resolving message, sent to it by
+name, resumes it. If you cannot and the wait is stale, ask once whether the teammate
+still waits. A reply or a new wait report is an answer: do not ask again about that
+wait. Go on to stall diagnosis only when neither comes. One exception: handle a blocker, a HALT or an ALERT in the report
 as if it had come by `SendMessage`.
 """
 
@@ -100,8 +102,18 @@ one-redundant-confirm rule — and escalate to stall diagnosis only on
 task-file-mtime plus sustained-silence evidence.
 A run that ended with a report is not a stall either when its task carries an
 `intentional_wait`, stale or not: the teammate is waiting, and your next
-`SendMessage` resumes it. If the wait is stale, nudge the teammate first; go on to
-stall diagnosis only when the nudge stays unanswered.
+`SendMessage` resumes it. If you can resolve the wait, do so, stale or not. If you
+cannot and the wait is stale, ask once whether the teammate still waits. A reply or a
+new wait report is an answer: do not ask again about that wait. Go on to stall
+diagnosis only when neither comes.
+"""
+
+SILENT_WAKE = """
+A wake that resolves nothing (a crossed or redundant message, a peer ping) gets no
+reply — return to idle silently per §Idle Discipline and §Counter-Confirm Suppression.
+One exception: when the team-lead asks whether you still wait, answer with
+`SendMessage` and re-SET the wait with a fresh `since` and `covers_since` unchanged.
+If the wake ASSERTS a resolution
 """
 
 
@@ -126,6 +138,11 @@ def test_teammate_hands_back_a_wait_report():
     assert "\n### Hand-back during a wait\n" in waiting
     rule = _between(SKILL_PATH, "### Hand-back during a wait", "### ")
     assert _flat(rule) == _flat(TEAMMATE_RULE)
+
+
+def test_teammate_answers_the_question_whether_it_still_waits():
+    on_wake = _between(SKILL_PATH, "### On Wake: Disk-First Re-Read (Seam-Agnostic)", "### ")
+    assert _flat(SILENT_WAKE) in _flat(on_wake)
 
 
 def test_wait_report_is_exempt_from_the_handoff_ending():

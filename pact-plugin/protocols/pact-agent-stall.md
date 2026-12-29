@@ -17,8 +17,10 @@ one-redundant-confirm rule — and escalate to stall diagnosis only on
 task-file-mtime plus sustained-silence evidence.
 A run that ended with a report is not a stall either when its task carries an
 `intentional_wait`, stale or not: the teammate is waiting, and your next
-`SendMessage` resumes it. If the wait is stale, nudge the teammate first; go on to
-stall diagnosis only when the nudge stays unanswered.
+`SendMessage` resumes it. If you can resolve the wait, do so, stale or not. If you
+cannot and the wait is stale, ask once whether the teammate still waits. A reply or a
+new wait report is an answer: do not ask again about that wait. Go on to stall
+diagnosis only when neither comes.
 
 **Relationship to agent state model**: Stall detection is the binary endpoint (active vs. stalled). For finer-grained mid-execution assessment (converging/exploring/stuck), see the agent state model in [pact-variety.md](pact-variety.md#agent-state-model). An agent assessed as "stuck" via progress signals may stall if not intervened upon.
 

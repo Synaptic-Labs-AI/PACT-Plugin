@@ -522,9 +522,9 @@ TaskUpdate(taskId=taskId, metadata={
 ### Hand-back during a wait
 
 If the platform makes you deliver a report, for example with `SubagentHandback`,
-while you are waiting for a message, deliver a wait report, not a final report. Do
-this also when you could not SET `intentional_wait`, for example because you lack
-the Task tools:
+while you hold an `intentional_wait` or are waiting for a message, deliver a wait
+report, not a final report. Do this also when you could not SET `intentional_wait`,
+for example because you lack the Task tools:
 
 - Start it with `WAIT REPORT, not a final report.`
 - Next, repeat in full any blocker, HALT or ALERT that you have not sent with
@@ -585,6 +585,8 @@ message body itself.
 3. **If durable state shows the wait unresolved, keep waiting — for signal wakes.** A wake that
    resolves nothing (a crossed or redundant message, a peer ping) gets no reply —
    return to idle silently per §Idle Discipline and §Counter-Confirm Suppression.
+   One exception: when the team-lead asks whether you still wait, answer with
+   `SendMessage` and re-SET the wait with a fresh `since` and `covers_since` unchanged.
    If the wake ASSERTS a resolution the disk does not yet show (e.g., the wake
    reports a rejection but the metadata read returns empty), the durable write may
    still be in flight: re-read once after a brief pause; never act on a single empty

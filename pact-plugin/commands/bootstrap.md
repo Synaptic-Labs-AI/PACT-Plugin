@@ -31,8 +31,16 @@ The secretary delivers the session briefing at spawn, answers memory queries dur
 Spawn the secretary **only once per session**, except for the one replacement that branch F of the persona's First-spawn verification allows — reuse the same secretary for any subsequent memory queries or HANDOFF harvesting, also when this ritual runs again. Respawn it only in these cases:
 
 - After `/PACT:refresh`, whose shutdown stopped the previous secretary process.
-- After the session has resumed, with `claude --resume` or after a cloud container restart: once per resume, on the first run of this ritual after it. A secretary briefing task that you created since the resume shows that it is done. If you cannot tell, respawn.
-- When a team config exists without a `secretary` entry in its `members[]`, or when a local session has no team config.
+- After the session has resumed, with `claude --resume` or after a cloud container restart: once per resume, on the first run of this ritual after it.
+- When a team config exists without a `secretary` entry in its `members[]`.
+
+A compaction or a missing team config is no reason to respawn. To see whether the last resume is already handled, run:
+
+```bash
+grep -oE '"source":"resume"|"decision":"ALLOW","subagent_type":"(PACT:)?pact-secretary"' "{session_dir}/session-journal.jsonl" | tail -1
+```
+
+If it prints the `resume` line, respawn. If it prints the `ALLOW` line, reuse the secretary. If it prints nothing or fails, reuse a secretary that owns an `in_progress` task, otherwise respawn.
 
 To respawn, first stop the old secretary by name with `TaskStop`; an answer that it is not found or not running counts as stopped. Then do steps 1 to 3 above, with the same name. In every case the respawn is MANDATORY BEFORE any `SendMessage` to the secretary name: a send to the stopped name resurrects its stale transcript instead of starting fresh.
 
