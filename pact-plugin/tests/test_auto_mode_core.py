@@ -46087,3 +46087,863 @@ class TestRound74Independent:
         ):
             with pytest.raises(auto_mode.UsageError):
                 parser.parse_args(argv)
+
+
+class TestRound75Remediation:
+    """R75 fixes: duplicate-version edge changes, cmd_job PR attach guard,
+    uv optional/dev lock tables, digest control stripping, versioned rename."""
+
+    def _classify(self, path, old, new):
+        return auto_mode.classify_boundary(
+            _content_facts(path, old, new), _policy()
+        )
+
+    def test_round75_duplicate_version_changed_edges_major_updates(self):
+        def npm(extra):
+            packages = {
+                "": {"name": "app", "version": "1.0.0"},
+                "node_modules/foo": {
+                    "version": "1.0.0",
+                    "dependencies": {"bar": "^1.0.0"},
+                },
+            }
+            if extra:
+                packages["node_modules/bar/node_modules/foo"] = {
+                    "version": "1.1.0",
+                    "dependencies": {"evil": "^1"},
+                }
+            return json.dumps({"lockfileVersion": 3, "packages": packages})
+
+        old_npm = npm(False)
+        assert self._classify("package-lock.json", old_npm, old_npm) == []
+        assert self._classify(
+            "package-lock.json", old_npm, npm(True)
+        ) == ["major_updates"]
+        same_edges = json.dumps(
+            {
+                "lockfileVersion": 3,
+                "packages": {
+                    "": {"name": "app", "version": "1.0.0"},
+                    "node_modules/foo": {
+                        "version": "1.0.0",
+                        "dependencies": {"bar": "^1.0.0"},
+                    },
+                    "node_modules/bar/node_modules/foo": {
+                        "version": "1.1.0",
+                        "dependencies": {"bar": "^1.0.0"},
+                    },
+                },
+            }
+        )
+        assert self._classify("package-lock.json", old_npm, same_edges) == []
+        assert auto_mode._package_edges_have_major(
+            {
+                ("foo", "1.0.0"): {"bar": {"^1.0.0"}},
+                ("foo", "1.1.0"): {"evil": {"^1"}},
+            },
+            {("foo", "1.0.0"): {"bar": {"^1.0.0"}}},
+        ) is True
+        assert auto_mode._package_edges_have_major(
+            {
+                ("foo", "1.0.0"): {"bar": {"^1.0.0"}},
+                ("foo", "1.1.0"): {"bar": {"^1.0.0"}},
+            },
+            {("foo", "1.0.0"): {"bar": {"^1.0.0"}}},
+        ) is False
+
+        def cargo(extra):
+            text = (
+                'version = 3\n\n[[package]]\nname = "foo"\nversion = "1.0.0"\n'
+                'dependencies = ["bar 1.0.0"]\n'
+            )
+            if extra:
+                text += (
+                    '\n[[package]]\nname = "foo"\nversion = "1.1.0"\n'
+                    'dependencies = ["evil 1.0.0"]\n'
+                )
+            return text
+
+        def yarn(extra):
+            text = (
+                'foo@^1.0.0:\n  version "1.0.0"\n'
+                '  dependencies:\n    bar "^1.0.0"\n'
+            )
+            if extra:
+                text += (
+                    '\nfoo@^1.0.1:\n  version "1.1.0"\n'
+                    '  dependencies:\n    evil "^1"\n'
+                )
+            return text
+
+        def poetry(extra):
+            text = (
+                '[[package]]\nname = "foo"\nversion = "1.0.0"\n'
+                '[package.dependencies]\nbar = "^1.0.0"\n'
+            )
+            if extra:
+                text += (
+                    '\n[[package]]\nname = "foo"\nversion = "1.1.0"\n'
+                    '[package.dependencies]\nevil = "^1"\n'
+                )
+            return text
+
+        def uv(extra):
+            text = (
+                'version = 1\n\n[[package]]\nname = "foo"\n'
+                'version = "1.0.0"\ndependencies = [{ name = "bar" }]\n'
+            )
+            if extra:
+                text += (
+                    '\n[[package]]\nname = "foo"\nversion = "1.1.0"\n'
+                    'dependencies = [{ name = "evil" }]\n'
+                )
+            return text
+
+        for path, build in (
+            ("Cargo.lock", cargo),
+            ("yarn.lock", yarn),
+            ("poetry.lock", poetry),
+            ("uv.lock", uv),
+        ):
+            assert self._classify(path, build(False), build(True)) == [
+                "major_updates"
+            ], path
+
+    def test_round75_uv_lock_optional_and_dev_dependency_tables(self):
+        def uv_lock(optional=None, dev=None):
+            text = (
+                'version = 1\n\n[[package]]\nname = "foo"\nversion = "1.0.0"\n'
+                'dependencies = [{ name = "bar" }]\n'
+            )
+            if optional is not None:
+                text += "\n[package.optional-dependencies]\n" + optional + "\n"
+            if dev is not None:
+                text += "\n[package.dev-dependencies]\n" + dev + "\n"
+            return text
+
+        base = uv_lock(
+            optional='extra = [{ name = "baz", version = "1.0.0" }]',
+            dev='test = [{ name = "pytest", version = "7.0.0" }]',
+        )
+        assert self._classify("uv.lock", base, base) == []
+        for label, new in (
+            (
+                "optional version change",
+                uv_lock(
+                    optional='extra = [{ name = "baz", version = "2.0.0" }]',
+                    dev='test = [{ name = "pytest", version = "7.0.0" }]',
+                ),
+            ),
+            (
+                "optional dep rename",
+                uv_lock(
+                    optional='extra = [{ name = "qux", version = "1.0.0" }]',
+                    dev='test = [{ name = "pytest", version = "7.0.0" }]',
+                ),
+            ),
+            (
+                "optional table removed",
+                uv_lock(
+                    optional=None,
+                    dev='test = [{ name = "pytest", version = "7.0.0" }]',
+                ),
+            ),
+            (
+                "dev version change",
+                uv_lock(
+                    optional='extra = [{ name = "baz", version = "1.0.0" }]',
+                    dev='test = [{ name = "pytest", version = "8.0.0" }]',
+                ),
+            ),
+            (
+                "dev dep rename",
+                uv_lock(
+                    optional='extra = [{ name = "baz", version = "1.0.0" }]',
+                    dev='test = [{ name = "hypothesis", version = "7.0.0" }]',
+                ),
+            ),
+            (
+                "dev table added",
+                uv_lock(
+                    optional='extra = [{ name = "baz", version = "1.0.0" }]',
+                    dev=None,
+                ),
+            ),
+        ):
+            classes = self._classify("uv.lock", base, new)
+            assert "major_updates" in classes, (label, classes)
+            assert "unclassified" not in classes, (label, classes)
+        assert self._classify(
+            "uv.lock",
+            uv_lock(),
+            uv_lock(optional='extra = [{ name = "baz" }]'),
+        ) == ["major_updates"]
+        malformed = (
+            'version = 1\n\n[[package]]\nname = "foo"\nversion = "1.0.0"\n'
+            'optional-dependencies = [{ name = "baz" }]\n'
+        )
+        assert self._classify("uv.lock", base, malformed) == ["unclassified"]
+        for bad in (
+            'extra = "not-a-list"',
+            'extra = ["not-a-table"]',
+            'extra = [{ version = "1.0.0" }]',
+        ):
+            assert self._classify(
+                "uv.lock",
+                base,
+                uv_lock(
+                    optional=bad,
+                    dev='test = [{ name = "pytest", version = "7.0.0" }]',
+                ),
+            ) == ["unclassified"], bad
+        assert self._classify(
+            "uv.lock",
+            base,
+            uv_lock(
+                optional='extra = [{ name = "baz", version = "1.0.0" }]',
+                dev='test = "not-a-list"',
+            ),
+        ) == ["unclassified"]
+
+    def test_round75_digest_strips_non_whitespace_controls(self):
+        controls = ("\x1b", "\x07", "\x08", "\x7f", "\x9b")
+        raw = "safe\x1b[31mred\x07bell\x08bs\x7fc1\x9bend"
+        data = {
+            "generated_at": raw,
+            "policy_sha": raw,
+            "policy_tip": raw,
+            "merge_ready": [
+                {
+                    "pr": 5,
+                    "title": raw,
+                    "item_key": "issue:1" + raw,
+                    "url": "https://x/pull/5" + raw,
+                }
+            ],
+            "stale_merge_ready": [
+                {
+                    "pr": 6,
+                    "title": raw,
+                    "item_key": raw,
+                    "url": raw,
+                    "gated_head_sha": raw,
+                    "gated_base_sha": raw,
+                    "gated_policy_sha": raw,
+                    "reasons": [raw],
+                }
+            ],
+            "parked_for_other": [
+                {
+                    "item_key": raw,
+                    "needs": raw,
+                    "reason": raw,
+                    "recommendation": raw,
+                    "tried": raw,
+                }
+            ],
+            "in_flight": [
+                {
+                    "item_key": raw,
+                    "motion": raw,
+                    "stage": raw,
+                    "job_id": raw,
+                }
+            ],
+            "main_health": {
+                "state": raw,
+                "tip": raw,
+                "failing_checks": [raw],
+            },
+        }
+        out = auto_mode.render_digest(data)
+        for char in controls:
+            assert char not in out, (hex(ord(char)), out)
+        assert "safe" in out and "end" in out
+        for char in controls:
+            one = auto_mode.render_digest(
+                {
+                    "merge_ready": [
+                        {
+                            "pr": 1,
+                            "title": f"A{char}B",
+                            "item_key": "issue:1",
+                        }
+                    ]
+                }
+            )
+            assert char not in one
+            assert "AB" in one
+        collapsed = auto_mode.render_digest(
+            {
+                "merge_ready": [
+                    {
+                        "pr": 1,
+                        "title": "a \t\n b",
+                        "item_key": "issue:1",
+                    }
+                ]
+            }
+        )
+        assert "- PR #1: a b — issue:1" in collapsed
+
+    def test_round75_version_changing_pipfile_rename_major_updates(self):
+        def pipfile(packages):
+            return json.dumps(
+                {
+                    "_meta": {"hash": {"sha256": "x"}},
+                    "default": {
+                        name: {"version": version}
+                        for name, version in packages.items()
+                    },
+                    "develop": {},
+                }
+            )
+
+        old = pipfile({"bar": "==1.0.0", "keep": "==2.0.0"})
+        new = pipfile({"baz": "==2.0.0", "keep": "==2.0.0"})
+        assert self._classify("Pipfile.lock", old, new) == ["major_updates"]
+        assert self._classify("Pipfile.lock", new, old) == ["major_updates"]
+        shared = pipfile({"baz": "==1.0.0", "keep": "==2.0.0"})
+        assert self._classify("Pipfile.lock", old, shared) == [
+            "major_updates"
+        ]
+        assert self._classify("Pipfile.lock", old, old) == []
+        assert self._classify(
+            "Pipfile.lock",
+            old,
+            pipfile(
+                {"bar": "==1.0.0", "keep": "==2.0.0", "extra": "==1.0.0"}
+            ),
+        ) == []
+        assert self._classify(
+            "Pipfile.lock",
+            pipfile({"bar": "==1.0.0"}),
+            pipfile({"baz": "==2.0.0"}),
+        ) == ["unclassified"]
+
+    def test_round75_cmd_job_rejects_pr_attach_without_opens_pr(
+        self, tmp_path, monkeypatch
+    ):
+        root = tmp_path / "state"
+        now = auto_mode.utcnow()
+        with auto_mode._locked(root):
+            auto_mode._write_state_unlocked(
+                root,
+                {
+                    "schema_version": 1,
+                    "lease": {
+                        "token": "tok",
+                        "run_id": "r1",
+                        "holder": "h",
+                        "started_at": auto_mode.iso_z(now),
+                        "updated_at": auto_mode.iso_z(now),
+                        "expires_at": auto_mode.iso_z(
+                            now
+                            + timedelta(
+                                seconds=auto_mode.LEASE_TTL_SECONDS
+                            )
+                        ),
+                    },
+                },
+            )
+
+        class Ctx:
+            repo = tmp_path
+            state_dir_override = None
+
+            def policy(self):
+                return {
+                    "effective": {
+                        "motions": ["bugs", "backlog"],
+                        "open_pr_cap": 10,
+                        "trusted_authors": ["michael-wojcik"],
+                        "checks": [],
+                    },
+                    "policy_sha": "p" * 40,
+                }
+
+            def state_root(self):
+                return root
+
+            def repo_info(self):
+                return {
+                    "owner": "owner",
+                    "repo": "repo",
+                    "default_branch": "main",
+                }
+
+        fetches = []
+
+        def fake_fetch(repo):
+            fetches.append(repo)
+            return []
+
+        monkeypatch.setattr(auto_mode, "_fetch_open_prs", fake_fetch)
+        parser = auto_mode.build_parser()
+        base = [
+            "job",
+            "--token",
+            "tok",
+            "--item",
+            "issue:1",
+            "--motion",
+            "bugs",
+            "--title",
+            "T",
+        ]
+        payload, rc = auto_mode.cmd_job(Ctx(), parser.parse_args(base))
+        assert rc == 0
+        assert payload["opens_pr"] is False
+        rows = [
+            row
+            for row in auto_mode.read_ledger(root)
+            if row.get("event") == "job"
+        ]
+        assert len(rows) == 1
+        assert rows[0]["item_key"] == "issue:1"
+        assert rows[0]["pr"] is None
+        assert fetches == []
+
+        reviewed = base + [
+            "--stage", "reviewed",
+            "--pr", "5",
+            "--base", "b" * 40,
+            "--head", "a" * 40,
+            "--review-doc", "/tmp/review.md",
+        ]
+        with pytest.raises(auto_mode.UsageError) as excinfo:
+            auto_mode.cmd_job(Ctx(), parser.parse_args(reviewed))
+        assert str(excinfo.value) == (
+            "--pr cannot be recorded on a job that did not record --opens-pr at creation"
+        )
+        assert fetches == []
+        after = [
+            row
+            for row in auto_mode.read_ledger(root)
+            if row.get("event") == "job"
+        ]
+        assert after == rows
+
+        # Control: a new-PR job (--opens-pr) can still record --pr.
+        new_pr = [
+            "job",
+            "--token",
+            "tok",
+            "--item",
+            "issue:2",
+            "--motion",
+            "bugs",
+            "--title",
+            "T2",
+            "--opens-pr",
+        ]
+        payload, rc = auto_mode.cmd_job(Ctx(), parser.parse_args(new_pr))
+        assert rc == 0
+        assert payload["opens_pr"] is True
+        assert len(fetches) == 1
+        update = [
+            "job",
+            "--token",
+            "tok",
+            "--item",
+            "issue:2",
+            "--stage", "reviewed",
+            "--pr", "5",
+            "--base", "b" * 40,
+            "--head", "a" * 40,
+            "--review-doc", "/tmp/review.md",
+        ]
+        payload, rc = auto_mode.cmd_job(Ctx(), parser.parse_args(update))
+        assert rc == 0
+        assert payload["opens_pr"] is True
+        latest = [
+            row
+            for row in auto_mode.read_ledger(root)
+            if row.get("event") == "job"
+            and row.get("item_key") == "issue:2"
+        ][-1]
+        assert latest["pr"] == 5
+        assert latest["opens_pr"] is True
+        assert len(fetches) == 2
+
+
+class TestRound75Independent:
+    def _classify(self, path, old, new):
+        return auto_mode.classify_boundary(
+            _content_facts(path, old, new), _policy()
+        )
+
+    def test_round75_independent_added_duplicate_version_edges(self):
+        def npm_lock(extra_version=None, dup_edges=None):
+            packages = {
+                "": {"name": "r75-app", "version": "1.0.0"},
+                "node_modules/widget": {
+                    "version": "2.0.0",
+                    "dependencies": {"lib-a": "^2.0.0"},
+                },
+            }
+            if extra_version is not None:
+                packages["node_modules/lib-a/node_modules/widget"] = {
+                    "version": extra_version,
+                    "dependencies": dup_edges or {"lib-b": "^3.0.0"},
+                }
+            return json.dumps(
+                {"lockfileVersion": 3, "packages": packages}
+            )
+
+        base = npm_lock()
+        assert self._classify("package-lock.json", base, base) == []
+        added_changed = npm_lock("2.1.0")
+        assert self._classify(
+            "package-lock.json", base, added_changed
+        ) == ["major_updates"]
+        added_same = npm_lock(
+            "2.1.0", dup_edges={"lib-a": "^2.0.0"}
+        )
+        assert self._classify(
+            "package-lock.json", base, added_same
+        ) == []
+        assert self._classify(
+            "package-lock.json", added_changed, base
+        ) == ["major_updates"]
+        assert self._classify(
+            "package-lock.json", added_same, base
+        ) == []
+
+    def test_round75_independent_uv_optional_and_dev_tables(self):
+        def uv_lock(optional=None, dev=None):
+            text = (
+                'version = 1\n\n[[package]]\nname = "engine"\n'
+                'version = "3.0.0"\n'
+                'dependencies = [{ name = "core" }]\n'
+            )
+            if optional is not None:
+                text += (
+                    "\n[package.optional-dependencies]\n"
+                    + optional
+                    + "\n"
+                )
+            if dev is not None:
+                text += (
+                    "\n[package.dev-dependencies]\n" + dev + "\n"
+                )
+            return text
+
+        base = uv_lock(
+            optional='extras = [{ name = "rich", version = "1.0.0" }]',
+            dev='lint = [{ name = "ruff", version = "0.1.0" }]',
+        )
+        assert self._classify("uv.lock", base, base) == []
+        variants = {
+            "optional-version": uv_lock(
+                optional=(
+                    'extras = [{ name = "rich", version = "2.0.0" }]'
+                ),
+                dev='lint = [{ name = "ruff", version = "0.1.0" }]',
+            ),
+            "optional-added": uv_lock(
+                optional=(
+                    'extras = [{ name = "rich", version = "1.0.0" }, '
+                    '{ name = "markdown", version = "1.0.0" }]'
+                ),
+                dev='lint = [{ name = "ruff", version = "0.1.0" }]',
+            ),
+            "dev-version": uv_lock(
+                optional=(
+                    'extras = [{ name = "rich", version = "1.0.0" }]'
+                ),
+                dev='lint = [{ name = "ruff", version = "0.2.0" }]',
+            ),
+            "dev-removed": uv_lock(
+                optional=(
+                    'extras = [{ name = "rich", version = "1.0.0" }]'
+                ),
+            ),
+        }
+        for label, new in variants.items():
+            classes = self._classify("uv.lock", base, new)
+            assert "major_updates" in classes, (label, classes)
+            assert "unclassified" not in classes, (label, classes)
+        reordered = uv_lock(
+            optional='extras = [{ version = "1.0.0", name = "rich" }]',
+            dev='lint = [{ version = "0.1.0", name = "ruff" }]',
+        )
+        assert self._classify("uv.lock", base, reordered) == []
+        malformed = uv_lock(
+            optional='extras = "not-a-list"',
+            dev='lint = [{ name = "ruff", version = "0.1.0" }]',
+        )
+        assert self._classify("uv.lock", base, malformed) == [
+            "unclassified"
+        ]
+
+    def test_round75_independent_digest_strips_controls(self):
+        controls = ("\x1b", "\x07", "\x08", "\x7f", "\x9b")
+        joined = "Alpha\x1bBeta\x07Gamma\x08Delta\x7fEpsilon\x9bZeta"
+        data = {
+            "generated_at": T0 + "\x1b",
+            "policy_sha": "a" * 40 + "\x07",
+            "policy_tip": "b" * 40 + "\x08",
+            "merge_ready": [
+                {
+                    "pr": 61,
+                    "title": joined,
+                    "item_key": "issue:61\x7f",
+                    "url": "https://example.test/pull/61\x9b",
+                }
+            ],
+            "stale_merge_ready": [
+                {
+                    "pr": 62,
+                    "title": joined,
+                    "item_key": "issue:62",
+                    "url": "https://example.test/pull/62",
+                    "gated_head_sha": "c" * 40 + "\x1b",
+                    "gated_base_sha": "d" * 40 + "\x07",
+                    "gated_policy_sha": "e" * 40 + "\x08",
+                    "reasons": [joined, "moved_head\x7f"],
+                }
+            ],
+            "parked_for_other": [
+                {
+                    "item_key": "issue:63\x1b",
+                    "needs": "owner\x07",
+                    "reason": joined,
+                    "recommendation": joined,
+                    "tried": joined,
+                }
+            ],
+            "in_flight": [
+                {
+                    "item_key": "issue:64\x08",
+                    "motion": "bugs\x7f",
+                    "stage": "planned\x9b",
+                    "job_id": "j61\x1b",
+                }
+            ],
+            "main_health": {
+                "state": "green\x07",
+                "tip": "f" * 40 + "\x08",
+                "failing_checks": [joined],
+            },
+        }
+        out = auto_mode.render_digest(data)
+        for char in controls:
+            assert char not in out, (hex(ord(char)), out)
+        assert "AlphaBetaGammaDeltaEpsilonZeta" in out
+        for char in controls:
+            one = auto_mode.render_digest(
+                {
+                    "merge_ready": [
+                        {
+                            "pr": 65,
+                            "title": f"Left{char}Right",
+                            "item_key": "issue:65",
+                        }
+                    ]
+                }
+            )
+            assert char not in one
+            assert "LeftRight" in one
+
+    def test_round75_independent_version_changing_pipfile_rename(self):
+        def pipfile(entries):
+            return json.dumps(
+                {
+                    "_meta": {"hash": {"sha256": "r75"}},
+                    "default": {
+                        name: {"version": version}
+                        for name, version in entries.items()
+                    },
+                    "develop": {},
+                }
+            )
+
+        old = pipfile({"alpha": "==1.2.0", "anchor": "==4.0.0"})
+        renamed_bumped = pipfile(
+            {"beta": "==3.5.0", "anchor": "==4.0.0"}
+        )
+        assert self._classify("Pipfile.lock", old, old) == []
+        assert self._classify(
+            "Pipfile.lock", old, renamed_bumped
+        ) == ["major_updates"]
+        assert self._classify(
+            "Pipfile.lock", renamed_bumped, old
+        ) == ["major_updates"]
+        same_version_rename = pipfile(
+            {"beta": "==1.2.0", "anchor": "==4.0.0"}
+        )
+        assert self._classify(
+            "Pipfile.lock", old, same_version_rename
+        ) == ["major_updates"]
+        added_only = pipfile(
+            {
+                "alpha": "==1.2.0",
+                "anchor": "==4.0.0",
+                "gamma": "==1.0.0",
+            }
+        )
+        assert self._classify("Pipfile.lock", old, added_only) == []
+        disjoint_old = pipfile({"only-a": "==1.0.0"})
+        disjoint_new = pipfile({"only-b": "==2.0.0"})
+        assert self._classify(
+            "Pipfile.lock", disjoint_old, disjoint_new
+        ) == ["unclassified"]
+
+    class _JobCtx:
+        def __init__(self, repo, root):
+            self.repo = repo
+            self.state_dir_override = None
+            self._root = root
+
+        def policy(self):
+            return {"effective": _policy(), "policy_sha": "r" * 40}
+
+        def state_root(self):
+            return self._root
+
+        def repo_info(self):
+            return {
+                "owner": "owner",
+                "repo": "repo",
+                "default_branch": "main",
+            }
+
+    def _job_state(self, tmp_path, monkeypatch):
+        root = tmp_path / "r75-state"
+        now = auto_mode.utcnow()
+        with auto_mode._locked(root):
+            auto_mode._write_state_unlocked(
+                root,
+                {
+                    "schema_version": 1,
+                    "lease": {
+                        "token": "r75tok",
+                        "run_id": "r75run",
+                        "holder": "r75-holder",
+                        "started_at": auto_mode.iso_z(now),
+                        "updated_at": auto_mode.iso_z(now),
+                        "expires_at": auto_mode.iso_z(
+                            now
+                            + timedelta(
+                                seconds=auto_mode.LEASE_TTL_SECONDS
+                            )
+                        ),
+                    },
+                },
+            )
+        fetches = []
+
+        def fake_fetch(repo):
+            fetches.append(repo)
+            return []
+
+        monkeypatch.setattr(auto_mode, "_fetch_open_prs", fake_fetch)
+        return root, self._JobCtx(tmp_path, root), fetches
+
+    def test_round75_independent_cmd_job_pr_attach_guard(
+        self, tmp_path, monkeypatch
+    ):
+        root, ctx, fetches = self._job_state(tmp_path, monkeypatch)
+        parser = auto_mode.build_parser()
+        create = [
+            "job",
+            "--token",
+            "r75tok",
+            "--item",
+            "issue:91",
+            "--motion",
+            "bugs",
+            "--title",
+            "R75 flagless",
+        ]
+        payload, rc = auto_mode.cmd_job(ctx, parser.parse_args(create))
+        assert rc == 0, payload
+        assert payload["opens_pr"] is False
+        assert fetches == []
+        first_rows = [
+            row
+            for row in auto_mode.read_ledger(root)
+            if row.get("event") == "job"
+        ]
+        assert len(first_rows) == 1
+        assert first_rows[0]["pr"] is None
+        assert first_rows[0]["opens_pr"] is False
+
+        attach = [
+            "job",
+            "--token",
+            "r75tok",
+            "--item",
+            "issue:91",
+            "--stage",
+            "reviewed",
+            "--pr",
+            "77",
+            "--base",
+            "b" * 40,
+            "--head",
+            "a" * 40,
+            "--review-doc",
+            "/tmp/r75-review.md",
+        ]
+        with pytest.raises(auto_mode.UsageError) as excinfo:
+            auto_mode.cmd_job(ctx, parser.parse_args(attach))
+        assert str(excinfo.value) == (
+            "--pr cannot be recorded on a job that did not record "
+            "--opens-pr at creation"
+        )
+        assert fetches == []
+        assert [
+            row
+            for row in auto_mode.read_ledger(root)
+            if row.get("event") == "job"
+        ] == first_rows
+
+        new_pr = [
+            "job",
+            "--token",
+            "r75tok",
+            "--item",
+            "issue:92",
+            "--motion",
+            "bugs",
+            "--title",
+            "R75 new PR",
+            "--opens-pr",
+        ]
+        payload, rc = auto_mode.cmd_job(ctx, parser.parse_args(new_pr))
+        assert rc == 0, payload
+        assert payload["opens_pr"] is True
+        assert len(fetches) == 1
+        update = [
+            "job",
+            "--token",
+            "r75tok",
+            "--item",
+            "issue:92",
+            "--stage",
+            "reviewed",
+            "--pr",
+            "77",
+            "--base",
+            "b" * 40,
+            "--head",
+            "a" * 40,
+            "--review-doc",
+            "/tmp/r75-review.md",
+        ]
+        payload, rc = auto_mode.cmd_job(
+            ctx, parser.parse_args(update)
+        )
+        assert rc == 0, payload
+        assert payload["opens_pr"] is True
+        rows = [
+            row
+            for row in auto_mode.read_ledger(root)
+            if row.get("event") == "job"
+            and row.get("item_key") == "issue:92"
+        ]
+        assert rows[-1]["pr"] == 77
+        assert rows[-1]["opens_pr"] is True
+        assert len(fetches) == 2

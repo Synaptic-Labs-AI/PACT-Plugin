@@ -3513,7 +3513,7 @@ class TestRound65ChangelogPins:
 ROUND66_CHANGELOG_CLAIMS = (
     'Round 66 A requires a job\'s recorded positive-integer `pr` for `job-end --outcome merge-ready`: a job with no recorded `pr` is refused with exit 1, `reasons: ["missing_recorded_pr"]`, payload `job_id` and `detail` `merge-ready requires a recorded PR on the job`, appending no row; `merge_ready_prs_by_item` ignores merge-ready jobs with no recorded `pr`, and `select_next` no longer treats an empty `merge_prs` list as settled, so an item whose only merge-ready job has `pr: null` stays selectable; `missing_recorded_pr` joins the module docstring exit-1 reasons.',
     'Round 66 A makes `_pr_item_key_map` pick the newest job mapping the PR (ledger job rows are walked in order, so a later job row for the same PR overwrites an earlier one) for `status`/`digest` PR-to-item lookups.',
-    "Round 66 A extends structural dependency-edge comparison to the non-pnpm lockfiles: npm `package-lock.json` v2/v3 package entries (`dependencies`, `optionalDependencies`, `peerDependencies`) and v1 plus v2 legacy `dependencies` tree `requires` maps (on v2 the legacy-tree edges merge with the package-entry edges into one edge map, so a change that alters that merged edge map flags `major_updates` and moving an identical edge between the two v2 mirrors classifies clean; v1 protocol-version entries such as `file:`, `link:`, `portal:`, `workspace:*`, `git+https:`, `https:` and `github:` record their `requires` edges keyed on the trimmed raw version string), `Cargo.lock` `[[package]]` `dependencies`, `yarn.lock` package-block dependency maps (classic and Berry), `poetry.lock` `package.dependencies` and `uv.lock` package dependency tables are recorded as dependency-name/constraint maps per package (dependency names normalized per ecosystem), and `Pipfile.lock` records per-version package names; a dependency-edge map change for the same package version (or between the paired versions of a bump), including a same-version v1 or v2 legacy `requires` change or rename that changes the compared edge map or a protocol-version entry's `requires` change or rename, flags `major_updates`, a same-version `Pipfile.lock` package rename flags `major_updates` when the overall versioned-name sets still overlap (a wholly disjoint versioned-name set fails closed as `unclassified`), malformed or unparsed edge entries fail closed as `unclassified`, and unchanged edges on ordinary patch or minor bumps stay clean.",
+    "Round 66 A extends structural dependency-edge comparison to the non-pnpm lockfiles: npm `package-lock.json` v2/v3 package entries (`dependencies`, `optionalDependencies`, `peerDependencies`) and v1 plus v2 legacy `dependencies` tree `requires` maps (on v2 the legacy-tree edges merge with the package-entry edges into one edge map, so a change that alters that merged edge map flags `major_updates` and moving an identical edge between the two v2 mirrors classifies clean; v1 protocol-version entries such as `file:`, `link:`, `portal:`, `workspace:*`, `git+https:`, `https:` and `github:` record their `requires` edges keyed on the trimmed raw version string), `Cargo.lock` `[[package]]` `dependencies`, `yarn.lock` package-block dependency maps (classic and Berry), `poetry.lock` `package.dependencies` and `uv.lock` package dependency tables (`dependencies`, `optional-dependencies` and `dev-dependencies`) are recorded as dependency-name/constraint maps per package (dependency names normalized per ecosystem), and `Pipfile.lock` records per-version package names; a dependency-edge map change for the same package version, between the paired versions of a bump, or for a duplicate version added beside retained versions or removed while other versions remain (its edge map compared with the newest retained version's edge map), including a same-version v1 or v2 legacy `requires` change or rename that changes the compared edge map or a protocol-version entry's `requires` change or rename, flags `major_updates`, a `Pipfile.lock` package rename (a removed name paired with a different added name) flags `major_updates`, including when the versions differ, as long as the overall versioned-name sets still overlap (a wholly disjoint versioned-name set fails closed as `unclassified`), malformed or unparsed edge entries fail closed as `unclassified`, and unchanged edges on ordinary patch or minor bumps stay clean.",
     'Round 66 A also makes the major-version check symmetric: a major-version change in either direction (upgrade or downgrade, for example `2.0.0` → `1.9.0`) flags `major_updates`, while same-major patch and minor changes stay clean (`_version_major_increases` and `_versions_have_major_increase` are renamed `_version_major_changes` and `_versions_have_major_change`);',
     "round 66 A also strips inline YAML comments quote-aware, so `lockfileVersion: '9.0' # pinned` parses clean while `#` inside quoted scalars stays content and an unterminated quoted scalar, a comment on a block-header line, or a flow-bracket line keeps the existing fail-closed behavior",
     "The shipped `lint-gate` check needs `ruff` on `PATH`: the main checkout's `.venv` is symlinked into the fresh detached check worktree when present, and the shipped `lint-gate` check's own run command prepends `.venv/bin` to `PATH`, so it works without a global `ruff`; with no `.venv` and no other `ruff` on `PATH`, `verify-local-lint-gate.sh` exits 2 (recorded as `check_failed`; round 66 C; round 68 C).",
@@ -3654,7 +3654,7 @@ ROUND67_COMMAND_CLAIMS = (
 )
 ROUND67_CHANGELOG_CLAIMS = (
     'Round 67 A adds `merge_ready_job_item_keys` (item keys whose latest `job-end` outcome is `merge-ready`, with or without a recorded `pr`) and uses it for the `all_job_keys` veto in the `climb` and `create` loops, so an item whose only merge-ready job has `pr: null` stays selectable across item kinds; the settled branch still requires a recorded positive-integer `pr`.',
-    "Round 67 A records two accepted limits (corrected round 68 C): non-Pipfile lockfiles compare dependency-edge maps and versions by package name, so a same-version package identity rename reads as a removal plus an addition and classifies clean for yarn, Cargo.lock (when no dependency edge changes), poetry, uv and pnpm when the versioned-name sets still overlap, while npm `package-lock.json`/`npm-shrinkwrap.json` are strict-identity and an unpaired same-version package identity rename (overlapping or lone) classifies `unclassified`, and a wholly disjoint versioned-name set fails closed as `unclassified` for every lockfile kind; `Pipfile.lock` is the only lockfile comparing per-version name sets, where overlapping versioned-name sets flag `major_updates`; and npm/yarn package edge maps merge `dependencies`, `optionalDependencies` and `peerDependencies` into one normalized name→constraint map per package, so moving an identical edge between those sections classifies clean. The reverse direction is an accepted limit: a lockfile reduced to its valid empty stub and restored to a populated one classifies clean for `Cargo.lock`, `Pipfile.lock` and `Pipfile` (parser-not-found normalization, unchanged in round 68; round 69 C).",
+    "Round 67 A records two accepted limits (corrected round 68 C): non-Pipfile lockfiles compare dependency-edge maps and versions by package name, so a same-version package identity rename reads as a removal plus an addition and classifies clean for yarn, Cargo.lock (when no dependency edge changes), poetry, uv and pnpm when the versioned-name sets still overlap, while npm `package-lock.json`/`npm-shrinkwrap.json` are strict-identity and an unpaired same-version package identity rename (overlapping or lone) classifies `unclassified`, and a wholly disjoint versioned-name set fails closed as `unclassified` for every lockfile kind; `Pipfile.lock` is the only lockfile comparing per-version name sets, where overlapping versioned-name sets with a removed name paired with a different added name flag `major_updates`; and npm/yarn package edge maps merge `dependencies`, `optionalDependencies` and `peerDependencies` into one normalized name→constraint map per package, so moving an identical edge between those sections classifies clean. The reverse direction is an accepted limit: a lockfile reduced to its valid empty stub and restored to a populated one classifies clean for `Cargo.lock`, `Pipfile.lock` and `Pipfile` (parser-not-found normalization, unchanged in round 68; round 69 C).",
 )
 
 
@@ -3724,7 +3724,7 @@ ROUND68_COMMAND_CLAIMS = (
     '| 14 | worktree-setup branch-already-exists question | Avoided in practice by deterministic branch names (`auto-mode/<motion>-<slug>`) — the slug appends an 8-hex SHA-256 of `item_key` to its readable form (step 4), so distinct item keys differ except on a low-probability 8-hex prefix collision, which lands here as an existing branch — for a new item; when the question fires, run `status`, read `state_dir` from its JSON, and read `<state_dir>/ledger.jsonl` read-only (never write it): a ledger row with `event: "job"`, `item_key` equal to this item\'s key and recorded `branch` equal to `auto-mode/<motion>-<item-slug>` means the branch is this item\'s own prior auto-mode branch (a closed-unmerged retry whose worktree is gone) — answer **Check out existing branch** and continue; a ledger row with `event: "job"` naming this branch for a different `item_key` is an unexpected collision (including a slug collision) — **park**; with no ledger row naming this branch, the deterministic `auto-mode/<motion>-<item-slug>` branch (only auto-mode creates `auto-mode/` branches) is this item\'s own interrupted attempt from before the step-5 job row — answer **Check out existing branch** and continue. |',
 )
 ROUND68_CHANGELOG_CLAIMS = (
-    'Round 67 A records two accepted limits (corrected round 68 C): non-Pipfile lockfiles compare dependency-edge maps and versions by package name, so a same-version package identity rename reads as a removal plus an addition and classifies clean for yarn, Cargo.lock (when no dependency edge changes), poetry, uv and pnpm when the versioned-name sets still overlap, while npm `package-lock.json`/`npm-shrinkwrap.json` are strict-identity and an unpaired same-version package identity rename (overlapping or lone) classifies `unclassified`, and a wholly disjoint versioned-name set fails closed as `unclassified` for every lockfile kind; `Pipfile.lock` is the only lockfile comparing per-version name sets, where overlapping versioned-name sets flag `major_updates`; and npm/yarn package edge maps merge `dependencies`, `optionalDependencies` and `peerDependencies` into one normalized name→constraint map per package, so moving an identical edge between those sections classifies clean. The reverse direction is an accepted limit: a lockfile reduced to its valid empty stub and restored to a populated one classifies clean for `Cargo.lock`, `Pipfile.lock` and `Pipfile` (parser-not-found normalization, unchanged in round 68; round 69 C).',
+    'Round 67 A records two accepted limits (corrected round 68 C): non-Pipfile lockfiles compare dependency-edge maps and versions by package name, so a same-version package identity rename reads as a removal plus an addition and classifies clean for yarn, Cargo.lock (when no dependency edge changes), poetry, uv and pnpm when the versioned-name sets still overlap, while npm `package-lock.json`/`npm-shrinkwrap.json` are strict-identity and an unpaired same-version package identity rename (overlapping or lone) classifies `unclassified`, and a wholly disjoint versioned-name set fails closed as `unclassified` for every lockfile kind; `Pipfile.lock` is the only lockfile comparing per-version name sets, where overlapping versioned-name sets with a removed name paired with a different added name flag `major_updates`; and npm/yarn package edge maps merge `dependencies`, `optionalDependencies` and `peerDependencies` into one normalized name→constraint map per package, so moving an identical edge between those sections classifies clean. The reverse direction is an accepted limit: a lockfile reduced to its valid empty stub and restored to a populated one classifies clean for `Cargo.lock`, `Pipfile.lock` and `Pipfile` (parser-not-found normalization, unchanged in round 68; round 69 C).',
     "pip-compile per-requirement trailing options (`--hash=sha256:...` repeated, `--global-option=...` or `--global-option <value>`, `--install-option=...` or `--install-option <value>`) are accepted and ignored for version comparison, option-like dependency entries (strings starting with `-`) in pyproject dependency lists are not accepted as requirements, so entries such as `--hash=bbb`, `-x` or `--flag` fail closed as `unclassified`, while standalone option lines in a requirements file — known or unknown well-formed syntax (for example `--flag`, `-x`, `--hash sha256:abc`, a bare `--global-option`, or `--no-binary=:all:`) — are recorded as `requirements.options` tokens, so any added, removed or changed option line flags `major_updates`, and a brand-new requirements file carrying options classifies both `major_updates` and `unclassified` (fails closed as `unclassified`); backslash-wrapped continuation lines are joined per pip semantics before validation and parse so wrapped options validate like same-line options and a patch bump with a refreshed hash stays clean, while standalone malformed option lines (such as a bare `--`, `--flag=`, `--hash=`, or a known value-taking option with no value, for example `--index-url`) and unknown or malformed trailing options (such as `--hash sha256:abc`, a bare `--global-option`, or extra trailing text), including malformed option-shaped text after a `;` environment marker (such as `; python_version >= '3.8' --hash=` or `--no-binary=:all:`), fail closed as `unclassified` while legitimate marker text and valid trailing options stay accepted, and line-based manifests strip only one leading UTF-8 BOM so a double leading BOM fails closed as `unclassified`;",
     'Emptied or comment-only `yarn.lock`, `pnpm-workspace.yaml`, requirements files, `go.mod`, `go.sum`, `Cargo.toml`, `Cargo.lock`, `Pipfile.lock` and `Pipfile` fail closed as `unclassified`, including an emptied lockfile reduced to a valid empty stub for `Cargo.lock`, `Pipfile.lock` and `Pipfile` (round 68 C; npm `package-lock.json` v3 `{"lockfileVersion":3,"packages":{}}` and v1 `{"lockfileVersion":1,"dependencies":{}}` empty stubs stay clean per the round-59 rule; a `package.json` reduced to `{}` stays clean as a removal-clean valid manifest with no dependencies);',
     "The shipped `lint-gate` check needs `ruff` on `PATH`: the main checkout's `.venv` is symlinked into the fresh detached check worktree when present, and the shipped `lint-gate` check's own run command prepends `.venv/bin` to `PATH`, so it works without a global `ruff`; with no `.venv` and no other `ruff` on `PATH`, `verify-local-lint-gate.sh` exits 2 (recorded as `check_failed`; round 66 C; round 68 C).",
@@ -3855,8 +3855,8 @@ ROUND69_COMMAND_CLAIMS = (
     "All such calls update the existing job and omit `--opens-pr` and `--branch` (the job keeps its recorded `opens_pr`: true for a new-PR job, false for a PR-sourced job); `--opens-pr` on a PR-attached job update, `--opens-pr` on an update of a job that already records `opens_pr=true`, `--no-opens-pr` on a new-PR job update with no recorded PR, and `--opens-pr` with `--pr` exit 2; a reviewed-stage call (`--stage reviewed`) must omit `--opens-pr`.",
 )
 ROUND69_CHANGELOG_CLAIMS = (
-    "Round 66 A extends structural dependency-edge comparison to the non-pnpm lockfiles: npm `package-lock.json` v2/v3 package entries (`dependencies`, `optionalDependencies`, `peerDependencies`) and v1 plus v2 legacy `dependencies` tree `requires` maps (on v2 the legacy-tree edges merge with the package-entry edges into one edge map, so a change that alters that merged edge map flags `major_updates` and moving an identical edge between the two v2 mirrors classifies clean; v1 protocol-version entries such as `file:`, `link:`, `portal:`, `workspace:*`, `git+https:`, `https:` and `github:` record their `requires` edges keyed on the trimmed raw version string), `Cargo.lock` `[[package]]` `dependencies`, `yarn.lock` package-block dependency maps (classic and Berry), `poetry.lock` `package.dependencies` and `uv.lock` package dependency tables are recorded as dependency-name/constraint maps per package (dependency names normalized per ecosystem), and `Pipfile.lock` records per-version package names; a dependency-edge map change for the same package version (or between the paired versions of a bump), including a same-version v1 or v2 legacy `requires` change or rename that changes the compared edge map or a protocol-version entry's `requires` change or rename, flags `major_updates`, a same-version `Pipfile.lock` package rename flags `major_updates` when the overall versioned-name sets still overlap (a wholly disjoint versioned-name set fails closed as `unclassified`), malformed or unparsed edge entries fail closed as `unclassified`, and unchanged edges on ordinary patch or minor bumps stay clean.",
-    'Round 67 A records two accepted limits (corrected round 68 C): non-Pipfile lockfiles compare dependency-edge maps and versions by package name, so a same-version package identity rename reads as a removal plus an addition and classifies clean for yarn, Cargo.lock (when no dependency edge changes), poetry, uv and pnpm when the versioned-name sets still overlap, while npm `package-lock.json`/`npm-shrinkwrap.json` are strict-identity and an unpaired same-version package identity rename (overlapping or lone) classifies `unclassified`, and a wholly disjoint versioned-name set fails closed as `unclassified` for every lockfile kind; `Pipfile.lock` is the only lockfile comparing per-version name sets, where overlapping versioned-name sets flag `major_updates`; and npm/yarn package edge maps merge `dependencies`, `optionalDependencies` and `peerDependencies` into one normalized name→constraint map per package, so moving an identical edge between those sections classifies clean. The reverse direction is an accepted limit: a lockfile reduced to its valid empty stub and restored to a populated one classifies clean for `Cargo.lock`, `Pipfile.lock` and `Pipfile` (parser-not-found normalization, unchanged in round 68; round 69 C).',
+    "Round 66 A extends structural dependency-edge comparison to the non-pnpm lockfiles: npm `package-lock.json` v2/v3 package entries (`dependencies`, `optionalDependencies`, `peerDependencies`) and v1 plus v2 legacy `dependencies` tree `requires` maps (on v2 the legacy-tree edges merge with the package-entry edges into one edge map, so a change that alters that merged edge map flags `major_updates` and moving an identical edge between the two v2 mirrors classifies clean; v1 protocol-version entries such as `file:`, `link:`, `portal:`, `workspace:*`, `git+https:`, `https:` and `github:` record their `requires` edges keyed on the trimmed raw version string), `Cargo.lock` `[[package]]` `dependencies`, `yarn.lock` package-block dependency maps (classic and Berry), `poetry.lock` `package.dependencies` and `uv.lock` package dependency tables (`dependencies`, `optional-dependencies` and `dev-dependencies`) are recorded as dependency-name/constraint maps per package (dependency names normalized per ecosystem), and `Pipfile.lock` records per-version package names; a dependency-edge map change for the same package version, between the paired versions of a bump, or for a duplicate version added beside retained versions or removed while other versions remain (its edge map compared with the newest retained version's edge map), including a same-version v1 or v2 legacy `requires` change or rename that changes the compared edge map or a protocol-version entry's `requires` change or rename, flags `major_updates`, a `Pipfile.lock` package rename (a removed name paired with a different added name) flags `major_updates`, including when the versions differ, as long as the overall versioned-name sets still overlap (a wholly disjoint versioned-name set fails closed as `unclassified`), malformed or unparsed edge entries fail closed as `unclassified`, and unchanged edges on ordinary patch or minor bumps stay clean.",
+    'Round 67 A records two accepted limits (corrected round 68 C): non-Pipfile lockfiles compare dependency-edge maps and versions by package name, so a same-version package identity rename reads as a removal plus an addition and classifies clean for yarn, Cargo.lock (when no dependency edge changes), poetry, uv and pnpm when the versioned-name sets still overlap, while npm `package-lock.json`/`npm-shrinkwrap.json` are strict-identity and an unpaired same-version package identity rename (overlapping or lone) classifies `unclassified`, and a wholly disjoint versioned-name set fails closed as `unclassified` for every lockfile kind; `Pipfile.lock` is the only lockfile comparing per-version name sets, where overlapping versioned-name sets with a removed name paired with a different added name flag `major_updates`; and npm/yarn package edge maps merge `dependencies`, `optionalDependencies` and `peerDependencies` into one normalized name→constraint map per package, so moving an identical edge between those sections classifies clean. The reverse direction is an accepted limit: a lockfile reduced to its valid empty stub and restored to a populated one classifies clean for `Cargo.lock`, `Pipfile.lock` and `Pipfile` (parser-not-found normalization, unchanged in round 68; round 69 C).',
     "pip-compile per-requirement trailing options (`--hash=sha256:...` repeated, `--global-option=...` or `--global-option <value>`, `--install-option=...` or `--install-option <value>`) are accepted and ignored for version comparison, option-like dependency entries (strings starting with `-`) in pyproject dependency lists are not accepted as requirements, so entries such as `--hash=bbb`, `-x` or `--flag` fail closed as `unclassified`, while standalone option lines in a requirements file — known or unknown well-formed syntax (for example `--flag`, `-x`, `--hash sha256:abc`, a bare `--global-option`, or `--no-binary=:all:`) — are recorded as `requirements.options` tokens, so any added, removed or changed option line flags `major_updates`, and a brand-new requirements file carrying options classifies both `major_updates` and `unclassified` (fails closed as `unclassified`); backslash-wrapped continuation lines are joined per pip semantics before validation and parse so wrapped options validate like same-line options and a patch bump with a refreshed hash stays clean, while standalone malformed option lines (such as a bare `--`, `--flag=`, `--hash=`, or a known value-taking option with no value, for example `--index-url`) and unknown or malformed trailing options (such as `--hash sha256:abc`, a bare `--global-option`, or extra trailing text), including malformed option-shaped text after a `;` environment marker (such as `; python_version >= '3.8' --hash=` or `--no-binary=:all:`), fail closed as `unclassified` while legitimate marker text and valid trailing options stay accepted, and line-based manifests strip only one leading UTF-8 BOM so a double leading BOM fails closed as `unclassified`;",
     "The script's git calls, its `gh` subprocess and its policy-check environment all run location-free: they pass the environment from `git_env_without_location()` (removing inherited `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR` and `GIT_OBJECT_DIRECTORY`; the policy-check environment also carries `PACT_AUTO_MODE_BASE_SHA` and `PACT_AUTO_MODE_HEAD_SHA`), so an exported git location override cannot retarget repository reads, `gh` observation or policy checks, and `scripts/auto_mode.py` is listed with a reason in the resolver-git-env module census (its four direct git calls, `gh` subprocess and policy-check environment all run with that stripped environment).",
     'the reverse direction is an accepted limit: an emptied lockfile reduced to its valid empty stub (`version = 3`, `{"default":{},"develop":{}}` or `[packages]`) and then restored to a populated one classifies clean for `Cargo.lock`, `Pipfile.lock` and `Pipfile` (parser-not-found normalization, unchanged in round 68; round 69 C);',
@@ -4221,7 +4221,7 @@ ROUND74_OLD_DUPLICATE_CHANGELOG_LITERALS = (
 ROUND73_CHANGELOG_CLAIMS = (
     'Step 4 qualifies the default-tip check with `-C "<main-checkout>"` (`git -C "<main-checkout>" rev-parse FETCH_HEAD`), reading the main checkout\'s `FETCH_HEAD` written by the fetch.',
     "The command passes plan and review paths in the equals form (`--plan-path='<path>'`, `--review-doc='<path>'`), so a leading-dash path is not parsed as an option.",
-    'Digest park fields (`reason`, `recommendation` and `tried`) are normalized to one line like titles, so a multi-line park value cannot break the bullet list or forge a second entry.',
+    'Digest text (titles and the park fields `reason`, `recommendation` and `tried`) is normalized to one line with whitespace collapsed, then stripped of remaining C0/C1 control characters and DEL (`ord < 0x20`, `0x7f–0x9f`), so a multi-line park value cannot break the bullet list or forge a second entry and ESC/BEL/CSI/OSC cannot survive into the printed digest.',
     '`review` reads `--review-doc` only as a regular file capped at 2 MiB (exit 3 `report_unreadable` otherwise), matching the manifest-blob cap.',
     "while an empty `[patch.<source>]` source sub-table and an empty nested override dict equal absent at the source-table level (a nested empty Cargo patch entry naming a declared dependency, `[patch.crates-io.<declared-dep>]`, still classifies `major_updates` from the dependency pairs, for example `{'foo': ['1.0.0', None]}`, pre-existing and conservative) and reordered entries stay clean",
 )
@@ -4473,4 +4473,205 @@ class TestRound74ChangelogPins:
         assert any(
             "old R73 CHANGELOG literal present" in problem
             for problem in _round73_changelog_violations(mutated)
+        )
+
+
+ROUND75_COMMAND_EXIT1_LITERAL = (
+    "`job-end --outcome merge-ready` exit 1 with `reasons` containing "
+    "`missing_recorded_pr` means the job has no recorded positive-integer PR, "
+    "so no `job-end` row is appended: report the detail, release the lease "
+    "with `end --token <t>` when one is held, and stop (the job remains "
+    "unfinished for a later `select`)."
+)
+ROUND75_COMMAND_ALLOW_LITERAL = (
+    "If it exits 1 with `reasons` containing `missing_recorded_pr`, no row "
+    "is appended: report the detail, release the lease with `end --token <t>` "
+    "when one is held, and stop."
+)
+ROUND75_COMMAND_CLAIMS = (
+    ROUND75_COMMAND_EXIT1_LITERAL,
+    ROUND75_COMMAND_ALLOW_LITERAL,
+)
+ROUND75_OLD_COMMAND_LITERALS = (
+    "The PR stays open, parked for the owner's merge. Loop to step 2 for the next item.",
+)
+
+
+def _round75_command_violations(text: str) -> list[str]:
+    problems = [
+        f"R75 COMMAND claim missing or repeated: {literal}"
+        for literal in ROUND75_COMMAND_CLAIMS
+        if text.count(literal) != 1
+    ]
+    for old in ROUND75_OLD_COMMAND_LITERALS:
+        if old in text:
+            problems.append(f"old R75 COMMAND literal present: {old}")
+    if text.count("missing_recorded_pr") != 2:
+        problems.append("R75 COMMAND missing_recorded_pr count is not 2")
+    if text.count("`job-end --outcome merge-ready` exit 1") != 1:
+        problems.append(
+            "R75 COMMAND exit-1 job-end merge-ready anchor count is not 1"
+        )
+    exit_line = next(
+        (
+            line
+            for line in text.splitlines()
+            if line.startswith("  - `job-end --outcome merge-ready` exit 1")
+        ),
+        "",
+    )
+    if ROUND75_COMMAND_EXIT1_LITERAL not in exit_line:
+        problems.append(
+            "R75 COMMAND exit-1 missing_recorded_pr prose missing from its bullet"
+        )
+    allow_line = _line_containing(
+        text,
+        '- `allow` — run `python3 "{plugin_root}/scripts/auto_mode.py" job-end',
+    )
+    if ROUND75_COMMAND_ALLOW_LITERAL not in allow_line:
+        problems.append(
+            "R75 COMMAND allow missing_recorded_pr recovery prose missing"
+        )
+    return problems
+
+
+class TestRound75CommandPins:
+    def test_round75_command_claims_are_pinned(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        assert _round75_command_violations(text) == []
+
+    @pytest.mark.parametrize("literal", ROUND75_COMMAND_CLAIMS)
+    def test_deleting_round75_command_claim_reds(self, literal):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace(literal, "", 1)
+        assert mutated != text
+        assert any(
+            literal in problem
+            for problem in _round75_command_violations(mutated)
+        )
+
+    @pytest.mark.parametrize("literal", ROUND75_COMMAND_CLAIMS)
+    def test_moving_round75_command_claim_elsewhere_reds_site_check(self, literal):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace(literal, "", 1)
+        assert mutated != text
+        mutated = mutated + "\nRestored elsewhere: " + literal + "\n"
+        problems = _round75_command_violations(mutated)
+        assert any(
+            "missing from its bullet" in problem
+            or "recovery prose missing" in problem
+            for problem in problems
+        ), problems
+        assert not any(
+            "missing or repeated" in problem or "count is not" in problem
+            for problem in problems
+        ), problems
+
+    @pytest.mark.parametrize("old", ROUND75_OLD_COMMAND_LITERALS)
+    def test_restoring_old_round75_command_literal_reds(self, old):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text + "\n" + old + "\n"
+        assert mutated != text
+        assert any(
+            "old R75 COMMAND literal present" in problem
+            for problem in _round75_command_violations(mutated)
+        )
+
+
+ROUND75_DIGEST_SCOPE_LITERAL = (
+    "Digest text (titles and the park fields `reason`, `recommendation` and "
+    "`tried`) is normalized to one line with whitespace collapsed"
+)
+ROUND75_DIGEST_CONTROL_LITERAL = (
+    "then stripped of remaining C0/C1 control characters and DEL "
+    "(`ord < 0x20`, `0x7f–0x9f`)"
+)
+ROUND75_DIGEST_ESCAPES_LITERAL = (
+    "ESC/BEL/CSI/OSC cannot survive into the printed digest."
+)
+ROUND75_UV_TABLES_LITERAL = (
+    "`uv.lock` package dependency tables (`dependencies`, `optional-dependencies` "
+    "and `dev-dependencies`) are recorded as dependency-name/constraint maps "
+    "per package"
+)
+ROUND75_DUPLICATE_EDGE_LITERAL = (
+    "for a duplicate version added beside retained versions or removed while "
+    "other versions remain (its edge map compared with the newest retained "
+    "version's edge map)"
+)
+ROUND75_PIPFILE_RENAME_LITERAL = (
+    "a `Pipfile.lock` package rename (a removed name paired with a different "
+    "added name) flags `major_updates`, including when the versions differ, "
+    "as long as the overall versioned-name sets still overlap"
+)
+ROUND75_PIPFILE_ACCEPTED_LIMIT_LITERAL = (
+    "where overlapping versioned-name sets with a removed name paired with a "
+    "different added name flag `major_updates`"
+)
+ROUND75_PR_ATTACH_LITERAL = (
+    "an update recording a positive `--pr` on a job with no recorded `pr` and "
+    "`opens_pr: false` (a flagless job) exits 2 `usage` with detail "
+    "`--pr cannot be recorded on a job that did not record --opens-pr at "
+    "creation` (checked after the read-only policy and lease checks and the "
+    "existing-job scan, before the lease-record write, any open-PR fetch or "
+    "cap check; flagless job creation stays valid, while jobs created with "
+    "`--pr` or `--opens-pr` may still record `--pr`)"
+)
+ROUND75_CHANGELOG_CLAIMS = (
+    ROUND75_DIGEST_SCOPE_LITERAL,
+    ROUND75_DIGEST_CONTROL_LITERAL,
+    ROUND75_DIGEST_ESCAPES_LITERAL,
+    ROUND75_UV_TABLES_LITERAL,
+    ROUND75_DUPLICATE_EDGE_LITERAL,
+    ROUND75_PIPFILE_RENAME_LITERAL,
+    ROUND75_PIPFILE_ACCEPTED_LIMIT_LITERAL,
+    ROUND75_PR_ATTACH_LITERAL,
+)
+ROUND75_OLD_CHANGELOG_LITERALS = (
+    "Digest park fields (`reason`, `recommendation` and `tried`) are normalized to one line like titles, so a multi-line park value cannot break the bullet list or forge a second entry.",
+    "`uv.lock` package dependency tables are recorded as dependency-name/constraint maps per package",
+    "a dependency-edge map change for the same package version (or between the paired versions of a bump)",
+    "a same-version `Pipfile.lock` package rename flags `major_updates` when the overall versioned-name sets still overlap",
+    "where overlapping versioned-name sets flag `major_updates`",
+    "a non-PR-attached job not recording `opens_pr=true` may still turn it on), and \"the same `job` call\" means",
+)
+
+
+def _round75_changelog_violations(text: str) -> list[str]:
+    problems = [
+        f"R75 CHANGELOG claim missing or repeated: {literal}"
+        for literal in ROUND75_CHANGELOG_CLAIMS
+        if text.count(literal) != 1
+    ]
+    problems.extend(
+        f"old R75 CHANGELOG literal present: {literal}"
+        for literal in ROUND75_OLD_CHANGELOG_LITERALS
+        if literal in text
+    )
+    return problems
+
+
+class TestRound75ChangelogPins:
+    def test_round75_changelog_claims_are_pinned(self):
+        changelog = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+        assert _round75_changelog_violations(changelog) == []
+
+    @pytest.mark.parametrize("literal", ROUND75_CHANGELOG_CLAIMS)
+    def test_deleting_round75_changelog_claim_reds(self, literal):
+        changelog = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+        mutated = changelog.replace(literal, "", 1)
+        assert mutated != changelog
+        assert any(
+            literal in problem
+            for problem in _round75_changelog_violations(mutated)
+        )
+
+    @pytest.mark.parametrize("old", ROUND75_OLD_CHANGELOG_LITERALS)
+    def test_restoring_old_round75_changelog_literal_reds(self, old):
+        changelog = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+        mutated = changelog + "\n" + old + "\n"
+        assert mutated != changelog
+        assert any(
+            "old R75 CHANGELOG literal present" in problem
+            for problem in _round75_changelog_violations(mutated)
         )

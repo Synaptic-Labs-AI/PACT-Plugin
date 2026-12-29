@@ -4234,14 +4234,16 @@ class TestJobCapTransitions:
     def test_attaching_pr_to_job_without_pr_checks_cap(self, tmp_path):
         policy = _policy_text(open_pr_cap=1, motions='["bugs"]')
         repo, main_sha = _setup_repo(tmp_path, policy)
-        h = Harness(tmp_path, repo, _state(main_sha, pr_list=[self._pr(5, main_sha)]))
+        h = Harness(tmp_path, repo, _state(main_sha))
         self._seed_merged_pr(h, 5)
         token, _ = _begin(h)
         proc, created = h.run(
             "job", "--token", token, "--item", "issue:2", "--motion", "bugs",
-            "--title", "T2",
+            "--title", "T2", "--opens-pr",
         )
         assert proc.returncode == 0, proc.stderr
+        # Expose PR 5 only after creation so --opens-pr creation fits cap 1.
+        h.set_state(_state(main_sha, pr_list=[self._pr(5, main_sha)]))
         proc, payload = h.run(
             "job", "--token", token, "--item", "issue:2", "--pr", 7
         )

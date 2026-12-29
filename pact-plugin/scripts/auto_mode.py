@@ -6881,6 +6881,22 @@ def _package_edges_have_major(old_edges, new_edges) -> bool:
                 ]
                 if old_by_version[old_version] != new_by_version[new_version]:
                     return True
+        elif new_remaining:
+            # All old versions were retained and a duplicate version was
+            # added; compare its edges against the newest retained old entry.
+            old_reference = max(old_by_version, key=_version_key)
+            old_reference_edges = old_by_version[old_reference]
+            for new_version in new_remaining:
+                if old_reference_edges != new_by_version[new_version]:
+                    return True
+        elif old_remaining:
+            # Versions were removed with no new ones added; fail closed when
+            # a removed duplicate carried edges unlike the newest retained one.
+            new_reference = max(new_by_version, key=_version_key)
+            new_reference_edges = new_by_version[new_reference]
+            for old_version in old_remaining:
+                if old_by_version[old_version] != new_reference_edges:
+                    return True
     return False
 
 
@@ -6890,7 +6906,13 @@ def _version_names_have_rename(old_names, new_names) -> bool:
         added = new_names[version] - old_names[version]
         if removed and added:
             return True
-    return False
+    old_all = set()
+    for names in old_names.values():
+        old_all.update(names)
+    new_all = set()
+    for names in new_names.values():
+        new_all.update(names)
+    return bool((old_all - new_all) and (new_all - old_all))
 
 
 def _compare_dependency_maps(old_pairs, new_pairs, *, strict_identity: bool = False):
@@ -13341,6 +13363,40 @@ def _record_python_lock_edges(pairs, package, version, raw, *, uv):
     return False
 
 
+def _record_uv_group_edges(pairs, package, version, raw) -> bool:
+    if not isinstance(raw, dict):
+        return True
+    bad = False
+    for group, items in raw.items():
+        if not isinstance(group, str) or not group.strip():
+            bad = True
+            continue
+        if not isinstance(items, list):
+            bad = True
+            continue
+        for item in items:
+            if not isinstance(item, dict):
+                bad = True
+                continue
+            dep_name = item.get("name")
+            if not isinstance(dep_name, str) or not dep_name.strip():
+                bad = True
+                continue
+            extra = {
+                field: value
+                for field, value in item.items()
+                if field != "name"
+            }
+            constraint = _json_sorted_value({"group": group, **extra})
+            if constraint is None:
+                bad = True
+                continue
+            pairs.record_package_edge(
+                package, version, _python_dist_name(dep_name), constraint
+            )
+    return bad
+
+
 def _parse_poetry_lock_content(text: str, *, uv: bool = False):
     text = _strip_manifest_bom(text)
     try:
@@ -13520,10 +13576,19 @@ def _parse_poetry_lock_content(text: str, *, uv: bool = False):
             pairs.record_source(key, parsed, artifact_source)
         for digest in files_hashes:
             pairs.record_hash(key, parsed, digest)
-        if _record_python_lock_edges(
+        edge_bad = _record_python_lock_edges(
             pairs, key, parsed, entry.get("dependencies"), uv=uv
-        ):
+        )
+        if uv:
+            for table_name in ("optional-dependencies", "dev-dependencies"):
+                if table_name in entry and _record_uv_group_edges(
+                    pairs, key, parsed, entry[table_name]
+                ):
+                    edge_bad = True
+        if edge_bad:
             bad = True
+            if uv:
+                pairs.package_edges.pop((key, parsed), None)
     if any(key not in matched_metadata_keys for key in metadata_files):
         bad = True
     return pairs, bad
@@ -14091,7 +14156,15 @@ def gate_decision(
 
 def render_digest(data: dict) -> str:
     def digest_single_line(value) -> str:
-        return normalize_title(value) if isinstance(value, str) else ""
+        if not isinstance(value, str):
+            return ""
+        normalized = normalize_title(value)
+        return "".join(
+            char
+            for char in normalized
+            if ord(char) >= 0x20
+            and not 0x7F <= ord(char) <= 0x9F
+        )
 
     def digest_title(entry: dict) -> str:
         return digest_single_line(entry.get("title"))
@@ -14807,6 +14880,25 @@ def _reject_opens_pr_update(args, existing):
         )
 
 
+def _reject_pr_attach_without_opens_pr(args, existing) -> None:
+    if existing is None:
+        return
+    requested_pr = args.pr
+    if not (
+        isinstance(requested_pr, int)
+        and not isinstance(requested_pr, bool)
+        and requested_pr > 0
+    ):
+        return
+    if existing.get("pr") is not None:
+        return
+    if bool(existing.get("opens_pr")):
+        return
+    raise UsageError(
+        "--pr cannot be recorded on a job that did not record --opens-pr at creation"
+    )
+
+
 def cmd_job(ctx: Context, args):
     _require_token_option(args)
     if args.pr is not None:
@@ -14904,6 +14996,7 @@ def cmd_job(ctx: Context, args):
     )
     existing_before = existing_before_job is not None
     _reject_opens_pr_update(args, existing_before_job)
+    _reject_pr_attach_without_opens_pr(args, existing_before_job)
     if args.title is not None and (
         not isinstance(args.title, str) or not args.title.strip()
     ):
