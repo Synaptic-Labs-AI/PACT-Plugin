@@ -3474,3 +3474,35 @@ class TestRound64ChangelogPins:
             literal in problem
             for problem in _round64_changelog_violations(mutated)
         )
+
+
+ROUND65_CHANGELOG_CLAIMS = (
+    "An owned open PR that is both non-default-base and untrusted records `non_default_base` in `skipped`, matching the `skip_reason` precedence `parked_skip` > `non_default_base` > `untrusted_author`, and candidates skipped for `parked_skip`, `non_default_base` or `untrusted_author` under `cap_blocked` with a stale merge-ready re-gate available are still recorded in `skipped` because the skip is recorded before the cap filter while a blocked selection still returns `reason: \"cap_reached\"` and starts nothing (round 65 A).",
+    "`gate` reads the PR `state` and denies a non-OPEN PR with reason `pr_not_open` before writing any gate row, while a missing or unreadable state fails closed as exit 3 `gh_unreadable` (round 65 A).",
+    "Boundary `ci_scripts_instructions` globs for pytest config files stay scoped to the root, tests trees, `pact-plugin` and the bench test trees (unchanged in round 65); an ancestor-directory pytest config outside those trees (for example `pkg/pytest.ini` above `pkg/tests/`) is not a boundary glob, consistent with the bounded-glob scope and the pinned non-boundary `services/api/conftest.py`, and a consumer check running a subdirectory path can list that file in policy `boundary_extra_paths` (classified `policy_extra`) (an accepted limit, round 65 C).",
+    "A supplied blank or whitespace-only `--motion` on `job` create or update is a usage error (exit 2, detail `--motion must be non-empty`) checked before policy loading and lease checks, like `--branch`, `--worktree` and `--plan-path` (round 65 A).",
+)
+
+
+def _round65_changelog_violations(text: str) -> list[str]:
+    return [
+        f"R65 CHANGELOG claim missing or repeated: {literal}"
+        for literal in ROUND65_CHANGELOG_CLAIMS
+        if text.count(literal) != 1
+    ]
+
+
+class TestRound65ChangelogPins:
+    def test_round65_changelog_claims_are_pinned(self):
+        changelog = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+        assert _round65_changelog_violations(changelog) == []
+
+    @pytest.mark.parametrize("literal", ROUND65_CHANGELOG_CLAIMS)
+    def test_deleting_round65_changelog_claim_reds(self, literal):
+        changelog = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+        mutated = changelog.replace(literal, "", 1)
+        assert mutated != changelog
+        assert any(
+            literal in problem
+            for problem in _round65_changelog_violations(mutated)
+        )

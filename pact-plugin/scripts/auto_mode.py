@@ -35,9 +35,10 @@ Exit codes:
   3  unreadable/unwritable fact or state; JSON {"error": <code>, "detail": ...}
 
 Decision reasons (exit 1): moved_head, moved_base, missing_recorded_base,
-non_default_base, boundary:<class>, check_failed, review_not_merge_ready,
-receipt_missing, policy_malformed, policy_changed, untrusted_author,
-motion_disabled, cap_reached, parked_skip, lease_held, lease_lost.
+non_default_base, pr_not_open, boundary:<class>, check_failed,
+review_not_merge_ready, receipt_missing, policy_malformed, policy_changed,
+untrusted_author, motion_disabled, cap_reached, parked_skip, lease_held,
+lease_lost.
 
 Select outcomes (exit 0): action none carries reason nothing_actionable,
 parked_skip, or cap_reached (parked_skip and cap_reached are also exit-1
@@ -2854,11 +2855,16 @@ def select_next(
             "cap": cap,
         }
     for number in sorted(owned):
+        item_key = f"pr:{number}"
+        if parked_unanswered(item_key, ledger):
+            record_skip(item_key, None, "parked_skip")
+            continue
+        if is_non_default_base(number):
+            record_skip(item_key, None, "non_default_base")
+            continue
         entry = pr_by_number.get(number)
         if entry is not None and (entry.get("author") or "").lower() not in trusted:
-            skipped.append(
-                {"item_key": f"pr:{number}", "motion": None, "reason": "untrusted_author"}
-            )
+            record_skip(item_key, None, "untrusted_author")
 
     all_job_keys = all_job_item_keys(ledger)
     merge_ready_by_item = merge_ready_prs_by_item(ledger)
@@ -3040,10 +3046,10 @@ def select_next(
                 "head_sha": None,
             }
             reason = skip_reason(key)
-            if not cap_allows_item(key):
-                continue
             if reason in ("parked_skip", "non_default_base", "untrusted_author"):
                 record_skip(key, motion, reason)
+            if not cap_allows_item(key):
+                continue
             if reason:
                 continue
             return started(item)
@@ -3060,13 +3066,13 @@ def select_next(
                     key = alert_item_key(alert)
                     if key is None:
                         continue
-                    if not cap_allows_item(key):
-                        continue
                     if motion not in classify_motion({"kind": "alert"}, policy):
                         continue
                     reason = skip_reason(key)
                     if reason in ("parked_skip", "non_default_base", "untrusted_author"):
                         record_skip(key, motion, reason)
+                    if not cap_allows_item(key):
+                        continue
                     if reason:
                         continue
                     return started(
@@ -3096,19 +3102,17 @@ def select_next(
                 if motion not in classify_motion(candidate, policy):
                     continue
                 item = issue_item(issue, motion)
-                if not cap_allows_item(item["item_key"]):
-                    continue
                 reason = skip_reason(item["item_key"])
                 if reason in ("parked_skip", "non_default_base", "untrusted_author"):
                     record_skip(item["item_key"], motion, reason)
+                if not cap_allows_item(item["item_key"]):
+                    continue
                 if reason:
                     continue
                 return started(item)
             if motion in ("backlog", "stack"):
                 for entry in sorted_prs:
                     number = int(entry["number"])
-                    if not cap_allows_item(f"pr:{number}"):
-                        continue
                     if is_non_default_base(number):
                         record_skip(f"pr:{number}", motion, "non_default_base")
                         continue
@@ -3127,6 +3131,8 @@ def select_next(
                     reason = skip_reason(item["item_key"])
                     if reason in ("parked_skip", "non_default_base"):
                         record_skip(item["item_key"], motion, reason)
+                    if not cap_allows_item(item["item_key"]):
+                        continue
                     if reason:
                         continue
                     return started(item)
@@ -3136,11 +3142,11 @@ def select_next(
             for target in policy.get("climb_targets") or []:
                 target_id = target.get("id")
                 key = f"climb:{target_id}"
-                if not cap_allows_item(key):
-                    continue
                 reason = skip_reason(key)
                 if reason in ("parked_skip", "non_default_base", "untrusted_author"):
                     record_skip(key, motion, reason)
+                if not cap_allows_item(key):
+                    continue
                 if reason:
                     continue
                 if (
@@ -3169,11 +3175,11 @@ def select_next(
             if not proposal_norm:
                 continue
             key = create_item_key(proposal_norm)
-            if not cap_allows_item(key):
-                continue
             reason = skip_reason(key)
             if reason in ("parked_skip", "non_default_base", "untrusted_author"):
                 record_skip(key, motion, reason)
+            if not cap_allows_item(key):
+                continue
             if reason:
                 continue
             if (
@@ -14350,6 +14356,7 @@ def cmd_job(ctx: Context, args):
         ("--branch", args.branch),
         ("--worktree", args.worktree),
         ("--plan-path", args.plan_path),
+        ("--motion", args.motion),
     ):
         if value is not None and (
             not isinstance(value, str) or not value.strip()
@@ -14876,12 +14883,22 @@ def cmd_gate(ctx: Context, args):
     _record_rows_with_lease(root, args.token, [])
     info = ctx.repo_info()
     pr_view = _gh_pr_view(
-        ctx.repo, pr, "headRefOid,baseRefName,author", code="gh_unreadable"
+        ctx.repo, pr, "headRefOid,baseRefName,author,state", code="gh_unreadable"
     )
     head_sha = pr_view.get("headRefOid")
     base_ref = pr_view.get("baseRefName")
-    if not _is_sha(head_sha) or not isinstance(base_ref, str) or not base_ref:
-        raise FactError("gh_unreadable", f"gh pr view {pr} missing headRefOid/baseRefName")
+    pr_state = pr_view.get("state")
+    if (
+        not _is_sha(head_sha)
+        or not isinstance(base_ref, str)
+        or not base_ref
+        or not isinstance(pr_state, str)
+        or not pr_state.strip()
+    ):
+        raise FactError(
+            "gh_unreadable",
+            f"gh pr view {pr} missing headRefOid/baseRefName/state",
+        )
     head_sha = head_sha.lower()
     default_branch = info["default_branch"]
     if base_ref != default_branch:
@@ -14893,6 +14910,14 @@ def cmd_gate(ctx: Context, args):
                     f"PR base {base_ref!r} is not the default branch "
                     f"{default_branch!r}"
                 ),
+            },
+        )
+    if pr_state != "OPEN":
+        raise DenyError(
+            ["pr_not_open"],
+            {
+                "decision": "deny",
+                "detail": f"PR state {pr_state!r} is not OPEN",
             },
         )
     author_login = _norm_author(pr_view.get("author"))

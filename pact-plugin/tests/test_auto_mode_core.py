@@ -34689,6 +34689,7 @@ class TestRound56RemediationB:
                 "headRefOid": new_head,
                 "baseRefName": "main",
                 "author": {"login": "michael-wojcik"},
+                "state": "OPEN",
             },
         )
         monkeypatch.setattr(auto_mode, "_gh_base_tip", lambda *a, **k: base_sha)
@@ -38570,7 +38571,12 @@ class TestRound62Base:
                 "item_key": "issue:1",
                 "motion": "bugs",
                 "reason": "non_default_base",
-            }
+            },
+            {
+                "item_key": "pr:12",
+                "motion": None,
+                "reason": "non_default_base",
+            },
         ]
 
         resumed = auto_mode.select_next(
@@ -39257,7 +39263,8 @@ class TestRound62IndependentRemediation:
             for entry in result["skipped"]
         ), result
         assert not any(
-            entry.get("reason") == "non_default_base"
+            entry.get("item_key") == key
+            and entry.get("reason") == "non_default_base"
             for entry in result["skipped"]
         ), result
 
@@ -40690,3 +40697,425 @@ class TestRound64IndependentBase:
         assert no_owned["action"] == "start", no_owned
         assert no_owned["item"]["item_key"] == "climb:perf", no_owned
         assert no_owned["item"]["pr_number"] is None, no_owned
+
+
+class TestRound65Remediation:
+    HEAD = "h" * 40
+    POLICY_SHA = "p" * 40
+
+    def _pr(self, number, *, base="main", author="michael-wojcik"):
+        return {
+            "number": number,
+            "title": f"PR {number}",
+            "author": author,
+            "labels": [],
+            "headRefOid": self.HEAD,
+            "baseRefName": base,
+        }
+
+    def test_round65_owned_pre_loop_skip_precedence(self):
+        policy = _policy(motions=["main-red"])
+        health = _main_health("red", "tip1")
+        ledger = [
+            _job(job_id="j1", item_key="main-red:tip1", motion="main-red", pr=7),
+            _row("job-end", job_id="j1", outcome="abandoned"),
+        ]
+
+        def pr_skip(pr):
+            result = auto_mode.select_next(
+                policy,
+                health,
+                "tip1",
+                [],
+                [pr],
+                [],
+                {},
+                ledger,
+                default_branch="main",
+            )
+            return result, [
+                entry for entry in result["skipped"] if entry["item_key"] == "pr:7"
+            ]
+
+        both, entries = pr_skip(self._pr(7, base="release/x", author="stranger"))
+        assert both["action"] == "none", both
+        assert entries == [
+            {"item_key": "pr:7", "motion": None, "reason": "non_default_base"}
+        ], both
+
+        _, entries = pr_skip(self._pr(7, author="stranger"))
+        assert entries == [
+            {"item_key": "pr:7", "motion": None, "reason": "untrusted_author"}
+        ], entries
+
+        _, entries = pr_skip(self._pr(7, base="release/x"))
+        assert entries == [
+            {"item_key": "pr:7", "motion": None, "reason": "non_default_base"}
+        ], entries
+
+        parked_ledger = ledger + [
+            _row(
+                "park",
+                item_key="pr:7",
+                needs="owner",
+                tried="t",
+                recommendation="r",
+            )
+        ]
+        parked = auto_mode.select_next(
+            policy,
+            health,
+            "tip1",
+            [],
+            [self._pr(7, base="release/x", author="stranger")],
+            [],
+            {},
+            parked_ledger,
+            default_branch="main",
+        )
+        assert [
+            entry for entry in parked["skipped"] if entry["item_key"] == "pr:7"
+        ] == [
+            {"item_key": "pr:7", "motion": None, "reason": "parked_skip"}
+        ], parked
+
+    def test_round65_cap_blocked_stale_regate_records_skips_and_starts_nothing(
+        self,
+    ):
+        default_tip = "n" * 40
+        prs = [self._pr(9), self._pr(7, base="release/x")]
+        ledger = [
+            _job(job_id="j1", item_key="main-red:tip1", motion="main-red", pr=7),
+            _row("job-end", job_id="j1", outcome="abandoned"),
+            _job(job_id="j2", item_key="pr:9", pr=9),
+            _row("job-end", job_id="j2", outcome="merge-ready"),
+            _row(
+                "gate",
+                pr=9,
+                decision="allow",
+                head_sha=self.HEAD,
+                base_sha="o" * 40,
+                policy_sha=self.POLICY_SHA,
+            ),
+        ]
+        result = auto_mode.select_next(
+            _policy(motions=["main-red"], open_pr_cap=1),
+            _main_health("red", "tip1"),
+            default_tip,
+            [],
+            prs,
+            [],
+            {7: ["src/a.py"], 9: ["src/a.py"]},
+            ledger,
+            policy_sha=self.POLICY_SHA,
+            default_branch="main",
+        )
+        assert result["action"] == "none", result
+        assert result["reason"] == "cap_reached", result
+        assert result["item"] is None, result
+        assert {
+            "item_key": "main-red:tip1",
+            "motion": "main-red",
+            "reason": "non_default_base",
+        } in result["skipped"], result
+        assert {
+            "item_key": "pr:7",
+            "motion": None,
+            "reason": "non_default_base",
+        } in result["skipped"], result
+        assert not any(
+            entry["item_key"] == "pr:9" for entry in result["skipped"]
+        ), result
+
+        control_ledger = [
+            _job(job_id="j1", item_key="main-red:tip1", motion="main-red", pr=8),
+            _row("job-end", job_id="j1", outcome="abandoned"),
+            _job(job_id="j2", item_key="pr:9", pr=9),
+            _row("job-end", job_id="j2", outcome="merge-ready"),
+            _row(
+                "gate",
+                pr=9,
+                decision="allow",
+                head_sha=self.HEAD,
+                base_sha="o" * 40,
+                policy_sha=self.POLICY_SHA,
+            ),
+        ]
+        control_prs = [self._pr(8), self._pr(9)]
+        blocked = auto_mode.select_next(
+            _policy(motions=["main-red"], open_pr_cap=1),
+            _main_health("red", "tip1"),
+            default_tip,
+            [],
+            control_prs,
+            [],
+            {8: ["src/a.py"], 9: ["src/a.py"]},
+            control_ledger,
+            policy_sha=self.POLICY_SHA,
+            default_branch="main",
+        )
+        assert blocked["action"] == "none", blocked
+        assert blocked["reason"] == "cap_reached", blocked
+        assert blocked["skipped"] == [], blocked
+
+        unblocked = auto_mode.select_next(
+            _policy(motions=["main-red"], open_pr_cap=10),
+            _main_health("red", "tip1"),
+            default_tip,
+            [],
+            control_prs,
+            [],
+            {8: ["src/a.py"], 9: ["src/a.py"]},
+            control_ledger,
+            policy_sha=self.POLICY_SHA,
+            default_branch="main",
+        )
+        assert unblocked["action"] == "start", unblocked
+        assert unblocked["item"]["item_key"] == "main-red:tip1", unblocked
+        assert unblocked["item"]["pr_number"] == 8, unblocked
+
+
+class TestRound65IndependentBase:
+    HEAD_MIXED = "AbCdEf0123456789ABCDEF0123456789ABCDEF01"
+    HEAD_LOWER = HEAD_MIXED.lower()
+    BASE_SHA = "1" * 40
+    POLICY_SHA = "2" * 40
+
+    def _pr(self, number, *, author="michael-wojcik", base="main", head=None):
+        return {
+            "number": number,
+            "title": f"PR {number}",
+            "author": author,
+            "labels": [],
+            "headRefOid": head or self.HEAD_MIXED,
+            "baseRefName": base,
+        }
+
+    def _owned_ledger(self, item_key, motion, number, *, park=False):
+        rows = [
+            _job(
+                job_id="j1",
+                item_key=item_key,
+                motion=motion,
+                pr=number,
+                opens_pr=not item_key.startswith("pr:"),
+            ),
+            _row("job-end", job_id="j1", outcome="abandoned"),
+        ]
+        if park:
+            rows.append(
+                _row(
+                    "park",
+                    item_key=item_key,
+                    needs="owner",
+                    tried="t",
+                    recommendation="r",
+                )
+            )
+        return rows
+
+    def _select(
+        self,
+        policy,
+        ledger,
+        prs,
+        *,
+        main_health=None,
+        issues=None,
+        alerts=None,
+        proposal=None,
+    ):
+        return auto_mode.select_next(
+            policy,
+            main_health or _main_health(),
+            self.BASE_SHA,
+            issues or [],
+            prs,
+            alerts or [],
+            {},
+            ledger,
+            proposal=proposal,
+            policy_sha=self.POLICY_SHA,
+            default_branch="main",
+        )
+
+    def test_round65_independent_n1_owned_pr_skip_precedence(self):
+        backlog = _policy(motions=["backlog"])
+        ledger = self._owned_ledger("pr:7", "backlog", 7)
+
+        both = self._select(
+            backlog, ledger, [self._pr(7, author="stranger", base="release/x")]
+        )
+        assert both["action"] == "none", both
+        assert [
+            (entry["item_key"], entry["reason"])
+            for entry in both["skipped"]
+            if entry["item_key"] == "pr:7"
+        ] == [("pr:7", "non_default_base")], both
+
+        untrusted_only = self._select(
+            backlog, ledger, [self._pr(7, author="stranger")]
+        )
+        assert untrusted_only["action"] == "none", untrusted_only
+        assert [
+            (entry["item_key"], entry["reason"])
+            for entry in untrusted_only["skipped"]
+            if entry["item_key"] == "pr:7"
+        ] == [("pr:7", "untrusted_author")], untrusted_only
+
+        trusted_nd = self._select(
+            backlog,
+            ledger,
+            [self._pr(7, author="michael-wojcik", base="release/x")],
+        )
+        assert trusted_nd["action"] == "none", trusted_nd
+        assert [
+            (entry["item_key"], entry["reason"])
+            for entry in trusted_nd["skipped"]
+            if entry["item_key"] == "pr:7"
+        ] == [("pr:7", "non_default_base")], trusted_nd
+
+        parked_ledger = ledger + [
+            _row(
+                "park",
+                item_key="pr:7",
+                needs="owner",
+                tried="t",
+                recommendation="r",
+            )
+        ]
+        parked = self._select(
+            backlog,
+            parked_ledger,
+            [self._pr(7, author="stranger", base="release/x")],
+        )
+        assert parked["action"] == "none", parked
+        assert [
+            (entry["item_key"], entry["reason"])
+            for entry in parked["skipped"]
+            if entry["item_key"] == "pr:7"
+        ] == [("pr:7", "parked_skip")], parked
+
+    def _gate_row(self, pr, *, head, base):
+        return _row(
+            "gate",
+            pr=pr,
+            head_sha=head,
+            base_sha=base,
+            policy_sha=self.POLICY_SHA,
+            decision="allow",
+            reasons=[],
+        )
+
+    def test_round65_independent_n2_cap_blocked_records_skips_all_loops(self):
+        alert = {"source": "dependabot", "number": 5, "title": "Alert"}
+        proposal = "Add widget"
+        create_key = auto_mode.create_item_key(
+            auto_mode.normalize_title(proposal)
+        )
+        policy = _policy(
+            motions=[
+                "main-red",
+                "bugs",
+                "security",
+                "backlog",
+                "climb",
+                "create",
+            ],
+            security_source="alerts",
+            climb_targets=[{"id": "perf", "title": "Perf"}],
+            open_pr_cap=1,
+        )
+        ledger = [
+            _job(
+                job_id="j-main-red",
+                item_key="main-red:tip1",
+                motion="main-red",
+                pr=7,
+            ),
+            _row("job-end", job_id="j-main-red", outcome="abandoned"),
+            _job(
+                job_id="j-issue", item_key="issue:1", motion="bugs", pr=6
+            ),
+            _row("job-end", job_id="j-issue", outcome="abandoned"),
+            _job(
+                job_id="j-climb", item_key="climb:perf", motion="climb", pr=8
+            ),
+            _row("job-end", job_id="j-climb", outcome="abandoned"),
+            self._gate_row(9, head="a" * 40, base="b" * 40),
+            _row(
+                "park",
+                item_key="security:alert:dependabot:5",
+                needs="owner",
+                tried="t",
+                recommendation="r",
+            ),
+            _row(
+                "park",
+                item_key=create_key,
+                needs="owner",
+                tried="t",
+                recommendation="r",
+            ),
+        ]
+        prs = [
+            self._pr(6, author="michael-wojcik", base="release/x"),
+            self._pr(7, author="michael-wojcik", base="release/x"),
+            self._pr(8, author="stranger"),
+            self._pr(9, author="stranger", head="c" * 40),
+            self._pr(11, author="michael-wojcik", base="release/x"),
+        ]
+        result = self._select(
+            policy,
+            ledger,
+            prs,
+            main_health=_main_health("red", "tip1", ["ci"]),
+            issues=[{"number": 1, "title": "Bug", "labels": ["bug"]}],
+            alerts=[alert],
+            proposal=proposal,
+        )
+        assert result["action"] == "none", result
+        assert result["item"] is None, result
+        assert result["reason"] == "cap_reached", result
+        assert result["cap"]["limit"] == 1, result["cap"]
+        assert result["cap"]["remaining"] == 0, result["cap"]
+        expected = {
+            "main-red:tip1": ("main-red", "non_default_base"),
+            "issue:1": ("bugs", "non_default_base"),
+            "security:alert:dependabot:5": ("security", "parked_skip"),
+            "climb:perf": ("climb", "untrusted_author"),
+            create_key: ("create", "parked_skip"),
+            "pr:11": ("backlog", "non_default_base"),
+        }
+        by_key = {
+            entry["item_key"]: (entry["motion"], entry["reason"])
+            for entry in result["skipped"]
+            if entry["item_key"] in expected
+        }
+        assert by_key == expected, result["skipped"]
+
+    def test_round65_independent_n2_cap_blocked_controls(self):
+        policy = _policy(motions=["main-red"], open_pr_cap=1)
+        ledger = self._owned_ledger("main-red:tip1", "main-red", 7)
+        prs = [self._pr(7, author="michael-wojcik", base="release/x")]
+        health = _main_health("red", "tip1", ["ci"])
+
+        # cap blocked with no stale re-gateable PR: early return, no skips
+        blocked = self._select(policy, ledger, prs, main_health=health)
+        assert blocked["action"] == "none", blocked
+        assert blocked["reason"] == "cap_reached", blocked
+        assert blocked["item"] is None, blocked
+        assert blocked["skipped"] == [], blocked
+        assert blocked["cap"]["limit"] == 1, blocked["cap"]
+
+        # cap not blocking: the same non-pr candidate records its skip as before
+        open_cap = _policy(motions=["main-red"], open_pr_cap=5)
+        allowed = self._select(open_cap, ledger, prs, main_health=health)
+        assert allowed["action"] == "none", allowed
+        assert allowed["item"] is None, allowed
+        assert any(
+            entry["item_key"] == "main-red:tip1"
+            and entry["motion"] == "main-red"
+            and entry["reason"] == "non_default_base"
+            for entry in allowed["skipped"]
+        ), allowed

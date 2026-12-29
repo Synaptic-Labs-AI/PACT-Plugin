@@ -1259,6 +1259,7 @@ def _pr_state(base_sha, head_sha, pr_number="12", author="michael-wojcik", **ove
             "baseRefOid": base_sha,
             "baseRefName": "main",
             "author": {"login": author},
+            "state": "OPEN",
         }
     }
     state.update(overrides)
@@ -8531,3 +8532,355 @@ class TestRound64IndependentCli:
                     and entry["reason"] == "untrusted_author"
                     for entry in payload["skipped"]
                 ), (label, payload)
+
+
+class TestRound65RemediationCli:
+    def _allow_gate(self, case, repo, base_sha, head_sha, state):
+        h = Harness(case, repo, state)
+        token, _ = _begin(h)
+        proc, payload = h.run("check", "--token", token, "--pr", 12)
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        review_doc = case / "review.md"
+        review_doc.write_text("Reviewed.\n", encoding="utf-8")
+        proc, payload = h.run(
+            "review",
+            "--token",
+            token,
+            "--pr",
+            12,
+            "--head",
+            head_sha,
+            "--base",
+            base_sha,
+            "--verdict",
+            "merge-ready",
+            "--review-doc",
+            str(review_doc),
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        return h, token
+
+    def test_round65_gate_open_allows_and_closed_merged_deny(self, tmp_path):
+        for label, pr_state, expected_rc in (
+            ("open", "OPEN", 0),
+            ("closed", "CLOSED", 1),
+            ("merged", "MERGED", 1),
+        ):
+            case = tmp_path / label
+            case.mkdir()
+            repo, base_sha, head_sha = _feat_repo(case)
+            state = _pr_state(base_sha, head_sha)
+            state["pr_view"]["12"]["state"] = pr_state
+            state["pr_list"] = [_open_pr_entry(12, head_sha, base_sha)]
+            h, token = self._allow_gate(
+                case, repo, base_sha, head_sha, state
+            )
+            before = [
+                row
+                for row in h.ledger_rows()
+                if row.get("event") == "gate"
+            ]
+            proc, payload = h.run("gate", "--token", token, "--pr", 12)
+            assert proc.returncode == expected_rc, (
+                label,
+                proc.stdout,
+                proc.stderr,
+            )
+            after = [
+                row
+                for row in h.ledger_rows()
+                if row.get("event") == "gate"
+            ]
+            if pr_state == "OPEN":
+                assert payload["decision"] == "allow", (label, payload)
+                assert payload["reasons"] == [], (label, payload)
+                assert payload["merge_ready"] is True, (label, payload)
+                assert len(after) == len(before) + 1, label
+            else:
+                assert payload["decision"] == "deny", (label, payload)
+                assert payload["reasons"] == ["pr_not_open"], (label, payload)
+                assert pr_state in payload["detail"], (label, payload)
+                assert after == before, label
+
+    def test_round65_gate_missing_or_blank_state_is_gh_unreadable(self, tmp_path):
+        for label, mutate in (
+            ("missing", lambda view: view.pop("state", None)),
+            ("empty", lambda view: view.__setitem__("state", "")),
+            ("blank", lambda view: view.__setitem__("state", "   ")),
+            ("null", lambda view: view.__setitem__("state", None)),
+        ):
+            case = tmp_path / label
+            case.mkdir()
+            repo, base_sha, head_sha = _feat_repo(case)
+            state = _pr_state(base_sha, head_sha)
+            mutate(state["pr_view"]["12"])
+            h = Harness(case, repo, state)
+            token, _ = _begin(h)
+            proc, payload = h.run("gate", "--token", token, "--pr", 12)
+            assert proc.returncode == 3, (label, proc.stdout, proc.stderr)
+            assert payload["error"] == "gh_unreadable", (label, payload)
+            assert not any(
+                row.get("event") == "gate" for row in h.ledger_rows()
+            ), label
+
+    def test_round65_job_rejects_blank_motion_on_create_and_update(self, tmp_path):
+        repo, main_sha = _setup_repo(tmp_path)
+        h = Harness(tmp_path, repo, _state(main_sha))
+        token, _ = _begin(h)
+
+        for motion in ("", "   "):
+            proc, payload = h.run(
+                "job",
+                "--token",
+                token,
+                "--item",
+                "issue:1",
+                "--motion",
+                motion,
+                "--title",
+                "Bug one",
+            )
+            assert proc.returncode == 2, (motion, proc.stdout, proc.stderr)
+            assert payload["error"] == "usage", (motion, payload)
+
+        proc, payload = h.run(
+            "job", "--token", token, "--item", "issue:1", "--title", "Bug one"
+        )
+        assert proc.returncode == 2, (proc.stdout, proc.stderr)
+        assert payload["error"] == "usage", payload
+        assert not any(row.get("event") == "job" for row in h.ledger_rows())
+
+        proc, payload = h.run(
+            "job",
+            "--token",
+            token,
+            "--item",
+            "issue:1",
+            "--motion",
+            "bugs",
+            "--title",
+            "Bug one",
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert payload["motion"] == "bugs", payload
+
+        for motion in ("", "   "):
+            proc, payload = h.run(
+                "job",
+                "--token",
+                token,
+                "--item",
+                "issue:1",
+                "--motion",
+                motion,
+            )
+            assert proc.returncode == 2, (motion, proc.stdout, proc.stderr)
+            assert payload["error"] == "usage", (motion, payload)
+
+        proc, payload = h.run(
+            "job", "--token", token, "--item", "issue:1", "--motion", "backlog"
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert payload["motion"] == "backlog", payload
+
+
+class TestRound65IndependentCli:
+    def _gate_case(self, tmp_path, label, pr_state_value):
+        case = tmp_path / label
+        case.mkdir()
+        repo, base_sha, head_sha = _feat_repo(case)
+        state = _pr_state(base_sha, head_sha)
+        state["pr_view"]["12"]["state"] = pr_state_value
+        h = Harness(case, repo, state)
+        return case, repo, base_sha, head_sha, h
+
+    def _record_receipts(self, h, case, base_sha, head_sha):
+        token, _ = _begin(h)
+        proc, payload = h.run("check", "--token", token, "--pr", 12)
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        review_doc = case / "review.md"
+        review_doc.write_text("Reviewed.\n", encoding="utf-8")
+        proc, payload = h.run(
+            "review",
+            "--token",
+            token,
+            "--pr",
+            12,
+            "--head",
+            head_sha,
+            "--base",
+            base_sha,
+            "--verdict",
+            "merge-ready",
+            "--review-doc",
+            str(review_doc),
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        return token
+
+    def test_round65_independent_cli_gate_denies_closed_and_merged_prs(
+        self, tmp_path
+    ):
+        for label, pr_state_value in (
+            ("closed", "CLOSED"),
+            ("merged", "MERGED"),
+        ):
+            case, repo, base_sha, head_sha, h = self._gate_case(
+                tmp_path, label, pr_state_value
+            )
+            token = self._record_receipts(h, case, base_sha, head_sha)
+            proc, payload = h.run("gate", "--token", token, "--pr", 12)
+            assert proc.returncode == 1, (label, proc.stdout, proc.stderr)
+            assert payload["reasons"] == ["pr_not_open"], (label, payload)
+            assert payload["decision"] == "deny", (label, payload)
+            assert payload.get("merge_ready", False) is False, (
+                label,
+                payload,
+            )
+            assert not any(
+                row["event"] == "gate" for row in h.ledger_rows()
+            ), label
+
+        case = tmp_path / "open"
+        case.mkdir()
+        repo, base_sha, head_sha = _feat_repo(case)
+        state = _pr_state(base_sha, head_sha)
+        state["pr_view"]["12"]["state"] = "OPEN"
+        h = Harness(case, repo, state)
+        token = self._record_receipts(h, case, base_sha, head_sha)
+        proc, payload = h.run("gate", "--token", token, "--pr", 12)
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert payload["decision"] == "allow", payload
+        assert payload["merge_ready"] is True, payload
+        assert payload["reasons"] == [], payload
+        gate_rows = [
+            row for row in h.ledger_rows() if row["event"] == "gate"
+        ]
+        assert gate_rows and gate_rows[-1]["decision"] == "allow", gate_rows
+        views = [
+            entry
+            for entry in h.gh_log()
+            if entry[:3] == ["pr", "view", "12"]
+        ]
+        assert views, h.gh_log()
+        last = views[-1]
+        fields = last[last.index("--json") + 1].split(",")
+        assert "state" in fields, last
+        assert "headRefOid" in fields and "baseRefName" in fields, last
+
+    def test_round65_independent_cli_gate_unreadable_state(self, tmp_path):
+        variants = (
+            ("missing", None),
+            ("empty", ""),
+            ("blank", "   "),
+            ("non_string", 123),
+        )
+        for label, value in variants:
+            case = tmp_path / label
+            case.mkdir()
+            repo, base_sha, head_sha = _feat_repo(case)
+            state = _pr_state(base_sha, head_sha)
+            if value is None:
+                state["pr_view"]["12"].pop("state", None)
+            else:
+                state["pr_view"]["12"]["state"] = value
+            h = Harness(case, repo, state)
+            token = self._record_receipts(h, case, base_sha, head_sha)
+            proc, payload = h.run("gate", "--token", token, "--pr", 12)
+            assert proc.returncode == 3, (label, proc.stdout, proc.stderr)
+            assert payload["error"] == "gh_unreadable", (label, payload)
+            assert not any(
+                row["event"] == "gate" for row in h.ledger_rows()
+            ), label
+
+    def test_round65_independent_cli_job_blank_motion_is_usage(
+        self, tmp_path
+    ):
+        repo, main_sha = _setup_repo(
+            tmp_path, _policy_text(motions='["bugs", "backlog"]')
+        )
+        h = Harness(tmp_path, repo, _state(main_sha))
+        token, _ = _begin(h)
+
+        for motion in ("   ", "\t\n"):
+            proc, payload = h.run(
+                "job",
+                "--token",
+                token,
+                "--item",
+                "issue:1",
+                "--motion",
+                motion,
+                "--title",
+                "T",
+            )
+            assert proc.returncode == 2, (
+                motion,
+                proc.stdout,
+                proc.stderr,
+            )
+            assert payload["error"] == "usage", (motion, payload)
+            assert "motion" in payload["detail"], (motion, payload)
+        assert not any(
+            row["event"] == "job" for row in h.ledger_rows()
+        )
+
+        proc, payload = h.run(
+            "job", "--token", token, "--item", "issue:1", "--title", "T"
+        )
+        assert proc.returncode == 2 and payload["error"] == "usage"
+
+        proc, payload = h.run(
+            "job",
+            "--token",
+            token,
+            "--item",
+            "issue:1",
+            "--motion",
+            "bugs",
+            "--title",
+            "T",
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert payload["motion"] == "bugs", payload
+        job_rows = [
+            row for row in h.ledger_rows() if row["event"] == "job"
+        ]
+        assert len(job_rows) == 1 and job_rows[0]["motion"] == "bugs"
+
+        for motion in ("", "   "):
+            proc, payload = h.run(
+                "job",
+                "--token",
+                token,
+                "--item",
+                "issue:1",
+                "--motion",
+                motion,
+            )
+            assert proc.returncode == 2, (
+                motion,
+                proc.stdout,
+                proc.stderr,
+            )
+            assert payload["error"] == "usage", (motion, payload)
+        job_rows = [
+            row for row in h.ledger_rows() if row["event"] == "job"
+        ]
+        assert len(job_rows) == 1 and job_rows[0]["motion"] == "bugs"
+
+        proc, payload = h.run(
+            "job",
+            "--token",
+            token,
+            "--item",
+            "issue:1",
+            "--motion",
+            "backlog",
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert payload["motion"] == "backlog", payload
+        job_rows = [
+            row for row in h.ledger_rows() if row["event"] == "job"
+        ]
+        assert job_rows[-1]["motion"] == "backlog"
