@@ -173,7 +173,12 @@ class TestForkedLeadIsRecorded:
         assert f"`{_ALIGNED_TEAM}`" in context and str(_sdir(home, fork)) in context
         assert _VALUES_MARK in context
         assert _STALE_MARK not in context
-        assert [e.get("source") for e in _events(home, fork, "session_start")] == ["prompt"]
+        starts = _events(home, fork, "session_start")
+        assert [e.get("source") for e in starts] == ["prompt"]
+        # Run first, the writer has already replaced the recorded name.
+        saved = "session-persist0" if order[0] == "bootstrap_prompt_gate.py" else _ALIGNED_TEAM
+        assert (starts[0]["saved_team"], starts[0]["team"]) == (saved, _ALIGNED_TEAM)
+        assert "saved_team" not in _events(home, parent, "session_start")[0]
         assert len(_events(home, fork, "session_resumption_surfaced")) == 1
 
     def test_no_claim_means_no_resumption_marker(self, tmp_path):

@@ -2235,6 +2235,8 @@ def main():
                 _start_fields = {}
                 if prev_session_dir and not _same_dir(prev_session_dir, session_dir):
                     _start_fields["prev_session_dir"] = prev_session_dir
+                if saved.get("team_name"):
+                    _start_fields["saved_team"] = saved["team_name"]
                 # Non-gating entrypoint diagnostic (post-mortem launcher
                 # attribution; the OPTIONAL journal schema type-checks a
                 # PRESENT non-empty str, so the field is OMITTED when the
@@ -2431,7 +2433,8 @@ def main():
                         "check of Step 2 and do what it decides, before any message to the "
                         "secretary. Only when it decides to reuse the secretary, re-engage "
                         "it: SendMessage(to='secretary', "
-                        "message='Post-compaction: deliver session briefing with current state.')."
+                        "message='Post-compaction: deliver session briefing with current state.'). "
+                        "A teammate that was stopped must be spawned again before you message it."
                     )
                 # The compact-summary path is single-use: the secretary ARCHIVES
                 # it after processing, so a lead that reads even slightly later

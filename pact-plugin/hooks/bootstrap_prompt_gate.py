@@ -221,7 +221,7 @@ def _append_session_start(
 ) -> bool:
     """Append this lead's session_start (source "prompt"); True when it
     landed. Records prev_session_dir when it is set and is not this
-    session's own dir. Never raises."""
+    session's own dir, and the team the context file names. Never raises."""
     try:
         import os
 
@@ -231,6 +231,10 @@ def _append_session_start(
         extra = {}
         if prev_session_dir and not _same_dir(prev_session_dir, session_dir):
             extra["prev_session_dir"] = prev_session_dir
+        # The recorded name, which `team` below can already differ from.
+        saved_team = pact_context.get_pact_context().get("team_name")
+        if saved_team:
+            extra["saved_team"] = saved_team
         return append_event(
             make_event(
                 "session_start",

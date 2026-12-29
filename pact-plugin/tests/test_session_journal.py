@@ -4302,6 +4302,7 @@ class TestValidateOptionalFieldTypes:
         assert _OPTIONAL_FIELDS_BY_TYPE.get("session_start") == {
             "source": str,
             "prev_session_dir": str,
+            "saved_team": str,
             "entrypoint": str,
             "lead_address": str,
         }
@@ -4310,6 +4311,8 @@ class TestValidateOptionalFieldTypes:
             "session_start", prev_session_dir="/tmp/prev", **base))[0]
         assert not _validate_event_schema(make_event(
             "session_start", prev_session_dir=7, **base))[0]
+        assert not _validate_event_schema(make_event(
+            "session_start", saved_team=7, **base))[0]
         assert _validate_event_schema(make_event(
             "session_start", entrypoint="remote", **base))[0]
         assert not _validate_event_schema(make_event(

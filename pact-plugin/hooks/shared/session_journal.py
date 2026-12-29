@@ -518,12 +518,16 @@ _OPTIONAL_FIELDS_BY_TYPE: dict[str, dict[str, type]] = {
     # paths and emits a non-str source. Both writers add `prev_session_dir`,
     # the session dir the project CLAUDE.md named before this one, when there
     # is one and it is not this session's own; session_resume walks it to
-    # reach a claim behind sessions that did nothing. session_init writes
+    # reach a claim behind sessions that did nothing. Both also add
+    # `saved_team`, the team the context file named before this start, when
+    # it named one: a start can replace it with no team_realigned event, and
+    # the resume text looks for tasks under it. session_init writes
     # `lead_address` on lead frames: the in-hook reading of the cloud signal
     # (docs/architecture/session-start-lead-address.md §4.3).
     "session_start": {
         "source": str,
         "prev_session_dir": str,
+        "saved_team": str,
         "entrypoint": str,
         "lead_address": str,
     },

@@ -56,7 +56,6 @@ from shared.pact_context import (
     LEAD_ADDRESSES,
     _build_session_path,
     _is_unknown_or_missing_session,
-    _read_lead_session_id,
     generate_team_name,
     get_session_dir,
     identity_matched_team,
@@ -1873,33 +1872,26 @@ def _session_ended(session_dir: str) -> bool:
         return False
 
 
-def _task_folders_of(session_dir: str, recorded_team: str) -> dict[str, bool]:
+def _task_folders_of(session_dir: str, recorded_team: str) -> list[str]:
     """Every folder under tasks/ that can hold the tasks of session_dir's
-    session, each with whether its tasks are certainly that session's and still
-    where the work is.
-
-    The folders: the team it recorded last, the teams its journal names (a
-    resume can move the record, so the last one is not enough; the launch in
-    progress has journaled its own team by now), the team whose config names it
-    as lead, and the two folders named for its id. Certain are the last three,
-    unless the session moved away from that team: its tasks can then have been
-    re-created, and finished, under the team it moved to."""
+    session: the team it recorded last, the teams its journal names (a launch
+    can replace the record without a team_realigned event, so each start also
+    names the team it replaced), the team whose config names it as lead, and
+    the two folders named for its id. A folder can also hold another session's
+    tasks, or old copies of tasks re-created under a later team."""
     session_id = Path(session_dir).name
-    named_for_it = [generate_team_name({"session_id": session_id}), session_id]
     folders = [recorded_team]
-    moved_from = set()
     for event in read_events_from(session_dir):
         if event.get("type") == "session_start":
-            folders.append(event.get("team"))
+            folders += [event.get("saved_team"), event.get("team")]
         elif event.get("type") == "team_realigned":
             folders += [event.get("from"), event.get("to")]
-            moved_from.add(event.get("from"))
-    folders += [identity_matched_team(session_id), *named_for_it]
-    return {
-        folder: folder not in moved_from
-        and (folder in named_for_it or _read_lead_session_id(folder) == session_id)
-        for folder in folders if is_safe_path_component(folder)
-    }
+    folders += [
+        identity_matched_team(session_id),
+        generate_team_name({"session_id": session_id}),
+        session_id,
+    ]
+    return list(dict.fromkeys(f for f in folders if is_safe_path_component(f)))
 
 
 def _in_flight_prompt(
@@ -1914,8 +1906,8 @@ def _in_flight_prompt(
     value the caller read first. Another session's dir counts only once that
     session has ended, so a live parallel session is never read as this
     one's predecessor. Each folder of _task_folders_of that holds in-progress
-    tasks is named; one that is not certain is named with a clause that asks
-    the lead to check its tasks first.
+    tasks is named, and the lead is asked to check each task: nothing on disk
+    settles whose it is or whether it was finished elsewhere.
     """
     own = _same_dir(claim_dir, own_session_dir)
     if not own and not _session_ended(claim_dir):
@@ -1925,29 +1917,28 @@ def _in_flight_prompt(
         team = ""
     phases = open_workflow_phases(claim_dir)
     held = []
-    for folder, certain in _task_folders_of(claim_dir, team).items():
+    for folder in _task_folders_of(claim_dir, team):
         ids = in_progress_task_ids(folder)
-        if not ids:
-            continue
-        text = (
-            f"{', '.join(_sanitize_prompt_field(i) for i in ids)} "
-            f"in `tasks/{_sanitize_prompt_field(folder)}/`"
-        )
-        if not certain:
-            text += (
-                " (check these first: they can belong to another session, or can "
-                "already have been re-created and finished under another team)"
+        if ids:
+            held.append(
+                f"{', '.join(_sanitize_prompt_field(i) for i in ids)} "
+                f"in `tasks/{_sanitize_prompt_field(folder)}/`"
             )
-        held.append(text)
     if not phases and not held:
         return None
     phase_text = ", ".join(_sanitize_prompt_field(p) for p in phases) or "none"
     team_text = _sanitize_prompt_field(team) if team else "none"
     task_text = " and ".join(held) or f"none in `tasks/{team_text}/`"
+    check_text = (
+        " Before you resume one of these tasks, check it: it can belong to another "
+        "session, or can already have been re-created and finished under another "
+        "team. When it is this session's and unfinished but `TaskList` does not "
+        "show it, create it again."
+    ) if held else ""
     return (
         f"Work was in progress when this session last ran: phases "
         f"{phase_text}; in-progress tasks {task_text}. "
-        f"Treat this as a resume."
+        f"Treat this as a resume.{check_text}"
     )
 
 

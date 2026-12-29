@@ -920,7 +920,8 @@ class TestRefreshSurfacingMatrix:
             f"If work goes on, first read {path}, run the journal check of Step 2 and do what it "
             "decides, before any message to the secretary. Only when it decides to reuse the "
             "secretary, re-engage it: SendMessage(to='secretary', "
-            "message='Post-compaction: deliver session briefing with current state.')."
+            "message='Post-compaction: deliver session briefing with current state.'). "
+            "A teammate that was stopped must be spawned again before you message it."
         ) in additional
         assert additional.count("SendMessage(to='secretary'") == 1
         assert "stopped by" not in additional
