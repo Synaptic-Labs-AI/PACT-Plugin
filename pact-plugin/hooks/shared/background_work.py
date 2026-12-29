@@ -1195,11 +1195,12 @@ def teammate_launch_name(input_data: Any, team_name: str) -> str:
       2. `agent_type` names a member: an in-process teammate, whose frame
          carries its own name in that field. Returns that name (a
          subagent-shaped `agent_id` is refused here even then).
-      3. An `agent_id` is present. `name@<this team>` returns `name`. Any other
-         id, such as a bare hex id, is an Agent-tool subagent, because an
-         in-process teammate already matched at step 2. No captured frame has
-         the `name@team` shape: a measured separate-process teammate frame
-         carries no `agent_id` and resolves at step 4.
+      3. An `agent_id` is present. A subagent-shaped id returns the name the
+         cloud roster backs for it: a cloud teammate, or "" for an ordinary
+         subagent. `name@<this team>` returns `name`. Any other id is not a
+         teammate, because an in-process one already matched at step 2. No
+         captured frame has the `name@team` shape: a measured separate-process
+         teammate frame carries no `agent_id` and resolves at step 4.
       4. No `agent_id`, a `session_id` that is not the lead's, and a session
          registry entry for this team: a separate-process teammate. Returns
          the registry's name.
@@ -1217,6 +1218,11 @@ def teammate_launch_name(input_data: Any, team_name: str) -> str:
         agent_type, team_name, agent_id=input_data.get("agent_id")
     ):
         return agent_type
+    if subagent_launcher_id(input_data):
+        # Lazy: track_files loads this module on every Bash call.
+        from .actor_identity import roster_backed_name
+
+        return roster_backed_name(input_data, team_name)
     agent_id = input_data.get("agent_id")
     if agent_id:
         if not isinstance(agent_id, str):
@@ -1389,9 +1395,9 @@ def record_background_launch(input_data: Any, now: datetime | None = None) -> bo
     #
     # A TEAMMATE is decided by one predicate shared with the launch advisory,
     # so the two cover the same population. That predicate refuses the lead and
-    # an Agent-tool subagent: a subagent would otherwise reach the session
-    # registry on the LEAD's session id and be recorded against whichever
-    # member that id names.
+    # an ordinary Agent-tool subagent: a subagent would otherwise reach the
+    # session registry on the LEAD's session id and be recorded against
+    # whichever member that id names.
     #
     # A SUBAGENT is admitted here on its own EXPLICIT `agent_id`, and only
     # that. The shell it launches lands in the lead's background_tasks with no
@@ -1406,14 +1412,11 @@ def record_background_launch(input_data: Any, now: datetime | None = None) -> bo
     # the two id shapes cannot overlap. A subagent's id is "a" + 16 hex; an
     # in-process teammate's is "a" + its name + "-" + 16 hex, and the hyphen
     # means it can never fullmatch the subagent pattern. That format is the
-    # platform's, and nothing here checks that it holds. If a teammate's frame
-    # ever carried a bare "a" + 16 hex id, its launch would be filed as a
-    # subagent row, and that teammate's turn-end gate would skip it on two
-    # grounds at once — the row names the id rather than the member, and it
-    # carries the subagent marker — with nothing reporting the miss. That would
-    # not be a regression: before subagent rows existed, the teammate predicate
-    # already refused a subagent-shaped id, so the same frame was not recorded
-    # at all.
+    # platform's, and nothing here checks that it holds.
+    #
+    # A CLOUD TEAMMATE HAS THE SUBAGENT SHAPE, so its launch is filed as a
+    # subagent row too. Its turn-end gate finds the row by the frame's own
+    # agent_id (turn_end_gate._is_own_row), which needs no name at launch.
     subagent_id = subagent_launcher_id(input_data)
     if not subagent_id and not is_teammate_launch_frame(input_data, team_name):
         return False

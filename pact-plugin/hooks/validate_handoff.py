@@ -9,9 +9,9 @@ Used by: Claude Code hooks.json, as the only SubagentStop hook, so each
 
 Validated population: Agent-tool subagents whose agent_type carries a PACT
 prefix must complete with proper handoff information (produced, decisions,
-next steps) in their transcript text. In-process Agent Teams teammates are
-excluded from that check on purpose: a teammate's HANDOFF is its task
-metadata, which the task gates validate, and its turn ends are ordinary
+next steps) in their transcript text. Agent Teams teammates, in-process or
+cloud, are excluded from that check on purpose: a teammate's HANDOFF is its
+task metadata, which the task gates validate, and its turn ends are ordinary
 idles, so a prose check would refuse every idle. Teammates get only the
 background-work check.
 
@@ -29,7 +29,7 @@ emit-eligibility short-circuits on an absent handoff — and therefore fires in
 BOTH teammate modes (in-process AND separate-process). (A completion-time
 advisory branch that once emitted `handoff_missing` / `handoff_schema_invalid`
 there was permanently dormant under the bare-owner convention and has been
-retired.) This prose check runs for NO teammate: an in-process teammate is
+retired.) This prose check runs for NO teammate: an in-process or cloud teammate is
 excluded in main (see _is_teammate_frame), and a separate-process (e.g.
 tmux/iTerm2) teammate fires its OWN Stop/SessionEnd, never a SubagentStop in
 the lead's process. That absence is intentional and acceptable: the lead-side
@@ -272,7 +272,7 @@ def _background_verdict(input_data: dict):
 
 
 def _is_teammate_frame(input_data: dict) -> bool:
-    """True iff this SubagentStop belongs to an in-process Agent Teams teammate.
+    """True iff this SubagentStop belongs to an in-process or cloud teammate.
 
     A teammate skips the prose HANDOFF check even when its agent_type carries
     a PACT prefix: its HANDOFF is its task metadata, which the task gates
@@ -284,7 +284,7 @@ def _is_teammate_frame(input_data: dict) -> bool:
 
         pact_context.init(input_data)
         team = pact_context.get_team_name()
-        return bool(turn_end_gate.teammate_identity(input_data, team))
+        return turn_end_gate.is_teammate_turn_end(input_data, team)
     except Exception:
         return False
 
@@ -349,7 +349,7 @@ def main():
         transcript = input_data.get("last_assistant_message", "") or input_data.get("transcript", "")
         # #812 role-class gate: key on the harness-set ``agent_type``, NOT
         # ``agent_id``. The prose check below runs only for PACT agents, and
-        # never for an in-process teammate (see _is_teammate_frame).
+        # never for a teammate (see _is_teammate_frame).
         agent_type = input_data.get("agent_type", "")
 
         # Evaluated before the PACT-agent gate: an in-process teammate's frame

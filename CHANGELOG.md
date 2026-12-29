@@ -18,20 +18,28 @@ column 0. Inside a section use `###` or deeper; an `## [Unreleased]` heading
 goes only above the newest version. Every PR checks the whole file with
 `.github/scripts/check-release-notes.sh`.
 
-## v4.9.13: a report made during a wait is not a result
+## v4.9.13: PACT recognises cloud teammates when their turn ends
 
 ### Summary
+
+In a Claude Code cloud session, PACT did not recognise its own teammates when their turn ended. It treated each one as an ordinary subagent: a teammate that only paused to wait for the lead was refused with `PACT Handoff Refusal` and told to write a HANDOFF, and a teammate that ended its turn over its own running background job got no reminder. PACT now knows who a cloud teammate is from the record it keeps of the lead's spawns. Teammates can pause without that refusal, and they get the same reminder about background jobs as local teammates.
+
+One request stays, because it comes from Claude Code and not from PACT: the platform can still ask a cloud teammate to hand back a report before its run ends. The rest of this release deals with that report.
 
 Claude Code can make a teammate deliver a report and end its run while the teammate is only waiting for the lead, for example for approval of its teachback. Such a report can read like a finished or failed task. PACT now tells the teammate to label it as a wait report, and tells the lead to read the task and resolve the wait instead of starting the work again. Refs issue #1777.
 
 ### What landed
 
+- Turn end in the cloud: a teammate that the lead spawned by name skips the check for a written HANDOFF, as local teammates do. Its HANDOFF is in its task. Ordinary subagents, unnamed spawns and agents started by another agent are still checked.
+- Background jobs in the cloud: a teammate that ends its turn while a job it started is still running, with no `intentional_wait` that covers the job, is told so once. It is told only about its own jobs, and only when PACT is sure of its name. It also gets the advice about background jobs when it starts one, and the teammate version of the advice about filler waits.
 - Teammates: when made to report during a wait, a teammate starts with `WAIT REPORT, not a final report.`, names the task, the wait and who resolves it, and says what is stored and what is unfinished. It leaves the task and the wait as they are. This report does not need the HANDOFF that ends other responses.
 - Orchestrator persona: before it acts on a report from a teammate whose task is still in progress, the lead reads the task file. If the teammate is waiting, the lead does not dispatch again, respawn, reject, complete the task or run `/PACT:imPACT` because of the report. It resolves the wait, and its message resumes the teammate.
 - Stall detection: a teammate whose run ended is not a stall while its task carries a live wait.
 - Tests: `tests/test_handback_during_wait_pins.py` compares each of these passages in full. It does not show how a live lead or teammate follows them.
 
 ### Why
+
+A cloud session has no team config file, and a cloud teammate's hook input carries its type but not its name. The checks at turn end looked only in those two places.
 
 The rules for waiting covered a teammate that goes idle, not one whose run ends with a report. The stall rules listed an ended run as a stall, and their recovery steps close the task and start a new teammate.
 

@@ -138,11 +138,7 @@ try:
     from shared.intentional_wait import is_self_complete_exempt
     from shared.session_state import is_safe_path_component
     from shared import cloud_roster, subagent_meta
-    from shared.actor_identity import (
-        SOURCE_ROSTER,
-        SOURCE_ROSTER_VERIFIED,
-        resolve_actor,
-    )
+    from shared.actor_identity import roster_backed_name
     from shared.agent_handoff_marker import sanitize_path_component
     _IMPORTS_OK = True
 except BaseException:  # noqa: BLE001 — fail-OPEN catch-all (this gate never denies)
@@ -512,20 +508,13 @@ def _owned_claimable(tasks: list, name: str, team_name: str) -> list:
     ]
 
 
-# Resolution sources whose name the cloud roster backs (shared/actor_identity).
-# Empty when the imports failed (main() then never reaches _evaluate).
-_ROSTER_BACKED_SOURCES = (
-    frozenset({SOURCE_ROSTER_VERIFIED, SOURCE_ROSTER}) if _IMPORTS_OK else frozenset()
-)
-
-
 def _evaluate_cloud(stdin: dict, team_name: str) -> str | None:
     """The cloud tier (no team config): nudge only, NEVER auto-claim.
 
     Runs only when the team has no config.json (cloud_roster.applies) and the
     frame is an Agent-tool subagent's (agent_id a<16hex>); every other
     unknown-topology frame keeps the total NO-OP. The actor is resolved from
-    harness data and the cloud roster (actor_identity.resolve_actor). A name
+    harness data and the cloud roster (actor_identity.roster_backed_name). A name
     the roster backs gets the task-specific nudge for that owner's claimable
     tasks; any other resolution (unbound, unattributed, meta-only) gets the
     generic, attribution-free advisory under the F3 relevance guard, because
@@ -540,9 +529,9 @@ def _evaluate_cloud(stdin: dict, team_name: str) -> str | None:
     if not subagent_meta.subagent_launcher_id(stdin):
         return None
     tasks = list(iter_team_task_jsons(team_name))
-    actor = resolve_actor(stdin, team_name)
-    if actor.source in _ROSTER_BACKED_SOURCES and actor.name:
-        mine = _owned_claimable(tasks, actor.name, team_name)
+    name = roster_backed_name(stdin, team_name)
+    if name:
+        mine = _owned_claimable(tasks, name, team_name)
         if not mine:
             return None
         if len(mine) == 1:
