@@ -81,6 +81,7 @@ import sys
 import tempfile
 import threading
 import tomllib
+import unicodedata
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import quote, unquote, urlsplit
@@ -258,6 +259,30 @@ TEST_PATH_GLOBS = (
     "**/tests/**",
     "bench/tests/**",
     "pact-plugin/skills/*/test_*.py",
+    "**/*_test.go",
+    "**/*.test.ts",
+    "**/*.test.tsx",
+    "**/*.test.js",
+    "**/*.test.jsx",
+    "**/*.test.mjs",
+    "**/*.test.cjs",
+    "**/*.spec.ts",
+    "**/*.spec.tsx",
+    "**/*.spec.js",
+    "**/*.spec.jsx",
+    "**/*.spec.mjs",
+    "**/*.spec.cjs",
+    "**/__tests__/**",
+    "**/*_spec.rb",
+    "**/*_test.rb",
+    "**/*Test.java",
+    "**/*Tests.java",
+)
+
+# Java test suffixes are case-sensitive: Contest.java / Attest.java are not
+# tests even though the boundary matcher defaults to case-insensitive globs.
+_CASE_SENSITIVE_TEST_PATH_GLOBS = frozenset(
+    {"**/*Test.java", "**/*Tests.java"}
 )
 
 CI_SCRIPT_JUDGE_GLOBS = (
@@ -868,7 +893,14 @@ def _boundary_matches_any(globs, path: str) -> bool:
 
 
 def _is_test_path(path: str) -> bool:
-    return _boundary_matches_any(TEST_PATH_GLOBS, path)
+    return any(
+        glob_match(
+            pattern,
+            path,
+            case_insensitive=pattern not in _CASE_SENSITIVE_TEST_PATH_GLOBS,
+        )
+        for pattern in TEST_PATH_GLOBS
+    )
 
 
 def _is_release_path(path: str) -> bool:
@@ -13363,7 +13395,7 @@ def _record_python_lock_edges(pairs, package, version, raw, *, uv):
     return False
 
 
-def _record_uv_group_edges(pairs, package, version, raw) -> bool:
+def _record_uv_group_edges(pairs, package, version, raw, table_name) -> bool:
     if not isinstance(raw, dict):
         return True
     bad = False
@@ -13378,6 +13410,9 @@ def _record_uv_group_edges(pairs, package, version, raw) -> bool:
             if not isinstance(item, dict):
                 bad = True
                 continue
+            if "group" in item or "table" in item:
+                bad = True
+                continue
             dep_name = item.get("name")
             if not isinstance(dep_name, str) or not dep_name.strip():
                 bad = True
@@ -13387,7 +13422,9 @@ def _record_uv_group_edges(pairs, package, version, raw) -> bool:
                 for field, value in item.items()
                 if field != "name"
             }
-            constraint = _json_sorted_value({"group": group, **extra})
+            constraint = _json_sorted_value(
+                {"table": table_name, "group": group, **extra}
+            )
             if constraint is None:
                 bad = True
                 continue
@@ -13582,7 +13619,7 @@ def _parse_poetry_lock_content(text: str, *, uv: bool = False):
         if uv:
             for table_name in ("optional-dependencies", "dev-dependencies"):
                 if table_name in entry and _record_uv_group_edges(
-                    pairs, key, parsed, entry[table_name]
+                    pairs, key, parsed, entry[table_name], table_name
                 ):
                     edge_bad = True
         if edge_bad:
@@ -14164,6 +14201,7 @@ def render_digest(data: dict) -> str:
             for char in normalized
             if ord(char) >= 0x20
             and not 0x7F <= ord(char) <= 0x9F
+            and unicodedata.category(char) != "Cf"
         )
 
     def digest_title(entry: dict) -> str:
@@ -14894,6 +14932,9 @@ def _reject_pr_attach_without_opens_pr(args, existing) -> None:
         return
     if bool(existing.get("opens_pr")):
         return
+    item_key = existing.get("item_key")
+    if isinstance(item_key, str) and item_key.startswith("pr:"):
+        return
     raise UsageError(
         "--pr cannot be recorded on a job that did not record --opens-pr at creation"
     )
@@ -15071,6 +15112,7 @@ def cmd_job(ctx: Context, args):
             }
         else:
             _reject_opens_pr_update(args, existing)
+            _reject_pr_attach_without_opens_pr(args, existing)
             job_id = existing["job_id"]
             record = {
                 key: existing.get(key)

@@ -46947,3 +46947,1346 @@ class TestRound75Independent:
         assert rows[-1]["pr"] == 77
         assert rows[-1]["opens_pr"] is True
         assert len(fetches) == 2
+
+
+class TestRound76Remediation:
+    """R76 fixes: uv table constraints and override rejection, cmd_job PR
+    attach guard under the lock and pr: exemption, cross-language test paths,
+    and Unicode Cf stripping."""
+
+    def _classify(self, path, old, new):
+        return auto_mode.classify_boundary(
+            _content_facts(path, old, new), _policy()
+        )
+
+    def _classify_facts(self, facts):
+        return auto_mode.classify_boundary(facts, _policy())
+
+    def test_round76_uv_group_table_constraint_and_malformed_overrides(self):
+        def uv_lock(optional=None, dev=None):
+            text = (
+                'version = 1\n\n[[package]]\nname = "foo"\nversion = "1.0.0"\n'
+                'dependencies = [{ name = "bar" }]\n'
+            )
+            if optional is not None:
+                text += (
+                    "\n[package.optional-dependencies]\n" + optional + "\n"
+                )
+            if dev is not None:
+                text += "\n[package.dev-dependencies]\n" + dev + "\n"
+            return text
+
+        optional = uv_lock(
+            optional='shared = [{ name = "baz", version = "1.0.0" }]'
+        )
+        dev = uv_lock(
+            dev='shared = [{ name = "baz", version = "1.0.0" }]'
+        )
+        assert self._classify("uv.lock", optional, optional) == []
+        assert self._classify("uv.lock", optional, dev) == ["major_updates"]
+        assert self._classify("uv.lock", dev, optional) == ["major_updates"]
+
+        pairs, bad = auto_mode._parse_poetry_lock_content(
+            optional, uv=True
+        )
+        assert bad is False
+        edges = next(
+            edge_map
+            for (name, _version), edge_map in pairs.package_edges.items()
+            if name == "foo"
+        )
+        assert edges["baz"] == {
+            '{"group":"shared","table":"optional-dependencies",'
+            '"version":"1.0.0"}'
+        }
+        dev_pairs, dev_bad = auto_mode._parse_poetry_lock_content(
+            dev, uv=True
+        )
+        assert dev_bad is False
+        dev_edges = next(
+            edge_map
+            for (name, _version), edge_map in dev_pairs.package_edges.items()
+            if name == "foo"
+        )
+        assert dev_edges["baz"] == {
+            '{"group":"shared","table":"dev-dependencies",'
+            '"version":"1.0.0"}'
+        }
+
+        override_cases = (
+            (
+                "optional",
+                'extra = [{ name = "baz", version = "1.0.0", '
+                'group = "dev-dependencies" }]',
+            ),
+            (
+                "optional",
+                'extra = [{ name = "baz", version = "1.0.0", '
+                'table = "dev-dependencies" }]',
+            ),
+            (
+                "dev",
+                'extra = [{ name = "baz", version = "1.0.0", '
+                'group = "optional-dependencies" }]',
+            ),
+            (
+                "dev",
+                'extra = [{ name = "baz", version = "1.0.0", '
+                'table = "optional-dependencies" }]',
+            ),
+        )
+        for table, bad_table in override_cases:
+            kwargs = {"optional" if table == "optional" else "dev": bad_table}
+            malformed = uv_lock(**kwargs)
+            assert self._classify("uv.lock", optional, malformed) == [
+                "unclassified"
+            ], (table, bad_table)
+            bad_pairs, bad_flag = auto_mode._parse_poetry_lock_content(
+                malformed, uv=True
+            )
+            assert bad_flag is True
+            assert not any(
+                name == "foo" for name, _version in bad_pairs.package_edges
+            )
+
+    class _JobCtx:
+        def __init__(self, repo, root):
+            self.repo = repo
+            self.state_dir_override = None
+            self._root = root
+
+        def policy(self):
+            return {"effective": _policy(), "policy_sha": "q" * 40}
+
+        def state_root(self):
+            return self._root
+
+        def repo_info(self):
+            return {
+                "owner": "owner",
+                "repo": "repo",
+                "default_branch": "main",
+            }
+
+    def _job_state(self, tmp_path, monkeypatch):
+        root = tmp_path / "r76-state"
+        now = auto_mode.utcnow()
+        with auto_mode._locked(root):
+            auto_mode._write_state_unlocked(
+                root,
+                {
+                    "schema_version": 1,
+                    "lease": {
+                        "token": "r76tok",
+                        "run_id": "r76run",
+                        "holder": "r76-holder",
+                        "started_at": auto_mode.iso_z(now),
+                        "updated_at": auto_mode.iso_z(now),
+                        "expires_at": auto_mode.iso_z(
+                            now
+                            + timedelta(
+                                seconds=auto_mode.LEASE_TTL_SECONDS
+                            )
+                        ),
+                    },
+                },
+            )
+        fetches = []
+
+        def fake_fetch(repo):
+            fetches.append(repo)
+            return []
+
+        monkeypatch.setattr(auto_mode, "_fetch_open_prs", fake_fetch)
+        return root, self._JobCtx(tmp_path, root), fetches
+
+    def test_round76_pr_attach_guard_predicate_and_pr_item_exemption(self):
+        class Args:
+            pass
+
+        def guard(pr, existing):
+            args = Args()
+            args.pr = pr
+            try:
+                auto_mode._reject_pr_attach_without_opens_pr(
+                    args, existing
+                )
+            except auto_mode.UsageError as exc:
+                return str(exc)
+            return None
+
+        exact = (
+            "--pr cannot be recorded on a job that did not record "
+            "--opens-pr at creation"
+        )
+        assert (
+            guard(
+                5,
+                {"pr": None, "opens_pr": False, "item_key": "issue:1"},
+            )
+            == exact
+        )
+        assert guard(5, {"pr": None, "opens_pr": False}) == exact
+        assert (
+            guard(
+                5,
+                {"pr": None, "opens_pr": False, "item_key": "pr:5"},
+            )
+            is None
+        )
+        assert (
+            guard(
+                5,
+                {"pr": None, "opens_pr": False, "item_key": "pr:"},
+            )
+            is None
+        )
+        assert (
+            guard(
+                5,
+                {"pr": None, "opens_pr": False, "item_key": "pr"},
+            )
+            == exact
+        )
+        assert (
+            guard(
+                5,
+                {"pr": None, "opens_pr": False, "item_key": "issue:pr:5"},
+            )
+            == exact
+        )
+        assert (
+            guard(
+                5,
+                {"pr": None, "opens_pr": True, "item_key": "issue:1"},
+            )
+            is None
+        )
+        assert (
+            guard(
+                5,
+                {"pr": 3, "opens_pr": False, "item_key": "issue:1"},
+            )
+            is None
+        )
+        assert guard(5, None) is None
+        for value in (True, False, 0, -1, "5", None, 5.0):
+            assert (
+                guard(
+                    value,
+                    {"pr": None, "opens_pr": False, "item_key": "issue:1"},
+                )
+                is None
+            )
+
+    def test_round76_cmd_job_pr_item_exemption_and_controls(
+        self, tmp_path, monkeypatch
+    ):
+        root, ctx, fetches = self._job_state(tmp_path, monkeypatch)
+        parser = auto_mode.build_parser()
+        exact = (
+            "--pr cannot be recorded on a job that did not record "
+            "--opens-pr at creation"
+        )
+
+        def run(args):
+            return auto_mode.cmd_job(ctx, parser.parse_args(args))
+
+        payload, rc = run(
+            [
+                "job",
+                "--token",
+                "r76tok",
+                "--item",
+                "pr:5",
+                "--motion",
+                "bugs",
+                "--title",
+                "Flagless PR item",
+            ]
+        )
+        assert rc == 0, payload
+        assert payload["opens_pr"] is False
+        first_rows = [
+            row
+            for row in auto_mode.read_ledger(root)
+            if row.get("event") == "job" and row.get("item_key") == "pr:5"
+        ]
+        assert first_rows[-1]["pr"] is None
+
+        payload, rc = run(
+            [
+                "job",
+                "--token",
+                "r76tok",
+                "--item",
+                "pr:5",
+                "--stage",
+                "reviewed",
+                "--pr",
+                "5",
+                "--base",
+                "b" * 40,
+                "--head",
+                "a" * 40,
+                "--review-doc",
+                "/tmp/r76-review.md",
+            ]
+        )
+        assert rc == 0, payload
+        rows = [
+            row
+            for row in auto_mode.read_ledger(root)
+            if row.get("event") == "job" and row.get("item_key") == "pr:5"
+        ]
+        assert rows[-1]["pr"] == 5
+        assert rows[-1]["opens_pr"] is False
+        assert len(fetches) == 1
+
+        payload, rc = run(
+            [
+                "job",
+                "--token",
+                "r76tok",
+                "--item",
+                "issue:10",
+                "--motion",
+                "bugs",
+                "--title",
+                "Flagless issue",
+            ]
+        )
+        assert rc == 0, payload
+        rows_before = [
+            row
+            for row in auto_mode.read_ledger(root)
+            if row.get("event") == "job"
+        ]
+        with pytest.raises(auto_mode.UsageError) as excinfo:
+            run(
+                [
+                    "job",
+                    "--token",
+                    "r76tok",
+                    "--item",
+                    "issue:10",
+                    "--stage",
+                    "reviewed",
+                    "--pr",
+                    "5",
+                    "--base",
+                    "b" * 40,
+                    "--head",
+                    "a" * 40,
+                    "--review-doc",
+                    "/tmp/r76-review.md",
+                ]
+            )
+        assert str(excinfo.value) == exact
+        assert [
+            row
+            for row in auto_mode.read_ledger(root)
+            if row.get("event") == "job"
+        ] == rows_before
+        assert len(fetches) == 1
+
+        payload, rc = run(
+            [
+                "job",
+                "--token",
+                "r76tok",
+                "--item",
+                "issue:11",
+                "--motion",
+                "bugs",
+                "--title",
+                "PR sourced",
+                "--pr",
+                "7",
+            ]
+        )
+        assert rc == 0, payload
+        assert len(fetches) == 2
+        payload, rc = run(
+            [
+                "job",
+                "--token",
+                "r76tok",
+                "--item",
+                "issue:11",
+                "--stage",
+                "reviewed",
+                "--pr",
+                "8",
+                "--base",
+                "b" * 40,
+                "--head",
+                "a" * 40,
+                "--review-doc",
+                "/tmp/r76-review.md",
+            ]
+        )
+        assert rc == 0, payload
+        rows = [
+            row
+            for row in auto_mode.read_ledger(root)
+            if row.get("event") == "job"
+            and row.get("item_key") == "issue:11"
+        ]
+        assert rows[-1]["pr"] == 8
+        assert rows[-1]["opens_pr"] is False
+        assert len(fetches) == 3
+
+        payload, rc = run(
+            [
+                "job",
+                "--token",
+                "r76tok",
+                "--item",
+                "issue:12",
+                "--motion",
+                "bugs",
+                "--title",
+                "New PR",
+                "--opens-pr",
+            ]
+        )
+        assert rc == 0, payload
+        assert payload["opens_pr"] is True
+        assert len(fetches) == 4
+        payload, rc = run(
+            [
+                "job",
+                "--token",
+                "r76tok",
+                "--item",
+                "issue:12",
+                "--stage",
+                "reviewed",
+                "--pr",
+                "9",
+                "--base",
+                "b" * 40,
+                "--head",
+                "a" * 40,
+                "--review-doc",
+                "/tmp/r76-review.md",
+            ]
+        )
+        assert rc == 0, payload
+        rows = [
+            row
+            for row in auto_mode.read_ledger(root)
+            if row.get("event") == "job"
+            and row.get("item_key") == "issue:12"
+        ]
+        assert rows[-1]["pr"] == 9
+        assert rows[-1]["opens_pr"] is True
+        assert len(fetches) == 5
+
+    def test_round76_cmd_job_pr_guard_under_lock_race(
+        self, tmp_path, monkeypatch
+    ):
+        root, ctx, fetches = self._job_state(tmp_path, monkeypatch)
+        parser = auto_mode.build_parser()
+        created = []
+
+        def racing_fetch(repo):
+            fetches.append(repo)
+            payload, rc = auto_mode.cmd_job(
+                ctx,
+                parser.parse_args(
+                    [
+                        "job",
+                        "--token",
+                        "r76tok",
+                        "--item",
+                        "issue:1",
+                        "--motion",
+                        "bugs",
+                        "--title",
+                        "Concurrent flagless",
+                    ]
+                ),
+            )
+            created.append((payload, rc))
+            return []
+
+        monkeypatch.setattr(auto_mode, "_fetch_open_prs", racing_fetch)
+        with pytest.raises(auto_mode.UsageError) as excinfo:
+            auto_mode.cmd_job(
+                ctx,
+                parser.parse_args(
+                    [
+                        "job",
+                        "--token",
+                        "r76tok",
+                        "--item",
+                        "issue:1",
+                        "--motion",
+                        "bugs",
+                        "--title",
+                        "Racing attach",
+                        "--stage",
+                        "reviewed",
+                        "--pr",
+                        "5",
+                        "--base",
+                        "b" * 40,
+                        "--head",
+                        "a" * 40,
+                        "--review-doc",
+                        "/tmp/r76-review.md",
+                    ]
+                ),
+            )
+        assert str(excinfo.value) == (
+            "--pr cannot be recorded on a job that did not record "
+            "--opens-pr at creation"
+        )
+        assert len(created) == 1
+        assert created[0][1] == 0
+        rows = [
+            row
+            for row in auto_mode.read_ledger(root)
+            if row.get("event") == "job"
+        ]
+        assert len(rows) == 1
+        assert rows[0]["item_key"] == "issue:1"
+        assert rows[0]["pr"] is None
+        assert rows[0]["opens_pr"] is False
+        assert len(fetches) == 1
+
+    def test_round76_cross_language_test_paths_and_predicate_skip(self):
+        test_paths = (
+            "pkg/widget_test.go",
+            "src/widget.test.ts",
+            "src/widget.test.tsx",
+            "src/widget.test.js",
+            "src/widget.test.jsx",
+            "src/widget.test.mjs",
+            "src/widget.test.cjs",
+            "src/widget.spec.ts",
+            "src/widget.spec.tsx",
+            "src/widget.spec.js",
+            "src/widget.spec.jsx",
+            "src/widget.spec.mjs",
+            "src/widget.spec.cjs",
+            "src/__tests__/widget.js",
+            "__tests__/widget.ts",
+            "spec/widget_spec.rb",
+            "test/widget_test.rb",
+            "src/WidgetTest.java",
+            "src/WidgetTests.java",
+            "nested/dir/Component.spec.tsx",
+        )
+        for path in test_paths:
+            assert auto_mode._is_test_path(path) is True, path
+            deleted = _facts(
+                files=[
+                    _file(
+                        path,
+                        status="D",
+                        old_mode="100644",
+                        new_mode="000000",
+                    )
+                ],
+                paths=[path],
+                numstat={
+                    path: {"added": 0, "deleted": 3, "binary": False}
+                },
+            )
+            classes = self._classify_facts(deleted)
+            assert "fewer_tests" in classes, (path, classes)
+            assert "unclassified" not in classes, (path, classes)
+            shrunk = _facts(
+                files=[_file(path)],
+                paths=[path],
+                numstat={
+                    path: {"added": 1, "deleted": 3, "binary": False}
+                },
+                added_lines={path: ["x"]},
+                deleted_lines={path: ["a", "b", "c"]},
+            )
+            assert "fewer_tests" in self._classify_facts(shrunk), path
+
+        secret = "-----BEGIN " + "PRIVATE KEY-----"
+        deletion = "DROP TABLE users"
+        for path in test_paths:
+            facts = _facts(
+                files=[
+                    _file(
+                        path,
+                        status="A",
+                        old_mode="000000",
+                        new_mode="100644",
+                    )
+                ],
+                paths=[path],
+                numstat={
+                    path: {"added": 2, "deleted": 0, "binary": False}
+                },
+                added_lines={path: [secret, deletion]},
+            )
+            classes = self._classify_facts(facts)
+            assert "secrets" not in classes, (path, classes)
+            assert "data_deletion_or_migration" not in classes, (
+                path,
+                classes,
+            )
+
+        control = _facts(
+            files=[
+                _file(
+                    "src/app.ts",
+                    status="A",
+                    old_mode="000000",
+                    new_mode="100644",
+                )
+            ],
+            paths=["src/app.ts"],
+            numstat={
+                "src/app.ts": {"added": 2, "deleted": 0, "binary": False}
+            },
+            added_lines={"src/app.ts": [secret, deletion]},
+        )
+        control_classes = self._classify_facts(control)
+        assert "secrets" in control_classes
+        assert "data_deletion_or_migration" in control_classes
+
+        non_test = (
+            "src/contest.ts",
+            "src/latest.ts",
+            "src/test.ts",
+            "src/widget_test.go.bak",
+            "src/widget.spec.tsx.bak",
+            "src/Contest.java",
+            "src/Attest.java",
+            "src/MyTests.ts",
+            "src/mytest.go",
+            "src/widget_spec.rb.bak",
+            "src/__tests__x/helper.js",
+            "src/tests_helper.py",
+        )
+        for path in non_test:
+            assert auto_mode._is_test_path(path) is False, path
+
+        deleted_non_test = _facts(
+            files=[
+                _file(
+                    "src/latest.ts",
+                    status="D",
+                    old_mode="100644",
+                    new_mode="000000",
+                )
+            ],
+            paths=["src/latest.ts"],
+            numstat={
+                "src/latest.ts": {
+                    "added": 0,
+                    "deleted": 3,
+                    "binary": False,
+                }
+            },
+        )
+        classes = self._classify_facts(deleted_non_test)
+        assert "unclassified" in classes
+        assert "fewer_tests" not in classes
+        shrunk_non_test = _facts(
+            files=[_file("src/latest.ts")],
+            paths=["src/latest.ts"],
+            numstat={
+                "src/latest.ts": {
+                    "added": 1,
+                    "deleted": 3,
+                    "binary": False,
+                }
+            },
+            added_lines={"src/latest.ts": ["x"]},
+            deleted_lines={"src/latest.ts": ["a", "b", "c"]},
+        )
+        assert "fewer_tests" not in self._classify_facts(
+            shrunk_non_test
+        )
+
+    def test_round76_digest_strips_unicode_format_controls(self):
+        cf_chars = (
+            "\u00ad",
+            "\u200b",
+            "\u200c",
+            "\u200d",
+            "\u200e",
+            "\u200f",
+            "\u202a",
+            "\u202b",
+            "\u202c",
+            "\u202d",
+            "\u202e",
+            "\u2060",
+            "\u2066",
+            "\u2067",
+            "\u2068",
+            "\u2069",
+            "\ufeff",
+        )
+        for char in cf_chars:
+            one = auto_mode.render_digest(
+                {
+                    "merge_ready": [
+                        {
+                            "pr": 1,
+                            "title": f"Left{char}Right",
+                            "item_key": "issue:1",
+                        }
+                    ]
+                }
+            )
+            assert char not in one, hex(ord(char))
+            assert "LeftRight" in one
+
+        raw = "Alpha" + "".join(cf_chars) + "Omega"
+        data = {
+            "generated_at": raw,
+            "policy_sha": raw,
+            "policy_tip": raw,
+            "merge_ready": [
+                {
+                    "pr": 5,
+                    "title": raw,
+                    "item_key": "issue:1" + raw,
+                    "url": "https://x/pull/5" + raw,
+                }
+            ],
+            "stale_merge_ready": [
+                {
+                    "pr": 6,
+                    "title": raw,
+                    "item_key": raw,
+                    "url": raw,
+                    "gated_head_sha": raw,
+                    "gated_base_sha": raw,
+                    "gated_policy_sha": raw,
+                    "reasons": [raw],
+                }
+            ],
+            "parked_for_other": [
+                {
+                    "item_key": raw,
+                    "needs": raw,
+                    "reason": raw,
+                    "recommendation": raw,
+                    "tried": raw,
+                }
+            ],
+            "in_flight": [
+                {
+                    "item_key": raw,
+                    "motion": raw,
+                    "stage": raw,
+                    "job_id": raw,
+                }
+            ],
+            "main_health": {
+                "state": raw,
+                "tip": raw,
+                "failing_checks": [raw],
+            },
+        }
+        out = auto_mode.render_digest(data)
+        for char in cf_chars:
+            assert char not in out, hex(ord(char))
+        assert "AlphaOmega" in out
+
+        collapsed = auto_mode.render_digest(
+            {
+                "merge_ready": [
+                    {
+                        "pr": 2,
+                        "title": "a\u202e \t\n b",
+                        "item_key": "issue:2",
+                    }
+                ]
+            }
+        )
+        assert "- PR #2: a b — issue:2" in collapsed
+
+        kept = auto_mode.render_digest(
+            {
+                "merge_ready": [
+                    {
+                        "pr": 3,
+                        "title": "Café\u202e 漢字\u2066 😀 Привет\u00ad",
+                        "item_key": "issue:3",
+                    }
+                ]
+            }
+        )
+        assert "Café 漢字 😀 Привет" in kept
+
+
+class TestRound76Independent:
+    def _classify(self, path, old, new):
+        return auto_mode.classify_boundary(
+            _content_facts(path, old, new), _policy()
+        )
+
+    def _classify_facts(self, facts):
+        return auto_mode.classify_boundary(facts, _policy())
+
+    def test_round76_independent_uv_group_tables(self):
+        def uv_lock(optional=None, dev=None):
+            text = (
+                'version = 1\n\n[[package]]\nname = "gearbox"\n'
+                'version = "4.2.0"\ndependencies = [{ name = "corelib" }]\n'
+            )
+            if optional is not None:
+                text += (
+                    "\n[package.optional-dependencies]\n"
+                    + optional
+                    + "\n"
+                )
+            if dev is not None:
+                text += "\n[package.dev-dependencies]\n" + dev + "\n"
+            return text
+
+        optional = uv_lock(
+            optional='checks = [{ name = "pytest-cov", version = "5.1.0" }]'
+        )
+        dev = uv_lock(
+            dev='checks = [{ name = "pytest-cov", version = "5.1.0" }]'
+        )
+        assert self._classify("uv.lock", optional, optional) == []
+        assert self._classify("uv.lock", optional, dev) == [
+            "major_updates"
+        ]
+        assert self._classify("uv.lock", dev, optional) == [
+            "major_updates"
+        ]
+        base_two = uv_lock(
+            optional=(
+                'checks = [{ name = "pytest-cov", version = "5.1.0" }, '
+                '{ name = "cov-core", version = "2.0.0" }]'
+            )
+        )
+        reordered = uv_lock(
+            optional=(
+                'checks = [{ name = "cov-core", version = "2.0.0" }, '
+                '{ name = "pytest-cov", version = "5.1.0" }]'
+            )
+        )
+        assert self._classify("uv.lock", base_two, reordered) == []
+        assert self._classify("uv.lock", reordered, reordered) == []
+        malformed = (
+            uv_lock(
+                optional=(
+                    'checks = [{ name = "pytest-cov", version = "5.1.0", '
+                    'group = "dev-dependencies" }]'
+                )
+            ),
+            uv_lock(
+                optional=(
+                    'checks = [{ name = "pytest-cov", version = "5.1.0", '
+                    'table = "dev-dependencies" }]'
+                )
+            ),
+            uv_lock(
+                dev=(
+                    'checks = [{ name = "pytest-cov", version = "5.1.0", '
+                    'group = "optional-dependencies" }]'
+                )
+            ),
+            uv_lock(
+                dev=(
+                    'checks = [{ name = "pytest-cov", version = "5.1.0", '
+                    'table = "optional-dependencies" }]'
+                )
+            ),
+        )
+        for broken in malformed:
+            assert self._classify("uv.lock", optional, broken) == [
+                "unclassified"
+            ]
+
+    class _IndCtx:
+        def __init__(self, repo, root):
+            self.repo = repo
+            self.state_dir_override = None
+            self._root = root
+
+        def policy(self):
+            return {"effective": _policy(), "policy_sha": "i" * 40}
+
+        def state_root(self):
+            return self._root
+
+        def repo_info(self):
+            return {
+                "owner": "owner",
+                "repo": "repo",
+                "default_branch": "main",
+            }
+
+    def _ind_state(self, tmp_path, monkeypatch):
+        root = tmp_path / "r76-ind-state"
+        now = auto_mode.utcnow()
+        with auto_mode._locked(root):
+            auto_mode._write_state_unlocked(
+                root,
+                {
+                    "schema_version": 1,
+                    "lease": {
+                        "token": "r76indtok",
+                        "run_id": "r76indrun",
+                        "holder": "r76-ind-holder",
+                        "started_at": auto_mode.iso_z(now),
+                        "updated_at": auto_mode.iso_z(now),
+                        "expires_at": auto_mode.iso_z(
+                            now
+                            + timedelta(
+                                seconds=auto_mode.LEASE_TTL_SECONDS
+                            )
+                        ),
+                    },
+                },
+            )
+        fetches = []
+
+        def fake_fetch(repo):
+            fetches.append(repo)
+            return []
+
+        monkeypatch.setattr(auto_mode, "_fetch_open_prs", fake_fetch)
+        return root, self._IndCtx(tmp_path, root), fetches
+
+    def test_round76_independent_pr_attach_lock_race(
+        self, tmp_path, monkeypatch
+    ):
+        root, ctx, fetches = self._ind_state(tmp_path, monkeypatch)
+        parser = auto_mode.build_parser()
+        exact = (
+            "--pr cannot be recorded on a job that did not record "
+            "--opens-pr at creation"
+        )
+        flagless = {
+            "v": 1,
+            "event": "job",
+            "at": "2026-12-29T00:00:00Z",
+            "job_id": "r76ind-flagless",
+            "run_id": "r76indrun",
+            "item_key": "issue:41",
+            "motion": "bugs",
+            "title": "Concurrent flagless job",
+            "opens_pr": False,
+            "stage": "planned",
+            "branch": None,
+            "worktree": None,
+            "plan_path": None,
+            "pr": None,
+            "head_sha": None,
+            "base_sha": None,
+            "review_doc": None,
+        }
+        real_read_ledger = auto_mode.read_ledger
+        reads = []
+
+        def racing_read_ledger(path):
+            reads.append(path)
+            if len(reads) == 1:
+                return []
+            return [flagless]
+
+        monkeypatch.setattr(auto_mode, "read_ledger", racing_read_ledger)
+        with pytest.raises(auto_mode.UsageError) as excinfo:
+            auto_mode.cmd_job(
+                ctx,
+                parser.parse_args(
+                    [
+                        "job",
+                        "--token",
+                        "r76indtok",
+                        "--item",
+                        "issue:41",
+                        "--motion",
+                        "bugs",
+                        "--title",
+                        "Racing attach",
+                        "--stage",
+                        "reviewed",
+                        "--pr",
+                        "17",
+                        "--base",
+                        "b" * 40,
+                        "--head",
+                        "a" * 40,
+                        "--review-doc",
+                        "/tmp/r76-ind-review.md",
+                    ]
+                ),
+            )
+        assert str(excinfo.value) == exact
+        assert reads == [root, root]
+        # With an empty pre-lock ledger and a --pr arg, the pre-lock cap
+        # preflight is the one fetch window; the lock-time guard raises before
+        # any second fetch, cap check or ledger write.
+        assert fetches == [ctx.repo]
+        assert real_read_ledger(root) == []
+
+        fetches.clear()
+        monkeypatch.setattr(
+            auto_mode, "read_ledger", lambda path: [flagless]
+        )
+        with pytest.raises(auto_mode.UsageError) as control_excinfo:
+            auto_mode.cmd_job(
+                ctx,
+                parser.parse_args(
+                    [
+                        "job",
+                        "--token",
+                        "r76indtok",
+                        "--item",
+                        "issue:41",
+                        "--stage",
+                        "reviewed",
+                        "--pr",
+                        "17",
+                        "--base",
+                        "b" * 40,
+                        "--head",
+                        "a" * 40,
+                        "--review-doc",
+                        "/tmp/r76-ind-review.md",
+                    ]
+                ),
+            )
+        assert str(control_excinfo.value) == exact
+        assert fetches == []
+        assert real_read_ledger(root) == []
+
+    def test_round76_independent_pr_item_exemption(
+        self, tmp_path, monkeypatch
+    ):
+        root, ctx, fetches = self._ind_state(tmp_path, monkeypatch)
+        parser = auto_mode.build_parser()
+        exact = (
+            "--pr cannot be recorded on a job that did not record "
+            "--opens-pr at creation"
+        )
+
+        def run(argv):
+            return auto_mode.cmd_job(ctx, parser.parse_args(argv))
+
+        payload, rc = run(
+            [
+                "job",
+                "--token",
+                "r76indtok",
+                "--item",
+                "pr:14",
+                "--motion",
+                "bugs",
+                "--title",
+                "Flagless PR item",
+            ]
+        )
+        assert rc == 0, payload
+        assert payload["opens_pr"] is False
+        payload, rc = run(
+            [
+                "job",
+                "--token",
+                "r76indtok",
+                "--item",
+                "pr:14",
+                "--stage",
+                "reviewed",
+                "--pr",
+                "14",
+                "--base",
+                "b" * 40,
+                "--head",
+                "a" * 40,
+                "--review-doc",
+                "/tmp/r76-ind-pr.md",
+            ]
+        )
+        assert rc == 0, payload
+        assert payload["opens_pr"] is False
+        pr_rows = [
+            row
+            for row in auto_mode.read_ledger(root)
+            if row.get("event") == "job"
+            and row.get("item_key") == "pr:14"
+        ]
+        assert pr_rows[-1]["pr"] == 14
+        assert len(fetches) == 1
+
+        payload, rc = run(
+            [
+                "job",
+                "--token",
+                "r76indtok",
+                "--item",
+                "issue:51",
+                "--motion",
+                "bugs",
+                "--title",
+                "Flagless issue",
+            ]
+        )
+        assert rc == 0, payload
+        rows_before = [
+            row
+            for row in auto_mode.read_ledger(root)
+            if row.get("event") == "job"
+        ]
+        with pytest.raises(auto_mode.UsageError) as excinfo:
+            run(
+                [
+                    "job",
+                    "--token",
+                    "r76indtok",
+                    "--item",
+                    "issue:51",
+                    "--stage",
+                    "reviewed",
+                    "--pr",
+                    "14",
+                    "--base",
+                    "b" * 40,
+                    "--head",
+                    "a" * 40,
+                    "--review-doc",
+                    "/tmp/r76-ind-pr.md",
+                ]
+            )
+        assert str(excinfo.value) == exact
+        assert [
+            row
+            for row in auto_mode.read_ledger(root)
+            if row.get("event") == "job"
+        ] == rows_before
+        assert len(fetches) == 1
+
+    def test_round76_independent_non_python_test_paths(self):
+        test_paths = (
+            "pkg/foo_test.go",
+            "src/foo.test.ts",
+            "src/__tests__/foo.ts",
+            "spec/foo_spec.rb",
+            "FoooTest.java",
+        )
+        secret_line = "-----BEGIN RSA " + "PRIVATE KEY-----"
+        deletion_line = "DELETE FROM customer_events"
+        for path in test_paths:
+            assert auto_mode._is_test_path(path) is True, path
+            deleted = _facts(
+                files=[
+                    _file(
+                        path,
+                        status="D",
+                        old_mode="100644",
+                        new_mode="000000",
+                    )
+                ],
+                paths=[path],
+                numstat={
+                    path: {"added": 0, "deleted": 4, "binary": False}
+                },
+            )
+            assert self._classify_facts(deleted) == [
+                "fewer_tests"
+            ], path
+            clean_add = _facts(
+                files=[
+                    _file(
+                        path,
+                        status="A",
+                        old_mode="000000",
+                        new_mode="100644",
+                    )
+                ],
+                paths=[path],
+                numstat={
+                    path: {"added": 2, "deleted": 0, "binary": False}
+                },
+                added_lines={path: ["test code", "more test code"]},
+            )
+            assert self._classify_facts(clean_add) == [], path
+            skipped = _facts(
+                files=[
+                    _file(
+                        path,
+                        status="A",
+                        old_mode="000000",
+                        new_mode="100644",
+                    )
+                ],
+                paths=[path],
+                numstat={
+                    path: {"added": 2, "deleted": 0, "binary": False}
+                },
+                added_lines={path: [secret_line, deletion_line]},
+            )
+            classes = self._classify_facts(skipped)
+            assert "secrets" not in classes, (path, classes)
+            assert "data_deletion_or_migration" not in classes, (
+                path,
+                classes,
+            )
+        shrunk = _facts(
+            files=[_file("src/foo.test.ts")],
+            paths=["src/foo.test.ts"],
+            numstat={
+                "src/foo.test.ts": {
+                    "added": 1,
+                    "deleted": 3,
+                    "binary": False,
+                }
+            },
+            added_lines={"src/foo.test.ts": ["x"]},
+            deleted_lines={"src/foo.test.ts": ["a", "b", "c"]},
+        )
+        assert "fewer_tests" in self._classify_facts(shrunk)
+        non_test_control = _facts(
+            files=[
+                _file(
+                    "tools/sync.go",
+                    status="A",
+                    old_mode="000000",
+                    new_mode="100644",
+                )
+            ],
+            paths=["tools/sync.go"],
+            numstat={
+                "tools/sync.go": {"added": 2, "deleted": 0, "binary": False}
+            },
+            added_lines={"tools/sync.go": [secret_line, deletion_line]},
+        )
+        control_classes = self._classify_facts(non_test_control)
+        assert "secrets" in control_classes
+        assert "data_deletion_or_migration" in control_classes
+        for path in ("src/Contest.java", "src/Attest.java"):
+            assert auto_mode._is_test_path(path) is False, path
+            non_test_delete = _facts(
+                files=[
+                    _file(
+                        path,
+                        status="D",
+                        old_mode="100644",
+                        new_mode="000000",
+                    )
+                ],
+                paths=[path],
+                numstat={
+                    path: {"added": 0, "deleted": 1, "binary": False}
+                },
+            )
+            classes = self._classify_facts(non_test_delete)
+            assert "unclassified" in classes, (path, classes)
+            assert "fewer_tests" not in classes, (path, classes)
+
+    def test_round76_independent_digest_unicode_format_controls(self):
+        cf_chars = (
+            "\u202e",
+            "\u2066",
+            "\u2069",
+            "\u200e",
+            "\ufeff",
+            "\u00ad",
+        )
+        for char in cf_chars:
+            one = auto_mode.render_digest(
+                {
+                    "merge_ready": [
+                        {
+                            "pr": 71,
+                            "title": f"Pre{char}Post",
+                            "item_key": "issue:71",
+                        }
+                    ]
+                }
+            )
+            assert char not in one, hex(ord(char))
+            assert "PrePost" in one
+        raw = "Start" + "".join(cf_chars) + "End"
+        data = {
+            "generated_at": raw,
+            "policy_sha": raw,
+            "policy_tip": raw,
+            "merge_ready": [
+                {
+                    "pr": 72,
+                    "title": raw,
+                    "item_key": raw,
+                    "url": "https://example.test/pull/72" + raw,
+                }
+            ],
+            "stale_merge_ready": [
+                {
+                    "pr": 73,
+                    "title": raw,
+                    "item_key": raw,
+                    "url": raw,
+                    "gated_head_sha": raw,
+                    "gated_base_sha": raw,
+                    "gated_policy_sha": raw,
+                    "reasons": [raw],
+                }
+            ],
+            "parked_for_other": [
+                {
+                    "item_key": raw,
+                    "needs": raw,
+                    "reason": raw,
+                    "recommendation": raw,
+                    "tried": raw,
+                }
+            ],
+            "in_flight": [
+                {
+                    "item_key": raw,
+                    "motion": raw,
+                    "stage": raw,
+                    "job_id": raw,
+                }
+            ],
+            "main_health": {
+                "state": raw,
+                "tip": raw,
+                "failing_checks": [raw],
+            },
+        }
+        out = auto_mode.render_digest(data)
+        for char in cf_chars:
+            assert char not in out, hex(ord(char))
+        assert "StartEnd" in out
+        preserved = auto_mode.render_digest(
+            {
+                "merge_ready": [
+                    {
+                        "pr": 74,
+                        "title": "Café\u202e 漢字\u2066 😀 Привет\u00ad",
+                        "item_key": "issue:74",
+                    }
+                ]
+            }
+        )
+        assert "Café 漢字 😀 Привет" in preserved
+        parked = auto_mode.render_digest(
+            {
+                "parked_for_other": [
+                    {
+                        "item_key": "issue:75",
+                        "needs": "owner",
+                        "reason": "why\u202ereason",
+                        "recommendation": "do\u2066it",
+                        "tried": "tried\u2069out",
+                    }
+                ]
+            }
+        )
+        for char in cf_chars:
+            assert char not in parked, hex(ord(char))
+        assert "whyreason" in parked
+        assert "doit" in parked
+        assert "triedout" in parked
