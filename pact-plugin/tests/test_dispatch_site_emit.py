@@ -648,6 +648,23 @@ class TestTheClaimIsALock:
         os.close(claim)
 
 
+    def test_a_failed_recorder_deletes_its_marker_before_it_unlocks(self, env, monkeypatch):
+        """Unlocked first, the marker is taken over and then deleted under its
+        new owner, and the next witness gets the claim as well."""
+        first, others, real = tlg._claim_dispatch_site(TEAM, "42"), [], tlg.unclaim
+
+        def unclaim(*args, **kwargs):
+            others.append(tlg._claim_dispatch_site(TEAM, "42"))
+            real(*args, **kwargs)
+            others.append(tlg._claim_dispatch_site(TEAM, "42"))
+
+        monkeypatch.setattr(tlg, "unclaim", unclaim)
+        tlg._dispatch_site_unclaim(TEAM, "42", first)
+        before, after = others
+        assert before is None and after >= 0
+        os.close(after)
+
+
 class TestAntiWidening:
     def test_signal_shaped_dispatch_STILL_emits(self, env, events):
         """TRIPWIRE. completion_type alone is not a variety boundary: an auditor's
@@ -903,9 +920,8 @@ class TestRealJournalSeam:
 class TestBareBaseRecordIsNotThisStoresTask:
     """The dispatch_site ladder reads task_a for the teachback carve-out and
     the variety projection. A record that exists only at the BARE tasks base
-    is not this store's task, so the site is decided exactly as for a drained
-    store: one site, no variety, no carve-out. Kills: deleting task_a's
-    base_fallback=False."""
+    is not this store's task, so an owner write for it is no dispatch. Kills:
+    deleting task_a's base_fallback=False."""
 
     def _bare(self, tmp_path, **fields):
         base = tmp_path / ".claude" / "tasks"
@@ -913,17 +929,11 @@ class TestBareBaseRecordIsNotThisStoresTask:
         (base / "42.json").write_text(json.dumps({"id": "42", **fields}),
                                       encoding="utf-8")
 
-    def test_bare_base_record_is_decided_as_a_drained_store(self, env, events):
-        self._bare(env, subject="backend-coder: TEACHBACK for x",
+    def test_bare_base_record_is_no_dispatch(self, env, events):
+        self._bare(env, subject="backend-coder: implement x",
                    owner="backend-coder", metadata={"variety": STAMP})
         tlg.evaluate_lifecycle(wiring())
-        assert sites(events) == [
-            e for e in sites(events) if "variety" not in e
-        ] and len(sites(events)) == 1
-
-    def test_control_drained_store_gives_the_same_site(self, env, events):
-        tlg.evaluate_lifecycle(wiring())
-        assert len(sites(events)) == 1 and "variety" not in sites(events)[0]
+        assert sites(events) == []
 
     def test_control_named_store_subject_is_read(self, env, events):
         seed(env, subject="backend-coder: TEACHBACK for x")

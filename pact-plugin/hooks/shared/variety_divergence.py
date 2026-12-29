@@ -382,8 +382,13 @@ def extract_dispatch_coverage(
     return variety_totals, len(dispatch_site_events), malformed
 
 
-def _latest_snapshot_by_task(snapshot_events: list[dict]) -> dict[str, dict]:
+def _latest_snapshot_by_task(
+    snapshot_events: list[dict], team: object = None
+) -> dict[str, dict]:
     """Index `task_metadata_snapshot` events by task id, keeping the LATEST.
+
+    With `team`, a snapshot that names another team is skipped: one journal can
+    hold two teams with the same task id. A snapshot without a team counts.
 
     LATEST means the greatest PARSED instant. On an equal instant the LATER
     element in list order wins, which is why the compare is `>=`. Journal
@@ -412,6 +417,9 @@ def _latest_snapshot_by_task(snapshot_events: list[dict]) -> dict[str, dict]:
             continue
         task_id = event.get("task_id")
         if task_id is None:
+            continue
+        named = event.get("team")
+        if team and named and str(named).lower() != str(team).lower():
             continue
         ts = event.get("ts")
         if not ts:
@@ -642,7 +650,7 @@ def extract_final_dispatch_coverage(
 
     **THE CAUSE THAT MAKES THAT SAFE IS THE EMITTER PAYLOAD SHAPE, AND NOT
     THE RESOLVER ARGUMENT.** `_emit_dispatch_site` in `task_lifecycle_gate`
-    builds its payload as a `task_id` plus an OPTIONAL `variety`, and it
+    builds its payload as a `task_id`, a `team` and an OPTIONAL `variety`, and it
     writes NO `metadata` key of any kind. So there is no input on the
     dispatch side for that candidate to read, and the asymmetry is INERT
     rather than merely tolerable. Read this paragraph before you change the
@@ -741,9 +749,11 @@ def extract_final_dispatch_coverage(
     considered for this and DECLINED on those grounds.
 
     **ONE MEMBER FOR EACH DISPATCH IS A GUARANTEE THIS FUNCTION DOES NOT
-    MAKE.** The loop iterates `dispatch_site_events`, so two events naming the
-    same task contribute their final value TWICE and can count twice in
-    `superseded`. What prevents that is NOT here: `_emit_dispatch_site` in
+    MAKE.** The loop iterates `dispatch_site_events`, so two events for the
+    same task contribute its final value TWICE and can count twice in
+    `superseded`. Two teams in one journal can each have an event with the same
+    task id: those are two dispatches, and each takes its own team's snapshot.
+    What prevents two events for one task is NOT here: `_emit_dispatch_site` in
     `hooks/task_lifecycle_gate.py` takes an O_EXCL marker claim on
     `(team_name, task_id)` at step 7 of its ladder, so a repeated
     owner-bearing write or a respawn yields one site rather than two. That claim is in a
@@ -768,7 +778,6 @@ def extract_final_dispatch_coverage(
             "total_unresolved": 0,
         }
 
-    latest_snapshots = _latest_snapshot_by_task(snapshot_events)
     latest_dispatch_assessed = _latest_dispatch_assessed_by_task(
         dispatch_assessed_events
     )
@@ -800,7 +809,9 @@ def extract_final_dispatch_coverage(
             site_vector = _dimension_vector(site_variety)
             task_id = event.get("task_id")
             if task_id is not None:
-                snapshot = latest_snapshots.get(str(task_id))
+                snapshot = _latest_snapshot_by_task(
+                    snapshot_events, event.get("team")
+                ).get(str(task_id))
                 if snapshot is not None:
                     metadata = snapshot.get("metadata")
                     if not isinstance(metadata, dict):

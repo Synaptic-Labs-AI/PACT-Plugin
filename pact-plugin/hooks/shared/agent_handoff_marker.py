@@ -819,8 +819,8 @@ def unclaim(
 
 
 # Marks inside a marker file, for a family that can take back a dead claim.
-# An empty marker carries neither: an older version wrote it, or its recorder
-# could not lock it. It stays claimed.
+# An empty marker carries neither: an older version wrote it, its recorder could
+# not lock it, or was killed before it wrote the mark. It stays claimed.
 _PENDING_MARK = b"pending"
 _DONE_MARK = b"done"
 
@@ -871,9 +871,7 @@ def claim_pending(
 def _take_over_pending(dir_fd: int, filename: str, recorded: Callable[[], bool]) -> int | None:
     """The locked marker of a dead claim, now this process's; None on any error."""
     try:
-        # O_NONBLOCK: a named pipe at this path must not hold the hook.
-        fd = os.open(filename, os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
-                     | getattr(os, "O_NONBLOCK", 0), dir_fd=dir_fd)
+        fd = os.open(filename, os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), dir_fd=dir_fd)
     except OSError:
         return None
     try:

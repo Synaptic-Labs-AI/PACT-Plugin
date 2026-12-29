@@ -1587,6 +1587,28 @@ class TestExtractFinalDispatchCoverage:
         assert result["superseded"] == 1
 
 
+class TestTwoTeamsWithOneTaskIdInOneJournal:
+    """A resumed session can go on in its journal with a new team, whose task ids
+    start again."""
+
+    @staticmethod
+    def totals(site_teams, snapshot_teams):
+        sites = [{"task_id": "4", **({"team": t} if t else {})} for t in site_teams]
+        snapshots = [
+            {"task_id": "4", "ts": f"2026-12-29T10:00:0{i}Z",
+             "metadata": {"variety": {"total": total}}, **({"team": t} if t else {})}
+            for i, (t, total) in enumerate(zip(snapshot_teams, (4, 12), strict=True))
+        ]
+        return extract_final_dispatch_coverage(sites, snapshots)["variety_totals"]
+
+    def test_each_dispatch_takes_the_snapshot_of_its_own_team(self):
+        assert self.totals(["old", "new"], ["old", "New"]) == [4, 12]
+
+    def test_an_event_without_a_team_joins_by_task_id_alone(self):
+        assert self.totals([None], ["old", "new"]) == [12]
+        assert self.totals(["old"], ["old", None]) == [12]
+
+
 class TestTheThirdSkipCauseOfTheSnapshotPicker:
     """`_latest_snapshot_by_task` SKIPS ON THREE CAUSES, AND THIS PINS THE
     THIRD: a `ts` that PARSES and does NOT COMPARE.

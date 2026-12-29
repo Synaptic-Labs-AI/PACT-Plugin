@@ -866,7 +866,7 @@ def _emit_dispatch_site(
         specialist and not teachback-exempt, so step (4) and the first
         check of step (6) do not look it up.
 
-    Both come from one stream, so the distribution and the site count can
+    The distribution and the site count come from one stream, so they can
     never be sourced over different populations.
 
     MEMBERSHIP IS WITNESSED, NEVER INFERRED, and PATH-BLIND: one
@@ -1129,7 +1129,8 @@ def _record_written_dispatch(
     input_data: dict, team_name: str, task_id: str, tool_input: dict, task: dict
 ) -> list[tuple[str, str]]:
     """Record the dispatch a TaskUpdate witnesses, by its owner or by its claim.
-    Returns its missing-stamp advisory. Hermetic: never raises.
+    Returns its missing-stamp advisory. A task that is not in the store is no
+    dispatch: its row would claim the id for a later task. Hermetic: never raises.
     """
     try:
         if not team_name:
@@ -1137,6 +1138,8 @@ def _record_written_dispatch(
             if not team_name:
                 return []
             task = read_task_json(task_id, team_name, base_fallback=False)
+        if not task:
+            return []
         if tool_input.get("status") == "in_progress" and "owner" not in tool_input:
             tool_input = {**tool_input, "owner": task.get("owner")}
         problem = _emit_dispatch_site(input_data, team_name, task_id, tool_input, task)

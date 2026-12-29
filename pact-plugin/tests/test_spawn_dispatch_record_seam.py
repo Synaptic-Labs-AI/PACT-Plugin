@@ -801,6 +801,27 @@ class TestTheClaimRecordsAMissedDispatch:
         assert missed.recorded == ["4"]
 
 
+class TestATaskThatIsNotInTheStore:
+    WRITES = [{"taskId": "4", "owner": CODER}, {"taskId": "4", "status": "in_progress"},
+              {"taskId": "4", "owner": CODER, "status": "in_progress"}]
+
+    @pytest.fixture
+    def written(self, world):
+        world.join(CODER, CODER_TYPE)
+        for write in self.WRITES:
+            world.fire("PostToolUse", "TaskUpdate", write)
+        return world
+
+    def test_a_write_for_it_is_no_dispatch(self, written):
+        assert written.sites == []
+        assert written.advice == []
+
+    def test_a_real_task_that_gets_the_id_later_is_recorded(self, written):
+        written.create("4", metadata={"variety": STAMP})
+        written.update("4", owner=CODER)
+        assert written.sites == [("4", NUMBERS)]
+
+
 class TestAKilledRecorder:
     """The recorder holds a lock on its marker until its row is written. A killed
     one leaves the marker pending and not locked."""
@@ -939,6 +960,15 @@ class TestAResumedSessionWithTwoStores:
         resumed.task("9", owner=CODER, metadata={"variety": STAMP})
         resumed.update("9", status="in_progress")
         assert resumed.recorded == ["7", "8", "9"]
+
+    def test_a_teammates_claim_is_not_recorded(self, resumed):
+        """Its frame counts only while the team in the context has a config."""
+        resumed.join(CODER, CODER_TYPE)
+        resumed.task("9", owner=CODER, metadata={"variety": STAMP})
+        resumed.update("9", {"agent_type": CODER}, status="in_progress")
+        assert resumed.sites == []
+        resumed.update("9", status="in_progress")
+        assert resumed.recorded == ["9"]
 
     def test_a_context_without_a_team_records_nothing(self, world):
         """PACT refuses to guess a team there, though a config names this session."""
