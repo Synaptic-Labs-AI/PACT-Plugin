@@ -19,8 +19,14 @@ the text hooks send to the model, docstrings excluded:
   <task file> placeholder) piped to jq is a read, not a probe; cat of any other
   file piped to jq is still a probe.
 * Arm B, per-site pins: every edited site names Glob (or Grep count) with the
-  path/pattern split it needs, and the two convention copies carry the same
-  seven bullets.
+  path/pattern split it needs, and both convention copies are the same rule,
+  the whole section compared. No other text says what a missing Glob or Grep
+  means, in the wordings MISSING_TOOL knows. Any other wording passes this
+  module: only review can catch it. The scan can also flag a harmless
+  sentence, which is then reworded. The find and awk commands that stand in for a
+  missing Glob or Grep, and the escapes, options and example the rule gives as
+  code, are taken from the shipped text and run on real files. What the rule says
+  only in prose is held by the word-for-word comparison alone.
 * Arm C, paragraph arm: a paragraph naming a known optional path together with
   an existence phrase must also name Glob, or Grep with count. This catches a
   NEW probe site written in prose, which Arm B cannot know about. A probe phrased
@@ -31,7 +37,8 @@ Headings are stripped before any token search, and backticks are stripped on
 both sides of every substring comparison.
 
 PROOFS (each predicted, then observed on a scratch copy of pact-plugin/, never
-the worktree; "observed" names every test that went red):
+the worktree; "observed" names every test of this module that went red, and the
+counts are for this module only: other modules may fail too):
   Arm / proof                     planted change (scratch copy)                         failing test(s), observed
   A  delete guard                 telegram-setup: drop ' && echo "EXISTS" || echo "MISSING"'
                                                                                          test_no_instruction_file_carries_a_bare_probe (1 failed)
@@ -68,11 +75,51 @@ the worktree; "observed" names every test that went red):
   B  invert refuse arm            harvest Step 8: "is NOT 0: refuse and report" -> "is 0: create it"
                                                                                          same harvest row only (1 failed)
   B  reintroduce grep -c          harvest Step 8: "count with grep -c or the Grep tool"  test_harvest_skill_carries_no_grep_count (1 failed)
-  B  delete cat|jq exemption      orchestrator copy only                                  test_copy_has_seven_bullets_with_load_bearing_phrases[agents/pact-orchestrator.md]
-                                                                                         + test_the_two_copies_differ_only_by_the_in_process_clause (2 failed)
-  B  invert background wait       agent-teams copy: "Read the output only once Glob returns the marker"
-                                  -> "Read the output before Glob returns the marker"   test_copy_has_seven_bullets_with_load_bearing_phrases[skills/pact-agent-teams/SKILL.md]
-                                                                                         + test_the_two_copies_differ_only_by_the_in_process_clause (2 failed)
+  B  edit a bullet in one copy    delete, reverse or contradict a clause; put the in-process
+                                  clause in another bullet                               test_the_copy_is_the_rule_whole[the copy] (1 failed)
+  B  same edit in both copies     prose of a new or an older bullet; text under a new
+                                  subheading or after a rule line; the last bullet dropped
+                                                                                         test_the_copy_is_the_rule_whole (2 failed each)
+  B  paragraph after the bullets  one copy: "When the session does not offer Glob, stop"
+                                                                                         test_the_copy_is_the_rule_whole[the copy] + test_only_the_rule_and_the_two_harvest_steps_say_what_a_missing_tool_means (2 failed)
+  B  contradict it elsewhere      a new bootstrap paragraph: the same sentence, or
+                                  "If Glob isn't available, stop and report", or
+                                  "In place of Glob, use ls"                             test_only_the_rule_and_the_two_harvest_steps_say_what_a_missing_tool_means (1 failed)
+  B  find without the slash       both copies: '<folder>' -maxdepth 1                    test_the_copy_is_the_rule_whole + test_a_linked_folder_is_searched (4 failed)
+  B  find without ! -type d       both copies                                            test_the_copy_is_the_rule_whole + test_a_folder_with_the_files_name_is_not_listed
+                                                                                         + test_a_wildcard_folder_is_searched_at_its_own_depth (6 failed)
+  B  find without -maxdepth 1     both copies                                            test_the_copy_is_the_rule_whole + test_a_file_in_a_subfolder_is_not_listed
+                                                                                         + the three rows that take -maxdepth 1 out or replace it (10 failed)
+  B  find with -iname             both copies                                            test_the_copy_is_the_rule_whole + test_a_name_that_differs_only_in_case_is_not_listed
+                                                                                         (4 failed)
+  B  second find, no slash        both copies: '<path>' -maxdepth 0                      test_the_copy_is_the_rule_whole + test_the_second_find_tells_a_missing_path_from_an_existing_one
+                                                                                         (4 failed)
+  B  test -e for find             both copies: test -e '<folder>/<file name>'            test_the_copy_is_the_rule_whole + test_no_instruction_file_carries_a_bare_probe + every
+                                                                                         TestFindStandIn row except the folder with the file's name, the ./ name
+                                                                                         and the second find (39 failed)
+  B  grep -c for awk              both copies: grep -c '<pattern>' '<file>'              test_the_copy_is_the_rule_whole + test_no_instruction_file_carries_a_bare_probe
+                                                                                         + the two zero-count rows, on exit 1, + the row with a + in its pattern
+                                                                                         + test_a_zero_on_a_folder_is_told_from_a_zero_on_a_file (11 failed)
+  B  awk without +0               both copies                                            test_the_copy_is_the_rule_whole + the two zero-count rows, on empty output (6 failed)
+  B  no folder check after a 0    both copies: drop the find -H sentence, or its -H,     test_the_copy_is_the_rule_whole + test_a_zero_on_a_folder_is_told_from_a_zero_on_a_file
+                                  -type d or -maxdepth 0, or write ! -type d             (4 failed each; "not a `Grep` error" for the outcome, 2)
+  B  wrong or no quote escape     both copies: '\\'' becomes \\', or its sentence goes     test_the_copy_is_the_rule_whole + every row with a quote in a value (16 failed each)
+  B  no name escape               both copies: drop the backslash sentence               test_the_copy_is_the_rule_whole + test_a_literal_name_is_matched_when_escaped_as_the_rule_says
+                                                                                         (10 failed; with only the backslash left out of the list, 4)
+  B  wrong slash escape           both copies: `/` as `/`                                test_the_copy_is_the_rule_whole + the docs/plans/ row (4 failed)
+  B  wrong option for **          both copies: leave out `! -type d`                     test_the_copy_is_the_rule_whole + test_without_maxdepth_it_searches_subfolders
+                                                                                         + the unreadable subfolder (6 failed)
+  B  wrong folder-wildcard form  both copies: no -maxdepth <n>, or for ! -type d        test_the_copy_is_the_rule_whole + test_a_wildcard_folder_is_searched_at_its_own_depth
+                                                                                         (4 failed each)
+  B  wrong brace example          both copies: `*.md` or `*.[md,txt]`                    test_the_copy_is_the_rule_whole + test_braces_need_one_find_for_each_alternative
+                                                                                         (4 failed each)
+  B  edit a harvest stand-in      reverse a clause, or reword the sentence after it      test_harvest_names_its_own_stand_in[prune] (1 failed each)
+  B  wrong harvest depth          -mindepth 1, -maxdepth 3 or -maxdepth 1                test_harvest_names_its_own_stand_in[orphan-recovery]
+                                                                                         + test_only_journals_directly_in_a_session_folder_are_listed (2 failed each;
+                                                                                         -maxdepth 1 also reds the unreadable session folder: 3 failed)
+  B  harvest find, other parts    no ! -type d, or no trailing slash                     the same two (2 failed; without the slash, 3 as above)
+  B  call, check, search nouns   MISSING_TOOL: always a result word, or never one       test_missing_tool_wordings_are_seen (3 failed), or
+                                                                                         test_wordings_about_a_result_are_not_taken_for_a_missing_tool (4 failed)
   C  plant new prose probe        wrap-up: new paragraph "Read docs/plans/x.md if it exists."
                                                                                          test_no_paragraph_checks_an_optional_path_without_glob (1 failed)
   C  delete pin-memory Glob       pin-memory: drop both "Check the ... with Glob" sentences
@@ -80,20 +127,22 @@ the worktree; "observed" names every test that went red):
   B  strip PREPARE Glob check     orchestrate: drop "Check it with Glob ..." and the emit's Glob clause
                                                                                          PREPARE row only (1 failed; the paragraph's
                                                                                          "If Glob finds nothing" keeps Arm C quiet)
-  Population rename               skills/pact-handoff-harvest -> renamed dir              population test + 5 harvest rows + no-grep-c test (7 failed)
-  Revert to the merge base        every instruction .md at the merge base with main      every test that reads an instruction file except the
-                                                                                         secretary single-use row (its clause predates the branch)
-                                                                                         and test_secretary_sends_no_read_error_to_the_root_check;
-                                                                                         the population test and the controls stay green
+  Population rename               skills/pact-handoff-harvest -> renamed dir              population test + 5 harvest rows + every other test that reads
+                                                                                         the harvest skill (17 failed)
+  Revert to the merge base        every instruction .md at the merge base with main        test_the_copy_is_the_rule_whole + both harvest sentences + test_only_the_rule_and_the_two_harvest_steps_say_what_a_missing_tool_means
+                                                                                         + every test that runs a stand-in command (71 failed)
 """
 
 from __future__ import annotations
 
 import ast
+import collections
+import difflib
 import gc
 import os
 import re
 import shlex
+import subprocess
 import time
 from pathlib import Path
 
@@ -997,45 +1046,72 @@ def test_bootstrap_checks_the_plugin_link_before_using_it():
 
 CONVENTION_HEADING = "Probing for Files That May Not Exist"
 CONVENTION_COPIES = ("skills/pact-agent-teams/SKILL.md", "agents/pact-orchestrator.md")
-CONVENTION_PHRASES = (
-    "To learn whether a file that may not exist exists, including a background command's completion marker,"
-    " use the Glob tool.",
-    "put the uncertain part in pattern, with at least one / in it: ./<name> for a file directly in path",
-    "Zero matches means absent. Read only a path Glob returned.",
-    "A file that is itself a symbolic link never appears in Glob results, so before you create or name a file because"
-    " Glob returned nothing, confirm with one guarded shell check, test -e '<path>' -o -L '<path>' && echo PRESENT || echo"
-    " ABSENT; on PRESENT treat the file as found: Read it and continue as the found branch says.",
-    "For a file under the config root, where compound commands are not allowed, the site gives its own confirm instead:"
-    " one standalone find '<folder>/' -maxdepth 1 -name '<file name>', started at a folder that exists; a printed path"
-    " means found, no output means absent, and a find error is reported and not acted on.",
-    "A link whose target is missing counts as found; if its Read errors, report the error and do not create the file.",
-    "Put every folder that may not exist in pattern, never in path.",
-    "There are two exceptions. For a file this step, or the phase it closes, has just written, set path to"
-    " that file's folder; an error that the directory does not exist means the file is missing.",
-    "For the protocols link PACT creates, protocols/pact-plugin in the config folder, give the link itself as"
-    " path, because Glob does not follow a link inside pattern; an error that the directory does not exist"
-    " means the link is missing.",
-    "Glob matches files, never directories. To learn whether a directory exists, glob a file that lives in it.",
-    "use the Grep tool with output_mode count on a file Glob has shown exists",
-    "On a Glob error for which neither an exception above nor the step itself names a next step, report the error"
-    " and do not act on the check's result; do not retry the check with Read or a shell command.",
-    "Do not probe with ls, stat, test, cat, head, wc -l, grep -q, grep -c or Read.",
-    "A shell check guarded so it cannot fail, by an || fallback or inside an if, is not a probe; keep it.",
-    "A read of the form cat <task file> | jq ... is not a probe; keep it.",
-    "Never treat a background command's output file existing as the command having finished:"
-    " the file exists from launch.",
-    "Otherwise have the command write its output and a marker, the marker only at its end, in a scratch"
-    " directory and never under the config root,",
-    "Read the output only once Glob returns the marker.",
-)
-# The whole path bullet: the rule, then exactly two exceptions.
-EXCEPTION_BULLET = (
-    "Put every folder that may not exist in `pattern`, never in `path`. There are two exceptions.",
-    " For a file this step, or the phase it closes, has just written, set `path` to that file's folder;"
-    " an error that the directory does not exist means the file is missing.",
-    " For the protocols link PACT creates, `protocols/pact-plugin` in the config folder, give the link"
-    " itself as `path`, because `Glob` does not follow a link inside `pattern`; an error that the"
-    " directory does not exist means the link is missing.",
+# The whole rule, in order. A phrase pin stays green when a contradicting sentence is
+# added beside it, so a deliberate wording change is made here too.
+CONVENTION_BULLETS = (
+    "- To learn whether a file that may not exist exists, including a background command's completion"
+    " marker, use the `Glob` tool. Set `path` to a directory certain to exist and put the uncertain part"
+    " in `pattern`, with at least one `/` in it: `./<name>` for a file directly in `path`. Zero matches"
+    " means absent. `Read` only a path `Glob` returned. A file that is itself a symbolic link never"
+    " appears in `Glob` results, so before you create or name a file because `Glob` returned nothing,"
+    " confirm with one guarded shell check, `test -e '<path>' -o -L '<path>' && echo PRESENT || echo"
+    " ABSENT`; on `PRESENT` treat the file as found: `Read` it and continue as the found branch says. For"
+    " a file under the config root, where compound commands are not allowed, the site gives its own"
+    " confirm instead: one standalone `find '<folder>/' -maxdepth 1 -name '<file name>'`, started at a"
+    " folder that exists; a printed path means found, no output means absent, and a `find` error is"
+    " reported and not acted on. A link whose target is missing counts as found; if its `Read` errors,"
+    " report the error and do not create the file.",
+    "- Put every folder that may not exist in `pattern`, never in `path`. There are two exceptions. For a"
+    " file this step, or the phase it closes, has just written, set `path` to that file's folder; an"
+    " error that the directory does not exist means the file is missing. For the protocols link PACT"
+    " creates, `protocols/pact-plugin` in the config folder, give the link itself as `path`, because"
+    " `Glob` does not follow a link inside `pattern`; an error that the directory does not exist means"
+    " the link is missing.",
+    "- `Glob` matches files, never directories. To learn whether a directory exists, glob a file that"
+    " lives in it.",
+    "- To learn whether a file contains a line, use the `Grep` tool with `output_mode` `count` on a file"
+    " `Glob` has shown exists. Zero matches means absent.",
+    "- On a `Glob` error for which neither an exception above nor the step itself names a next step,"
+    " report the error and do not act on the check's result; do not retry the check with `Read` or a"
+    " shell command.",
+    "- Some sessions do not offer `Glob` or `Grep`: the tool is not among your tools, or a call to it"
+    " returns that no such tool is available. That is not a `Glob` or `Grep` error, here or in any step."
+    " Run the missing tool's check with the command the step gives for that case, or else with its"
+    " command below, and keep using the other tool if the session offers it. A denied call, or any other"
+    " error from the tool, is an error, and the rule above applies. In each command, give paths in full"
+    " and write each `'` in a value as `'\\''`. If the command cannot run, report that and do not act on"
+    " the check's result.",
+    "- In place of `Glob`, run one standalone `find '<folder>/' -maxdepth 1 ! -type d -name '<file"
+    " name>'`, with `<folder>` the folder the file sits in, whether or not it is under the config root,"
+    " and `<file name>` the last part of `pattern`, without `./`. In `<file name>`, put a backslash"
+    " before each `[`, `*`, `?` or `\\` that is part of a literal name. For braces in `pattern`, such as"
+    " `*.{md,txt}`, run one `find` for each alternative. For a pattern with `**`, start at the last"
+    " folder before the first wildcard and leave out `-maxdepth 1`. For a wildcard in a folder name"
+    " without `**`, start at the last folder before the first wildcard and use `-mindepth <n> -maxdepth"
+    " <n>` in place of `-maxdepth 1`, with `<n>` the number of parts of `pattern` from that wildcard on."
+    " When `pattern` also limits a folder name below that start, keep only the listed files whose path"
+    " matches `pattern`. Act on the result as the step says for `Glob`: a listed file, or a listed link"
+    " of any kind, is one `Glob` returned, no output without an error is zero matches, and a list that is"
+    " cut short is a truncated result. Take a listed file's full path from `<folder>`, because the output"
+    " can shorten it. If `find` reports that `<folder>` does not exist, run `find '<path>/' -maxdepth 0`"
+    " on the `path` the step gives: if that also reports that the folder does not exist, it is the"
+    " `Directory does not exist` error; otherwise it is zero matches. Any other `find` error is a `Glob`"
+    " error, even when files were listed. Where a step or a rule above says what to do on a `find` error,"
+    " it means its own `find`, not this one.",
+    "- In place of `Grep` with `output_mode` `count`, run one standalone `awk '/<pattern>/{n++} END{print"
+    " n+0}' '<file>'` on a file the check above has shown exists. Write `<pattern>` in `awk` syntax: `/`"
+    " as `\\/`, and no `(?i)`, `{n}` or backslash before a letter, such as `\\b`, `\\d`, `\\s` or `\\w`."
+    " The printed number is the count. On a count of 0, run `find -H '<file>' -maxdepth 0 -type d`: if it"
+    " lists the path, the path leads to a folder, and that is a `Grep` error. An `awk` error or warning is"
+    " a `Grep` error.",
+    "- Do not probe with `ls`, `stat`, `test`, `cat`, `head`, `wc -l`, `grep -q`, `grep -c` or `Read`. A"
+    " shell check guarded so it cannot fail, by an `||` fallback or inside an `if`, is not a probe; keep"
+    " it. A read of the form `cat <task file> | jq ...` is not a probe; keep it.",
+    "- Never treat a background command's output file existing as the command having finished: the file"
+    " exists from launch. Wait for the harness's completion notice when it gives one. Otherwise have the"
+    " command write its output and a marker, the marker only at its end, in a scratch directory and never"
+    " under the config root, such as `<command> > out 2>&1; echo rc=$? > out.done`, `Glob` for"
+    " `./out.done`, and `Read` the output only once `Glob` returns the marker.",
 )
 # The in-process clause applies to a teammate only, so the orchestrator copy omits it.
 IN_PROCESS_CLAUSE = (
@@ -1046,48 +1122,428 @@ IN_PROCESS_CLAUSE = (
 
 
 def convention_bullets(rel: str, root: Path = PLUGIN_ROOT) -> list[str]:
+    """Every line of the section up to the next heading of its own level or higher, so
+    text added after the bullets or under a subheading is seen."""
     lines = _read(rel, root).splitlines()
     heads = [i for i, line in enumerate(lines)
              if re.match(r"#{2,6}\s+" + re.escape(CONVENTION_HEADING) + r"\s*$", line)]
     assert len(heads) == 1, f"{rel}: {len(heads)} '{CONVENTION_HEADING}' headings"
-    bullets = []
+    level = lines[heads[0]].index(" ")
+    section = []
     for line in lines[heads[0] + 1:]:
-        if line.startswith("- "):
-            bullets.append(line)
-        elif line.strip() or bullets:
+        if re.match(rf"#{{1,{level}}}\s", line):
             break
-    return bullets
+        if line.strip():
+            section.append(line)
+    # The rule line that closes the orchestrator section is layout, not text.
+    return section[:-1] if section[-1] == "---" else section
 
 
-class TestConvention:
-    @pytest.mark.parametrize("rel", CONVENTION_COPIES)
-    def test_copy_has_seven_bullets_with_load_bearing_phrases(self, rel):
-        bullets = convention_bullets(rel)
-        assert len(bullets) == 7, f"{rel}: {len(bullets)} convention bullets"
-        body = _plain("\n".join(bullets))
-        missing = [p for p in CONVENTION_PHRASES if _plain(p) not in body]
-        assert not missing, f"{rel}: convention lacks {missing}"
+@pytest.mark.parametrize("rel,last_clause", list(zip(CONVENTION_COPIES, (IN_PROCESS_CLAUSE, ""))), ids=CONVENTION_COPIES)
+def test_the_copy_is_the_rule_whole(rel, last_clause):
+    want = [*CONVENTION_BULLETS[:-1], CONVENTION_BULLETS[-1] + last_clause]
+    diff = list(difflib.unified_diff(want, convention_bullets(rel), "expected", "found", lineterm="", n=0))
+    assert not diff, (
+        f"{rel}, section '{CONVENTION_HEADING}', is not the pinned rule. If the change is meant, make it in"
+        f" both of {CONVENTION_COPIES} and in CONVENTION_BULLETS (IN_PROCESS_CLAUSE for the agent-teams"
+        " ending); if not, restore the - lines:\n" + "\n".join(diff))
 
-    @pytest.mark.parametrize("rel", CONVENTION_COPIES)
-    def test_the_path_bullet_names_exactly_two_exceptions(self, rel):
-        # A phrase pin stays green when a third exception is added beside the
-        # two, such as a general one for any folder that may be a link.
-        bullet = _plain(convention_bullets(rel)[1])
-        assert bullet == _plain("- " + "".join(EXCEPTION_BULLET)), (
-            f"{rel}: the path bullet must name exactly the two exceptions, the file this step"
-            f" just wrote and the protocols link, and no other: {bullet!r}"
-        )
 
-    def test_the_agent_teams_copy_carries_the_in_process_clause(self):
-        assert IN_PROCESS_CLAUSE in "\n".join(convention_bullets(CONVENTION_COPIES[0]))
+# ---------------------------------------------------------------- stand-in commands
 
-    def test_the_orchestrator_copy_omits_the_in_process_clause(self):
-        body = _plain("\n".join(convention_bullets(CONVENTION_COPIES[1])))
-        assert "in-process" not in body and "intentional_wait" not in body, body
+HARVEST = "skills/pact-handoff-harvest/SKILL.md"
+# Each harvest sentence with the sentence before it and the start of the one after
+# it, so a sentence added on either side is seen.
+HARVEST_FALLBACKS = (
+    (
+        "A `Grep` error means the sections cannot be enumerated: prune nothing and report the error to the"
+        " team-lead. When the session does not offer `Grep`, run `awk '/^## team=/{print FNR \": \" $0}'"
+        " '{ledger path}'` instead: it prints each section header after its line number and `: `, no output"
+        " means there is no section to prune, and an `awk` error is a `Grep` error. If its output is cut"
+        " short, `Read` the file the tool says holds the whole output; if it names none, verify only the"
+        " sections listed and report to the team-lead that the list was cut short. A section may hold"
+        " `{from}/` tokens"
+    ),
+    (
+        "If any `Glob` in this step errors, skip this recovery and report the error to the team-lead. When"
+        " the session does not offer `Glob`, run one `find '{config_dir}/pact-sessions/{project}/' -mindepth"
+        " 2 -maxdepth 2 ! -type d -name 'session-journal.jsonl'` in place of all these searches: each listed"
+        " file is a match, and its full path is `{config_dir}/pact-sessions/{project}/<session"
+        " folder>/session-journal.jsonl`, whatever form the output gives it. If `find` lists files and also"
+        " reports an error, process the files listed and report the error to the team-lead; if it lists none,"
+        " the error is a `Glob` error. If its output is cut short, `Read` the file the tool says holds the"
+        " whole output; if it names none, process the files listed and report to the team-lead that the list"
+        " was cut short. **Exclude the current session's directory**"
+    ),
+)
 
-    def test_the_two_copies_differ_only_by_the_in_process_clause(self):
-        a, b = (convention_bullets(rel) for rel in CONVENTION_COPIES)
-        assert [line.replace(IN_PROCESS_CLAUSE, "") for line in a] == b, "the two convention copies diverged"
+
+@pytest.mark.parametrize("passage", HARVEST_FALLBACKS, ids=["prune", "orphan-recovery"])
+def test_harvest_names_its_own_stand_in(passage):
+    text = _read(HARVEST)
+    at = text.find(passage[:40])
+    found = text[at:at + len(passage)] if at >= 0 else "(its first words are gone)"
+    assert text.count(passage) == 1, (
+        f"{HARVEST} does not hold this passage exactly once. If the change is meant, make it in"
+        f" HARVEST_FALLBACKS too:\nexpected: {passage}\nfound:    {found}")
+
+
+# Text that says what to do when a session lacks one of the two tools, read with backticks
+# stripped. The words come before the tool's name, or after it.
+_BE = r"(?:is|are|was|were|remains?)"
+_BEFORE_TOOL = (
+    r"(?:not|\w+n['’]t) (?:offer|have|include|list|provide|contain|load|see)"
+    r"|(?:cannot|can['’]t|unable to) (?:use|call|find|run)"
+    r"|lack(?:s|ing)?|without|no|neither|in place of")
+_AFTER_TOOL = (
+    rf"(?:{_BE} )?(?:absent|missing|unavailable|left out|disabled|gone)"
+    rf"|(?:(?:{_BE} )?not|{_BE}n['’]t) (?:offered|available|among|listed(?! as)|loaded|registered|provided"
+    r"|present|there|one of|in (?:your|the|its))"
+    r"|(?:cannot|can['’]t) be (?:used|called|loaded|found|run)|does(?: not|n['’]t) (?:exist|load)")
+# "no Glob match" and "no Glob call returned it" speak of a result. "no Glob call ls instead"
+# does not: call, check and search are nouns only before a past tense, a form of "is" or "has", or a stop.
+_RESULT = (
+    r"(?:match|hit|result|error|output|pattern"
+    r"|(?:call|check|search)(?:e?s)?(?:[.,;:)]|$| (?:\w+ed|found|is|was|were|has|have|had)\b))")
+MISSING_TOOL = re.compile(
+    rf"\b(?:{_BEFORE_TOOL})\s+(?:(?:the|a|an|any|both|either|access to) )*(?:Glob|Grep)\b"
+    rf"(?!(?: (?:and|or|nor) (?:Glob|Grep))? (?:tool )?{_RESULT})"
+    rf"|\b(?:Glob|Grep)(?: tool)? (?:{_AFTER_TOOL})\b",
+    re.IGNORECASE)
+
+
+def missing_tool_phrases(text: str) -> list[str]:
+    return [m.group() for m in MISSING_TOOL.finditer(_plain(" ".join(text.replace("*", "").split())))]
+
+
+@pytest.mark.parametrize("text", [
+    "If `Glob` isn't available, stop", "when `Glob` is absent, stop", "`Glob` unavailable: stop",
+    "If your tools do not contain `Glob`, stop", "If `Glob` is not in your tool list, stop",
+    "If you cannot use `Glob`, stop", "no **`Glob`** tool: stop", "If you don't have `Glob`, stop",
+    "the session doesn't offer the `Grep` tool", "sessions that lack both `Glob` and `Grep`",
+    "If neither `Glob` nor `Grep` is available", "`Glob` is not one of your tools",
+    "a session where `Glob` was left out", "the `Glob` tool cannot be called",
+    "`Glob` does not exist in this session", "If `Glob` and `Grep` remain absent",
+    "when `Grep` is not loaded", "without `Glob`, use `ls`",
+    "Without `Glob` search with `ls`.", "When you lack `Glob` check with `ls`.",
+    "sessions with no `Glob` call `ls` instead", "`Glob` is disabled, stop", "`Glob` not offered: stop",
+    "If the `Glob` tool is gone, use `test -e`", "If you do not see `Glob`, stop",
+    "In place of `Glob`, use `ls`"])
+def test_missing_tool_wordings_are_seen(text):
+    assert missing_tool_phrases(text)
+
+
+@pytest.mark.parametrize("text", [
+    "no `Glob` match means absent", "with no `Grep` hits, continue", "without a `Glob` error",
+    "do not include `Grep` output", "there is no `Glob` result to act on", "no `Glob` or `Grep` errors",
+    "If no `Glob` call returned the file", "without a `Glob` check.", "no `Grep` search has run",
+    "no `Glob` calls were made",
+    "`Glob` is not listed as an error above",
+    "`Glob` matches files, never directories", "never use `Glob` for this"])
+def test_wordings_about_a_result_are_not_taken_for_a_missing_tool(text):
+    assert not missing_tool_phrases(text)
+
+
+def test_only_the_rule_and_the_two_harvest_steps_say_what_a_missing_tool_means():
+    # A second instruction for the same case, anywhere, could contradict these.
+    found = collections.Counter((rel, phrase) for rel, text in instruction_texts()
+                                for phrase in missing_tool_phrases(text))
+    want = collections.Counter([*((rel, phrase) for rel in CONVENTION_COPIES
+                                  for phrase in ("not offer Glob", "In place of Glob", "In place of Grep")),
+                                (HARVEST, "not offer Glob"), (HARVEST, "not offer Grep")])
+    assert found == want, (
+        f"Only the '{CONVENTION_HEADING}' rule and the two harvest steps say what a missing Glob or Grep means."
+        " Delete the added text and let the rule cover it, or reword it if it is about something else.\n"
+        f"added (file, phrase): {sorted((found - want).elements())}\n"
+        f"expected but gone:    {sorted((want - found).elements())}")
+
+
+def shipped_command(text: str, operand: str) -> str:
+    """The one code span of text that contains operand, so a changed command is still run."""
+    found = [span for span in SPAN.findall(text) if operand in span]
+    assert len(found) == 1, f"{len(found)} commands contain {operand!r}: {found}"
+    return found[0]
+
+
+def shipped_escape(bullet: str, before: str) -> str:
+    """The code span that follows the words before in bullet: the escape the rule gives."""
+    assert before in bullet, f"the rule no longer says {before!r}: {bullet}"
+    return SPAN.match(bullet.split(before, 1)[1]).group(1)
+
+
+def run_command(command: str, values: dict) -> subprocess.CompletedProcess:
+    """Fill the placeholders, writing a quote as the rule says to, and run the command."""
+    for placeholder, value in values.items():
+        assert placeholder in command, f"{placeholder} is not in {command!r}"
+        value = str(value)
+        if "'" in value:
+            value = value.replace("'", shipped_escape(
+                convention_bullets(CONVENTION_COPIES[0])[5], "write each `'` in a value as "))
+        command = command.replace(placeholder, value)
+    return subprocess.run(
+        ["sh", "-c", command], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30,
+        env={**os.environ, "LC_ALL": "C"})
+
+
+def assert_failed_with(result, message):
+    assert result.returncode != 0 and message in result.stderr, result
+
+
+@pytest.fixture
+def unreadable(tmp_path):
+    if os.geteuid() == 0:
+        pytest.skip("root reads every folder")
+    folder = tmp_path / "locked"
+    folder.mkdir()
+    (folder / "f.md").write_text("x\n", encoding="utf-8")
+    folder.chmod(0)
+    try:
+        yield folder
+    finally:
+        folder.chmod(0o700)
+
+
+@pytest.mark.parametrize("rel", CONVENTION_COPIES)
+class TestFindStandIn:
+    """The `find` commands of the shipped bullets, run on real files."""
+
+    @staticmethod
+    def find(rel, folder, name, option="", instead=""):
+        command = shipped_command(convention_bullets(rel)[6], "'<folder>")
+        assert option in command, f"{option!r} is not in {command!r}"
+        return run_command(command.replace(option, instead), {"<folder>": folder, "<file name>": name})
+
+    @staticmethod
+    def left_out(rel):
+        """The option the rule says to leave out for a pattern with `**`."""
+        return shipped_escape(convention_bullets(rel)[6], "before the first wildcard and leave out ")
+
+    @staticmethod
+    def listed(result):
+        assert result.returncode == 0 and not result.stderr, result
+        return [Path(line) for line in result.stdout.splitlines()]
+
+    def test_a_present_file_is_listed(self, rel, tmp_path):
+        (tmp_path / "f.md").write_text("x\n", encoding="utf-8")
+        assert self.listed(self.find(rel, tmp_path, "f.md")) == [tmp_path / "f.md"]
+
+    def test_an_absent_file_is_no_output_and_no_error(self, rel, tmp_path):
+        (tmp_path / "other.md").write_text("x\n", encoding="utf-8")
+        assert self.listed(self.find(rel, tmp_path, "f.md")) == []
+
+    def test_a_file_in_a_subfolder_is_not_listed(self, rel, tmp_path):
+        (tmp_path / "sub").mkdir()
+        (tmp_path / "sub" / "f.md").write_text("x\n", encoding="utf-8")
+        assert self.listed(self.find(rel, tmp_path, "f.md")) == []
+
+    def test_a_name_that_differs_only_in_case_is_not_listed(self, rel, tmp_path):
+        (tmp_path / "F.md").write_text("x\n", encoding="utf-8")
+        assert self.listed(self.find(rel, tmp_path, "f.md")) == []
+
+    def test_a_broken_link_is_listed(self, rel, tmp_path):
+        (tmp_path / "f.md").symlink_to(tmp_path / "gone")
+        assert self.listed(self.find(rel, tmp_path, "f.md")) == [tmp_path / "f.md"]
+
+    def test_a_link_to_a_folder_is_listed(self, rel, tmp_path):
+        (tmp_path / "real").mkdir()
+        (tmp_path / "f.md").symlink_to(tmp_path / "real")
+        assert self.listed(self.find(rel, tmp_path, "f.md")) == [tmp_path / "f.md"]
+
+    def test_a_missing_folder_is_an_error(self, rel, tmp_path):
+        result = self.find(rel, tmp_path / "gone", "f.md")
+        assert_failed_with(result, "No such file or directory")
+        assert result.stdout == ""
+
+    def test_an_unreadable_folder_is_an_error(self, rel, unreadable):
+        result = self.find(rel, unreadable, "f.md")
+        assert_failed_with(result, "Permission denied")
+        assert result.stdout == ""
+
+    def test_spaces_and_a_quote_in_the_path(self, rel, tmp_path):
+        folder = tmp_path / "-it's a 'folder'"
+        folder.mkdir()
+        (folder / "b's file.md").write_text("x\n", encoding="utf-8")
+        assert self.listed(self.find(rel, folder, "b's file.md")) == [folder / "b's file.md"]
+
+    def test_a_linked_folder_is_searched(self, rel, tmp_path):
+        (tmp_path / "real").mkdir()
+        (tmp_path / "real" / "f.md").write_text("x\n", encoding="utf-8")
+        (tmp_path / "link").symlink_to(tmp_path / "real")
+        assert self.listed(self.find(rel, tmp_path / "link", "f.md")) == [tmp_path / "link" / "f.md"]
+
+    def test_a_folder_with_the_files_name_is_not_listed(self, rel, tmp_path):
+        (tmp_path / "f.md").mkdir()
+        assert self.listed(self.find(rel, tmp_path, "f.md")) == []
+
+    @pytest.mark.parametrize("name", ["f[1].md", "f*1.md", "f?1.md", "f\\1.md"])
+    def test_a_literal_name_is_matched_when_escaped_as_the_rule_says(self, rel, tmp_path, name):
+        for other in (name, "f1.md", "fx1.md"):
+            (tmp_path / other).write_text("x\n", encoding="utf-8")
+        clause = re.search(r"put a backslash before each (.+?) that is part of a literal name", convention_bullets(rel)[6])
+        special = "".join(SPAN.findall(clause.group(1)))
+        escaped = "".join("\\" + c if c in special else c for c in name)
+        assert self.listed(self.find(rel, tmp_path, escaped)) == [tmp_path / name]
+
+    def test_braces_need_one_find_for_each_alternative(self, rel, tmp_path):
+        pattern = shipped_escape(convention_bullets(rel)[6], "For braces in `pattern`, such as ")
+        start, alternatives, end = re.fullmatch(r"(.*)\{(.+,.+)\}(.*)", pattern).groups()
+        names = [start + alternative + end for alternative in alternatives.split(",")]
+        folder = tmp_path / "d"
+        folder.mkdir()
+        for name in (*names, "*.py"):
+            (folder / name.replace("*", "f")).write_text("x\n", encoding="utf-8")
+        assert self.listed(self.find(rel, folder, pattern)) == []
+        for name in names:
+            assert self.listed(self.find(rel, folder, name)) == [folder / name.replace("*", "f")]
+
+    def test_a_wildcard_folder_is_searched_at_its_own_depth(self, rel, tmp_path):
+        # The pattern ./*/f.md: two parts from the wildcard on.
+        for folder in (tmp_path, tmp_path / "a", tmp_path / "b", tmp_path / "a" / "deeper"):
+            folder.mkdir(exist_ok=True)
+            (folder / "f.md").write_text("x\n", encoding="utf-8")
+        (tmp_path / "c" / "f.md").mkdir(parents=True)
+        bullet = convention_bullets(rel)[6]
+        depth = shipped_command(bullet, "-mindepth")
+        option = shipped_escape(bullet, f"`{depth}` in place of ")
+        assert sorted(self.listed(self.find(rel, tmp_path, "f.md", option, depth.replace("<n>", "2")))) == [
+            tmp_path / "a" / "f.md", tmp_path / "b" / "f.md"]
+
+    def test_a_name_written_with_dot_slash_finds_nothing(self, rel, tmp_path):
+        # Why the bullet says to leave out ./: kept, it reports a present file as absent.
+        (tmp_path / "f.md").write_text("x\n", encoding="utf-8")
+        assert self.listed(self.find(rel, tmp_path, "./f.md")) == []
+
+    def test_without_maxdepth_it_searches_subfolders(self, rel, tmp_path):
+        (tmp_path / "a" / "b").mkdir(parents=True)
+        paths = [tmp_path / "x.txt", tmp_path / "a" / "y.txt", tmp_path / "a" / "b" / "z.txt"]
+        for path in paths:
+            path.write_text("x\n", encoding="utf-8")
+        assert sorted(self.listed(self.find(rel, tmp_path, "*.txt", self.left_out(rel)))) == sorted(paths)
+
+    def test_an_unreadable_subfolder_is_an_error_even_with_files_listed(self, rel, tmp_path, unreadable):
+        (tmp_path / "x.txt").write_text("x\n", encoding="utf-8")
+        result = self.find(rel, tmp_path, "*.txt", self.left_out(rel))
+        assert_failed_with(result, "Permission denied")
+        assert [Path(line) for line in result.stdout.splitlines()] == [tmp_path / "x.txt"]
+
+    def test_the_second_find_tells_a_missing_path_from_an_existing_one(self, rel, tmp_path):
+        command = shipped_command(convention_bullets(rel)[6], "'<path>")
+        there = self.listed(run_command(command, {"<path>": tmp_path}))
+        assert there == [tmp_path]
+        (tmp_path / "link").symlink_to(tmp_path / "gone")  # as a broken protocols link is
+        for path in (tmp_path / "gone", tmp_path / "link"):
+            assert_failed_with(run_command(command, {"<path>": path}), "No such file or directory")
+
+
+@pytest.mark.parametrize("rel", CONVENTION_COPIES)
+class TestAwkStandIn:
+    """The `awk` count of the shipped bullets and its folder check, run on real files."""
+
+    @staticmethod
+    def count(rel, path, pattern="^## a"):
+        command = shipped_escape(convention_bullets(rel)[7], "run one standalone ")
+        return run_command(command, {"<pattern>": pattern, "<file>": path})
+
+    @staticmethod
+    def folder_check(rel, path):
+        command = shipped_escape(convention_bullets(rel)[7], "On a count of 0, run ")
+        return TestFindStandIn.listed(run_command(command, {"<file>": path}))
+
+    @pytest.mark.parametrize("text,expected", [
+        ("", "0"), ("x\n## b\n", "0"), ("## a\nx\n", "1"), ("## a\nx ## a\n## a", "2")])
+    def test_it_prints_the_count_and_exits_0(self, rel, tmp_path, text, expected):
+        path = tmp_path / "-k=it's a file.md"
+        path.write_text(text, encoding="utf-8")
+        result = self.count(rel, path)
+        assert (result.returncode, result.stdout, result.stderr) == (0, expected + "\n", ""), result
+
+    @pytest.mark.parametrize("pattern", ["docs/plans/", r"^see .*-[0-9]+\.md$", "it's"])
+    def test_a_pattern_in_awk_syntax_is_counted(self, rel, tmp_path, pattern):
+        path = tmp_path / "f.md"
+        path.write_text("see docs/plans/it's-12.md\nsee docs-plans\n", encoding="utf-8")
+        slash = shipped_escape(convention_bullets(rel)[7], "in `awk` syntax: `/` as ")
+        result = self.count(rel, path, pattern.replace("/", slash))
+        assert (result.returncode, result.stdout, result.stderr) == (0, "1\n", ""), result
+
+    def test_a_missing_file_is_an_error(self, rel, tmp_path):
+        assert_failed_with(self.count(rel, tmp_path / "gone.md"), "gone.md")
+
+    def test_a_zero_on_a_folder_is_told_from_a_zero_on_a_file(self, rel, tmp_path, monkeypatch):
+        # An `awk` that says nothing about a folder, as on macOS, whichever one is installed.
+        silent = tmp_path / "bin" / "awk"
+        silent.parent.mkdir()
+        silent.write_text("#!/bin/sh\necho 0\n", encoding="utf-8")
+        silent.chmod(0o755)
+        monkeypatch.setenv("PATH", str(silent.parent), prepend=os.pathsep)
+        folder, file, empty = tmp_path / "it's a folder", tmp_path / "f.md", tmp_path / "empty.md"
+        (folder / "sub").mkdir(parents=True)
+        file.write_text("x\n", encoding="utf-8")
+        empty.touch()
+        to_folder, to_file = tmp_path / "to-folder.md", tmp_path / "to-file.md"
+        to_folder.symlink_to(folder)
+        to_file.symlink_to(file)
+        for path, is_folder in ((to_folder, True), (folder, True), (file, False), (empty, False), (to_file, False)):
+            result = self.count(rel, path)
+            assert (result.returncode, result.stdout, result.stderr) == (0, "0\n", ""), result
+            assert self.folder_check(rel, path) == ([path] if is_folder else [])
+
+
+class TestHarvestStandIns:
+    """The two harvest commands, run on real files."""
+
+    @staticmethod
+    def headers(path):
+        command = shipped_command(_read(HARVEST), "'{ledger path}'")
+        return run_command(command, {"{ledger path}": path})
+
+    @staticmethod
+    def journals(config_dir, project="proj"):
+        command = shipped_command(_read(HARVEST), "'{config_dir}/pact-sessions/{project}")
+        return run_command(command, {"{config_dir}": config_dir, "{project}": project})
+
+    def test_the_ledger_headers_are_listed_with_their_line_numbers(self, tmp_path):
+        ledger = tmp_path / "ledger.md"
+        ledger.write_text("# top\n## team=a\n- 1\nx ## team=no\n## team=b\n", encoding="utf-8")
+        result = self.headers(ledger)
+        assert (result.returncode, result.stdout) == (0, "2: ## team=a\n5: ## team=b\n"), result
+
+    def test_a_ledger_without_sections_prints_nothing(self, tmp_path):
+        ledger = tmp_path / "ledger.md"
+        ledger.write_text("# top\n", encoding="utf-8")
+        result = self.headers(ledger)
+        assert (result.returncode, result.stdout, result.stderr) == (0, "", ""), result
+
+    def test_a_missing_ledger_is_an_error(self, tmp_path):
+        assert_failed_with(self.headers(tmp_path / "gone.md"), "gone.md")
+
+    def test_only_journals_directly_in_a_session_folder_are_listed(self, tmp_path):
+        name = "session-journal.jsonl"
+        project = tmp_path / "pact-sessions" / "proj"
+        project.parent.mkdir()
+        (tmp_path / "real").mkdir()
+        project.symlink_to(tmp_path / "real")  # a linked project folder is searched too
+        for folder in ("s1", "s2", "s3/deeper", "s4"):
+            (project / folder).mkdir(parents=True)
+        wanted = [project / "s1" / name, project / "s2" / name]
+        for path in (*wanted, project / name, project / "s3" / "deeper" / name):
+            path.write_text("{}\n", encoding="utf-8")
+        (project / "s4" / name).mkdir()
+        result = self.journals(tmp_path)
+        assert (result.returncode, result.stderr) == (0, ""), result
+        assert sorted(Path(line) for line in result.stdout.splitlines()) == wanted
+
+    def test_an_unreadable_session_folder_is_an_error_beside_the_files_listed(self, tmp_path, unreadable):
+        (tmp_path / "pact-sessions").mkdir()
+        (tmp_path / "pact-sessions" / "proj").symlink_to(tmp_path)  # so the locked folder is a session folder
+        journal = tmp_path / "s1" / "session-journal.jsonl"
+        journal.parent.mkdir()
+        journal.write_text("{}\n", encoding="utf-8")
+        result = self.journals(tmp_path)
+        assert_failed_with(result, "Permission denied")
+        assert [Path(line).resolve() for line in result.stdout.splitlines()] == [journal.resolve()]
+
+    def test_a_missing_project_folder_is_an_error(self, tmp_path):
+        assert_failed_with(self.journals(tmp_path), "No such file or directory")
 
 
 # ---------------------------------------------------------------- Arm C

@@ -18,7 +18,7 @@ column 0. Inside a section use `###` or deeper; an `## [Unreleased]` heading
 goes only above the newest version. Every PR checks the whole file with
 `.github/scripts/check-release-notes.sh`.
 
-## v4.9.13: every specialist dispatch is recognised and recorded
+## v4.9.14: every specialist dispatch is recognised and recorded
 
 ### Summary
 
@@ -50,6 +50,24 @@ Claude Code records a teammate's type exactly as the lead typed it. Three lookup
 The number of recorded dispatches in the wrap-up goes up with this version, because first dispatches were mostly missing before. Do not compare it with earlier sessions.
 
 A new hook registration takes effect in a new session, so start one after you update.
+
+## v4.9.13: file checks work in sessions without Glob and Grep
+
+### Summary
+
+PACT tells its agents to check whether a file exists with the `Glob` tool, and whether a file contains a line with the `Grep` tool. Claude Code leaves both tools out of many sessions. An agent there had no check that PACT's rules allowed, so it could stop, or make up a check of its own that gave a wrong answer. PACT now gives one shell command for each missing tool and says how to read its result. Sessions that offer `Glob` and `Grep` keep using them. You do not need to change any setting. Refs issue #1776.
+
+### What landed
+
+- File-check rule, in the agent-teams skill for teammates and in the orchestrator persona for the lead: when `Glob` is missing, an agent runs one `find` command, and when `Grep` is missing, it counts matching lines with one `awk` command. The rule says which result means found, absent, folder missing or error, so the steps that already name `Glob` or `Grep` work without a change of their own. A warning from `awk` counts as an error. After a count of 0, a second `find` command checks that the path is not a folder, because some versions of `awk` print 0 for a folder and give no warning. A denied call is still an error, not a reason to use the shell command. It also says how to write what the plain command would get wrong: a quote in a path, a file name that holds `[`, `*`, `?` or a backslash, a pattern with braces or with a wildcard in a folder name, and a search pattern that `awk` reads in its own way.
+- Harvest skill: two steps get a command of their own, because the general ones do not fit them. One lists the section headers of the secretary's ledger before it removes old sections. The other finds the journals of earlier sessions when it looks for handoffs that were never processed; if one session folder cannot be read, the journals it did find are still processed and the error is reported.
+- Tests: the whole rule, its older parts included, is compared word for word in both copies, with any text added under it, and so are the two harvest sentences. A failure names the file and shows the expected and the found text. A test also fails when any other PACT text gives its own instruction for a missing `Glob` or `Grep`, in the wordings it knows; other wordings are left to review. The commands, escapes and options are also taken out of the shipped text and run on real files: present and absent files, links, missing and unreadable folders, a folder that has the file's name, names that differ only in case, spaces, quotes, backslashes and wildcard characters in a name, braces, a wildcard folder, and `awk` patterns with a slash.
+- Permissions: in a session with default permissions, Claude Code ran the `find` check without asking for files inside the working folder, and asked before the `awk` one.
+- macOS: the options these commands use were checked against Apple's manuals and source. The commands were not run on macOS.
+
+### Why
+
+The commands were chosen for how they fail. `test -e` reports a file as absent when its folder cannot be read, while `find` reports an error. `grep -c` exits with an error code when it finds no match, while `awk` prints 0 and succeeds. An agent that reads a failed check as "the file is not there" could create a file over one that exists.
 
 ## v4.9.12: cloud teammates get their Task tools again
 
