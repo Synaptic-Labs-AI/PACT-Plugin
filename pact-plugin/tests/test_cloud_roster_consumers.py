@@ -12,6 +12,7 @@ Used by: the pact-plugin test suite. Design: docs/architecture/cloud-roster.md Â
 
 from __future__ import annotations
 
+import functools
 import json
 from pathlib import Path
 
@@ -514,9 +515,9 @@ class TestDispatchSiteOwnerLeg:
 
     @pytest.fixture(autouse=True)
     def registry(self, monkeypatch):
-        monkeypatch.setattr(
-            dispatch_helpers, "is_registered_pact_specialist",
-            {"pact-backend-coder", "pact-secretary", "pact-orchestrator"}.__contains__)
+        # Cached like the original: conftest clears this cache after each test.
+        monkeypatch.setattr(dispatch_helpers, "_specialist_registry", functools.lru_cache(
+            lambda: frozenset({"pact-backend-coder", "pact-secretary", "pact-orchestrator"})))
 
     @pytest.mark.parametrize("types,expected", [
         (["pact-backend-coder"], True),
