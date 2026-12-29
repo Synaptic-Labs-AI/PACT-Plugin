@@ -21,9 +21,11 @@ import time
 from pathlib import Path
 
 import shared.pact_context as pact_context
+from shared.actor_identity import roster_backed_name
 from shared.background_work import frame_team_and_name
 from shared.pact_context import get_session_id, resolve_agent_name
 from shared.paths import get_claude_config_dir
+from shared.subagent_meta import SUBAGENT_ID, subagent_launcher_id
 from shared import state_file
 
 # Suppress false "hook error" display in Claude Code UI on bare exit paths
@@ -49,6 +51,14 @@ def _state_root(tracking_file: Path, root: Path | None) -> Path:
     return root if root is not None else tracking_file.parent
 
 
+def _editor_key(agent_name: str, session_id: str) -> "str | tuple[str, str]":
+    """What identifies one editor instance: a subagent's agent_id alone, because
+    its label can change from its type to its name, else name and session."""
+    if SUBAGENT_ID.fullmatch(str(session_id)):
+        return session_id
+    return agent_name, session_id
+
+
 def track_edit(
     file_path: str,
     agent_name: str,
@@ -67,7 +77,9 @@ def track_edit(
     ``session_id`` supplies the per-instance uniqueness in BOTH modes:
     ``main()`` reads it from the PACT context, or from the frame's own
     ``session_id`` in a separate-process teammate's process, which has no
-    context. ``agent_name`` is retained as the human-readable LABEL; for a
+    context. For an Agent-tool subagent, and so for a cloud teammate, it is the
+    agent's own ``agent_id``, because such agents share the lead's session.
+    ``agent_name`` is retained as the human-readable LABEL; for a
     separate-process teammate ``resolve_agent_name`` recovers the member name
     from its session-registry entry.
     """
@@ -109,12 +121,14 @@ def check_conflict(
     different ``session_id``) is correctly counted as a separate editor and a
     real cross-instance conflict is DETECTED under tmux (the prior
     agent-name-only key false-negatived here). The SAME instance editing twice
-    (same composite) is NOT a conflict.
+    (same composite) is NOT a conflict. In that field a subagent has its own
+    ``agent_id``, which alone names the instance: a cloud teammate's label
+    changes from its type to its name once the roster can name it.
 
     The conflict message lists the human-readable ``agent`` LABEL of each other
     editor. When two other editors share an ``agent`` label but differ by
-    ``session_id`` (same-type siblings under tmux), the label is disambiguated
-    with a short session_id suffix so the message names two distinct editors
+    ``session_id`` (same-type siblings), the label is disambiguated
+    with a short suffix of that field so the message names two distinct editors
     rather than a confusing repeated name.
     """
     file_path = _normalize_path(file_path)
@@ -129,27 +143,30 @@ def check_conflict(
     except (json.JSONDecodeError, OSError, RecursionError):
         return None
 
-    self_key = (agent_name, session_id)
-    # Collect the distinct OTHER editor instances (composite key) and, per
-    # agent label, the set of session_ids seen — so the label can be
-    # disambiguated only when a name is genuinely shared across instances.
-    other_keys: set[tuple[str, str]] = set()
-    sessions_by_agent: dict[str, set[str]] = {}
+    self_key = _editor_key(agent_name, session_id)
+    # Collect the distinct OTHER editor instances, each with its latest label
+    # and its session_id.
+    others_by_key: dict = {}
     for entry in entries:
         if entry.get("file") != file_path:
             continue
         entry_agent = entry.get("agent", "")
         entry_session = entry.get("session_id", "")
-        if (entry_agent, entry_session) == self_key:
-            continue
-        other_keys.add((entry_agent, entry_session))
-        sessions_by_agent.setdefault(entry_agent, set()).add(entry_session)
+        key = _editor_key(entry_agent, entry_session)
+        if key != self_key:
+            others_by_key[key] = (entry_agent, entry_session)
 
-    if not other_keys:
+    if not others_by_key:
         return None
 
+    # Per agent label, the session_ids seen — so the label is disambiguated only
+    # when a name is genuinely shared across instances.
+    sessions_by_agent: dict[str, set[str]] = {}
+    for entry_agent, entry_session in others_by_key.values():
+        sessions_by_agent.setdefault(entry_agent, set()).add(entry_session)
+
     labels = []
-    for entry_agent, entry_session in other_keys:
+    for entry_agent, entry_session in others_by_key.values():
         # Disambiguate with a short session_id suffix only when this agent
         # name is shared by more than one instance (otherwise the bare name
         # is unambiguous and cleaner).
@@ -216,14 +233,21 @@ def main():
         print(_SUPPRESS_OUTPUT)
         sys.exit(0)
 
-    agent_name = resolve_agent_name(input_data)
+    # In cloud only the roster holds the teammate's name; the frame has its type.
+    agent_name = roster_backed_name(input_data, team_name) or resolve_agent_name(input_data)
     tool_name = input_data.get("tool_name", "")
     # session_id is the per-instance uniqueness component of the composite
     # editor key. A separate-process teammate's own process has no PACT context,
     # so get_session_id() is empty there, and the frame's own session_id is that
     # teammate's session.
     frame_session = input_data.get("session_id")
-    session_id = get_session_id() or (frame_session if isinstance(frame_session, str) else "")
+    # An Agent-tool subagent, and so every cloud teammate, shares the lead's
+    # session, so its own agent_id is what tells two of one type apart.
+    session_id = (
+        subagent_launcher_id(input_data)
+        or get_session_id()
+        or (frame_session if isinstance(frame_session, str) else "")
+    )
 
     teams_root = get_claude_config_dir() / "teams"
     tracking_path = str(teams_root / team_name / "file-edits.json")
