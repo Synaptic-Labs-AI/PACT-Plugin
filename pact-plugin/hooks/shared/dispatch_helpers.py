@@ -7,7 +7,8 @@ Exposes:
   - is_registered_pact_specialist(subagent_type) — registry check (one
     of the dispatch_gate rules; rejects unregistered pact-* spawns)
   - is_pact_specialist_owner(owner, team_name) — bare-owner → team-config
-    agentType → registry resolution (one leg of the dispatch recognition)
+    agentType (cloud: roster type) → registry resolution (one leg of the
+    dispatch recognition)
   - is_owner_bearing_write(tool_input) — pure structural recognition of an
     owner-BEARING TaskUpdate's SHAPE (the dispatch_site population's
     membership leg; broader than the composite wiring shape, because live
@@ -157,7 +158,8 @@ def is_pact_specialist_owner(
     owner: str, team_name: str, teams_dir: str | None = None
 ) -> bool:
     """True iff ``owner`` names a team member whose agentType is a registered
-    pact specialist (``agents/pact-*.md``).
+    pact specialist (``agents/pact-*.md``). With no team config (cloud), the
+    owner's types come from the cloud roster (``_cloud_owner_is_specialist``).
 
     Real task owners are BARE specialist names (``backend-coder``,
     ``test-engineer``), NOT ``pact-``-prefixed — ``pact-*`` is the team-config
@@ -170,8 +172,8 @@ def is_pact_specialist_owner(
     rather than duplicating either.
 
     Fail-CLOSED to ``False`` on every unresolvable path (empty owner/team_name,
-    missing/malformed config, member-not-found, missing/non-str agentType, OR
-    any unexpected exception). For the dispatch-variety gate this composes to
+    malformed config, no config and no usable roster, member-not-found,
+    missing/non-str agentType, OR any unexpected exception). For the dispatch-variety gate this composes to
     FAIL-OPEN: "not positively a pact specialist" → the gate returns None →
     does not fire, so an unresolvable owner never strands a dispatch.
 
@@ -193,9 +195,33 @@ def is_pact_specialist_owner(
                     isinstance(agent_type, str)
                     and is_registered_pact_specialist(agent_type)
                 )
-        return False
+        return _cloud_owner_is_specialist(owner, team_name, teams_dir)
     except Exception:
         return False  # fail-closed → gate fail-OPEN (never strands a dispatch)
+
+
+def _cloud_owner_is_specialist(
+    owner: str, team_name: str, teams_dir: str | None
+) -> bool:
+    """Cloud leg: with no team config, True iff the roster records a spawn named
+    `owner` and every type recorded for that name is a registered specialist.
+
+    A lead type, and a bare type that a project or user agent file shadows, is
+    not one. The same rule as intentional_wait._cloud_owner_has_exempt_type, so
+    a secretary admitted here is also exempt there. The caller catches errors.
+    """
+    from . import cloud_roster
+
+    roster = cloud_roster.load_roster(team_name, teams_dir)
+    spellings = {i.type for i in roster.intents.values() if i.name == owner} if roster else set()
+    if not spellings:
+        return False
+    from .actor_identity import typed_without_frame
+
+    types = {typed_without_frame(t) for t in spellings}
+    return not types & pact_context.LEAD_AGENT_TYPES and all(
+        is_registered_pact_specialist(t) for t in types
+    )
 
 
 # ─── dispatch-wiring recognition ───────────────────────────────────────────

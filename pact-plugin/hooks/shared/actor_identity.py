@@ -6,8 +6,9 @@ Used by: task_lifecycle_gate.py (the self-completion rule and the
          lifecycle_decision journal event), task_claim_gate.py (its cloud
          branch names the actor from a roster-backed name),
          shared/turn_end_gate.py and shared/background_work.py
-         (roster_backed_name: a cloud teammate's turn end and launches)
-         and shared/intentional_wait.py (typed_without_frame: the shadow check
+         (roster_backed_name: a cloud teammate's turn end and launches),
+         shared/dispatch_helpers.py (typed_without_frame) and
+         shared/intentional_wait.py (typed_without_frame: the shadow check
          for the cloud owner-type exemption lookup).
 
 Inputs, all AUTHORED by the harness:

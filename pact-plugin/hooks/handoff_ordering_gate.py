@@ -204,7 +204,7 @@ def _evaluate(input_data: dict) -> str | None:
         return None
 
     # HANDOFF-expecting predicate (the SSOT-reuse composition):
-    #   exempt(task)            = is_self_complete_exempt(task, team_name)   # secretary + signal-task
+    #   exempt(task)            = is_self_complete_exempt(task, member_team) # secretary + signal-task
     #                             OR is_teachback_subject(subject)            # Task-A
     #   handoff_expecting(task) = owner is a non-empty string (teammate, bare
     #                             name) AND NOT exempt(task)
@@ -218,7 +218,8 @@ def _evaluate(input_data: dict) -> str | None:
     # that DOES carry a HANDOFF would silently lose the nudge here. See the
     # is_self_complete_exempt docstring (shared/intentional_wait.py) for the
     # canonical exempt-surface definition.
-    if is_self_complete_exempt(task, team_name) or is_teachback_subject(subject):
+    member_team = pact_context.get_team_name() or team_name
+    if is_self_complete_exempt(task, member_team) or is_teachback_subject(subject):
         return None  # exempt → no handoff expected, no warn
 
     # HANDOFF-expecting + completing + handoff absent (neither incoming nor on
@@ -501,7 +502,9 @@ def _evaluate_dispatch_variety(input_data: dict) -> str | None:
     # SOLO_EXEMPT agents (general-purpose/Explore/Plan) have non-pact agentTypes
     # → excluded here naturally; the secretary (pact-secretary) PASSES this check
     # and is suppressed by the is_self_complete_exempt carve-out below.
-    if not is_pact_specialist_owner(owner, team_name):
+    # The roles come from the membership team, the task from the store team.
+    member_team = pact_context.get_team_name() or team_name
+    if not is_pact_specialist_owner(owner, member_team):
         return None  # owner does not resolve to a pact specialist → not a dispatch
 
     task = read_task_json(task_id, team_name)
@@ -536,7 +539,7 @@ def _evaluate_dispatch_variety(input_data: dict) -> str | None:
     subject = task.get("subject") or ""
     task_as_of_this_write = {**task, "owner": owner}
     if (
-        is_self_complete_exempt(task_as_of_this_write, team_name)
+        is_self_complete_exempt(task_as_of_this_write, member_team)
         or is_teachback_subject(subject)
     ):
         return None

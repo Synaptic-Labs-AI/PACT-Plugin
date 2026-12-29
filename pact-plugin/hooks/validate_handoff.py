@@ -13,8 +13,9 @@ next steps) in their transcript text. Agent Teams teammates, in-process or
 cloud, are excluded from that check on purpose: a teammate's HANDOFF is its
 task metadata, which the task gates validate, and its turn ends are ordinary
 idles, so a prose check would refuse every idle. Teammates get only the
-background-work check. The session agent's own type is excluded too: a cloud
-session sends SubagentStop frames of that type for runs nobody dispatched.
+background-work check. The session agent's own type is excluded too, in every
+session: SubagentStop frames of that type, for runs nobody dispatched, were
+seen in the cloud.
 
 Note: Task protocol compliance (status, metadata) is NOT validated here.
 Task state may still be in flux at SubagentStop time (agents self-manage

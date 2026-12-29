@@ -948,7 +948,9 @@ def _emit_dispatch_site(
         if not is_owner_bearing_write(tool_input):
             return
         owner = tool_input.get("owner", "")
-        if not is_pact_specialist_owner(owner, team_name):
+        # Roles come from the membership team; the task and marker from the store.
+        member_team = pact_context.get_team_name() or team_name
+        if not is_pact_specialist_owner(owner, member_team):
             return
         # (5) NOT a teachback Task-A gate (by subject).
         subject = task.get("subject") or "" if isinstance(task, dict) else ""
@@ -960,7 +962,7 @@ def _emit_dispatch_site(
         #     question ("may this owner self-complete?"), and the two policies
         #     are forbidden from being recoupled; see the frozenset comments in
         #     shared/intentional_wait.py.
-        if is_teachback_exempt(owner, team_name):
+        if is_teachback_exempt(owner, member_team):
             return
         # (7) O_EXCL dedup claim on (team, task_id).
         if _dispatch_site_already_emitted(team_name, task_id):
@@ -2144,13 +2146,13 @@ def evaluate_lifecycle(
     if isinstance(incoming_metadata, dict) and incoming_metadata.get("gate_writeback") is True:
         return []
 
-    # Resolve team_name once at function scope. Both branches need it:
+    # Resolve both team names once at function scope. team_name is the STORE
+    # team: the TaskUpdate disk-fallback read uses it for the team-scoped task
+    # path. member_team is the MEMBERSHIP team, which holds the roles and names:
     # TaskCreate's work_addblockedby_missing rule consumes it via
-    # is_teachback_exempt; TaskUpdate's self-completion carve-out consumes
-    # it via is_self_complete_exempt; and the TaskUpdate disk-fallback read
-    # uses it for the team-scoped task path. Empty string on failure
-    # (fail-closed downstream: both predicates return False on empty
-    # team_name).
+    # is_teachback_exempt, and TaskUpdate's self-completion rule via
+    # resolve_actor and is_self_complete_exempt. Empty string on failure
+    # (fail-closed downstream: both predicates return False on an empty team).
     # #1020 migration: the name comes from the resolver seam (the live store's
     # dir name), not the raw persisted context value — the raw read addressed
     # tasks/session-<id8>/ while the store lived under the full session UUID
@@ -2159,6 +2161,7 @@ def evaluate_lifecycle(
     # key by construction (the teammate twin resolves the same way).
     resolved_task_dir = resolve_task_dir()
     team_name = resolved_task_dir.name if resolved_task_dir else ""
+    member_team = pact_context.get_team_name() or team_name
 
     # ②a #906 auditor-verdict overwrite-protection (codified mirror).
     # ONE hook, TWO structural branches keyed on is_lead (no new matcher):
@@ -2253,7 +2256,7 @@ def evaluate_lifecycle(
         # Cached short-circuit: `_teachback_exempt` is computed at most
         # once per TaskCreate and reused by R4 below. Both rules share
         # the same disk-touching predicate; the cache amortizes the
-        # `is_teachback_exempt(owner, team_name)` cost across rules.
+        # `is_teachback_exempt(owner, member_team)` cost across rules.
         # `None` sentinel means "not yet computed"; `False/True` is the
         # cached result. The lazy fill preserves the cheap-first clause
         # ordering (no eager disk read when cheap predicates fail).
@@ -2262,7 +2265,7 @@ def evaluate_lifecycle(
         def _exempt() -> bool:
             nonlocal _teachback_exempt
             if _teachback_exempt is None:
-                _teachback_exempt = is_teachback_exempt(owner, team_name)
+                _teachback_exempt = is_teachback_exempt(owner, member_team)
             return _teachback_exempt
 
         if (
@@ -2757,7 +2760,7 @@ def evaluate_lifecycle(
         # here and the rule is silent. tmux is untested in this repo (#878).
         # A TaskCompleted-based check (harness teammate_name) is the
         # follow-up.
-        actor = resolve_actor(input_data, team_name)
+        actor = resolve_actor(input_data, member_team)
         if decision is not None:
             decision["actor"] = {
                 **actor.journal_view(),
@@ -2765,7 +2768,7 @@ def evaluate_lifecycle(
                 "owner_match": bool(owner and owner == actor.name),
             }
         exempt = is_self_complete_exempt(
-            task, team_name,
+            task, member_team,
             actor_agent_type=actor.agent_type, actor_name=actor.name,
         )
         # owner="" written in THIS call (one TaskUpdate clearing the owner
