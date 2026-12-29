@@ -1361,7 +1361,7 @@ class TestHarvestRuleProse:
         unprefixed tokens it records with the prior team."""
         orphan = SKILL_TEXT.split("## Orphaned Handoff Recovery", 1)[1]
         assert "RUN THE STEP 3 BLOCK WITH THE PRIOR SESSION AS THIS SECTION" in orphan
-        assert "`task_list_dir` is `{config_dir}/tasks/{prior team_id}`" in orphan
+        assert "`task_list_dir` is `{config_dir}/tasks/{prior store}`" in orphan
         assert "`read_events_from(session_dir)` with no type" in orphan
         assert "Prefix each recorded token that carries no `/` with `{prior team}/`" in orphan
         assert "read_events_from(session_dir, 'agent_handoff')" not in SKILL_TEXT

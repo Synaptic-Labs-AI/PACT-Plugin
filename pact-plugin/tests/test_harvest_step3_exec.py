@@ -141,6 +141,35 @@ def test_this_team_event_is_processed_with_this_stores_metadata():
     assert run.count("identity mismatch") == 0
 
 
+# 1b -- mutant: this_team is the team's name where the folder has another
+@pytest.mark.parametrize("drained", [False, True], ids=["files", "journal-only"])
+def test_a_folder_named_for_the_session_id_is_this_section(drained):
+    """The hooks write the folder's name into `team`. The harvest of the own
+    session and the recovery of an earlier one give the block that folder; a
+    recovery keeps the team's name in the ledger, and a later pass finds it."""
+    folder, team = "8a1f0c2e-0000-4000-8000-000000000001", "session-8a1f0c2e"
+    journal = [created("7", folder), ev("7", folder)]
+    stores = {} if drained else {folder: {"7": task(sib="a"), "8": task(_handoff("quiet"))}}
+    census = {} if drained else {folder: {"7", "8"}}
+
+    lost = Run(journal, stores, this=team, realign=())
+    assert (lost.processed, lost.recorded) == ([], [])
+    assert lost.count(f"journal event names team {folder}") == 1
+
+    run = Run(journal, stores, this=folder, realign=(), census=census)
+    assert run.sections() == [None] * (1 if drained else 2)
+    assert run.count("identity mismatch") == 0
+
+    ledger = "Processed task IDs: " + ", ".join(
+        t if "/" in t else f"{team}/{t}" for t in run.recorded)
+    known = {t.removeprefix(f"{team}/") for t in handoff_merge.parse_ledger_tokens(ledger)
+             if t.startswith(f"{team}/")}
+    # The files can be gone by the later pass: a token names content, not a folder.
+    for later in (stores, {}):
+        assert Run(journal, later, this=folder, realign=(), census=census if later else {},
+                   processed=known).processed == []
+
+
 # 2 -- mutant: the from section reads THIS team's store
 def test_from_team_unit_unions_with_its_own_store():
     stores = {FROM: {"5": task(_handoff(reasoning_chain="from disk"), sib="F")},

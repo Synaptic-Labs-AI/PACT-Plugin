@@ -1068,6 +1068,18 @@ def test_a_failed_pin_shows_where_the_text_parts(text, shown):
      "Run sync when a harvest dispatch or any team-lead request carries the sentence Then "
      "propagate the store into the Working Memory block., once, after your last store write, and "
      "report its sync_status to the team-lead. Without that sentence, do not run sync"),
+    # An earlier session's task folder can be named for its session id.
+    ("skills/pact-handoff-harvest/SKILL.md",
+     "task_list_dir is {config_dir}/tasks/{prior store}, where {prior store} is {prior "
+     "team}, the prior session's team name, unless {config_dir}/tasks/ has no folder of that "
+     "name and either has one named for that session's id or an event of that journal gives "
+     "that id as its team: then it is that session id, the name of that session's folder. "
+     "Only this folder takes the session id: in ledger tokens {prior team} stays the team "
+     "name; journal is"),
+    ("skills/pact-handoff-harvest/SKILL.md",
+     "The task files under {config_dir}/tasks/{prior store}/ carry a quiescent completed task"),
+    ("skills/pact-handoff-harvest/SKILL.md",
+     "1. Read {config_dir}/tasks/{prior store}/, the folder of step 3. Directory absent,"),
     # The secretary is stopped last, and its stop is recorded just before it.
     ("commands/pause.md",
      "Shut down each active teammate **by name**, staggered 1 teammate per turn, the "
