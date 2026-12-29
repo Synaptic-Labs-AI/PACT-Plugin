@@ -292,6 +292,41 @@ class TestPopulationAndAuditorWording:
         text = (PLUGIN_ROOT / "protocols" / name).read_text(encoding="utf-8")
         assert text.count(sentence) == 1
 
+    @pytest.mark.parametrize("name,steps", [
+        ("orchestrate.md", 4), ("plan-mode.md", 1), ("rePACT.md", 1),
+    ])
+    def test_each_task_b_step_says_what_a_missing_stamp_does(self, name, steps):
+        lead_in = (
+            "`metadata` carries per-dispatch variety stamping per "
+            "pact-variety.md (4-rationale schema)."
+        )
+        tails = [
+            line.split(lead_in, 1)[1]
+            for line in (COMMANDS / name).read_text(encoding="utf-8").splitlines()
+            if lead_in in line
+        ]
+        assert tails == [
+            " Stamp it before the wiring write below: that write refuses a "
+            "missing stamp for a teammate listed in the team config, and for "
+            "any other teammate the missing stamp is reported when the "
+            "dispatch is recorded."
+        ] * steps
+
+    @pytest.mark.parametrize("name", ["README.md", "reference/config.md"])
+    def test_variety_mode_row_says_who_is_blocked(self, name):
+        rows = [
+            line for line in (PLUGIN_ROOT / name).read_text(encoding="utf-8").splitlines()
+            if line.startswith("| `PACT_DISPATCH_VARIETY_MODE` |")
+        ]
+        assert len(rows) == 1
+        assert (
+            ": a dispatch-wiring `TaskUpdate` whose Task B carries no "
+            "resolvable `metadata.variety` is blocked when its owner is "
+            "listed in the team config as a non-exempt pact specialist. A "
+            "first dispatch, whose owner is listed only after the spawn, is "
+            "never blocked; a missing or invalid stamp on it gets an advisory. "
+        ) in rows[0]
+
     def test_auditor_prohibition_names_real_consequences_and_unchanged_q5(self):
         text = (
             PLUGIN_ROOT / "agents" / "pact-orchestrator.md"

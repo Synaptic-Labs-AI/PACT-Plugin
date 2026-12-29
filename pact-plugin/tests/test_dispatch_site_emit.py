@@ -961,3 +961,14 @@ class TestSpawnRecordsFirstDispatches:
         again = [m for r, m in tlg.evaluate_lifecycle(wiring(blockers=())) if r == rule]
         assert len(first) == 1 and problem in first[0] and again == []
         assert len(sites(events)) == 1
+
+    def test_a_stamp_in_the_owner_write_needs_no_advice(self, env, events):
+        """The write is judged as it lands, not by an older record on disk."""
+        seed(env)
+        seed(env, "43")
+        rules = [r for r, _ in tlg.evaluate_lifecycle(
+            wiring(blockers=(), metadata={"variety": STAMP}))]
+        assert "variety_missing_on_recorded_dispatch" not in rules
+        assert [e["variety"]["total"] for e in sites(events)] == [11]
+        control = [r for r, _ in tlg.evaluate_lifecycle(wiring("43", blockers=()))]
+        assert "variety_missing_on_recorded_dispatch" in control
