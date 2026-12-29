@@ -32,6 +32,7 @@ from shared.teachback_schema import (
     TEACHBACK_REQUIRED_SUBKEYS,
     TEACHBACK_SCHEMA_ECHO,
     TEACHBACK_VARIETY_ACK_VALID_VALUES,
+    project_dispatch_variety,
     resolve_variety_total,
     validate_reasoning_reconstruction,
 )
@@ -794,3 +795,27 @@ class TestResolverNonDictVarietyDoesNotShortCircuitCandidate3:
                 raise RuntimeError("hostile attribute access")
 
         assert resolve_variety_total(Hostile(), Hostile()) is None
+
+
+class TestProjectDispatchVariety:
+    """The journal form of a stamp, shared by both variety events."""
+
+    DIMS = {"novelty": 2, "scope": 3, "uncertainty": 1, "risk": 2}
+
+    @pytest.mark.parametrize("stamp,expected", [
+        ({**DIMS, "total": 8, "risk_rationale": "r"}, {**DIMS, "total": 8}),
+        ({**DIMS, "score": 11}, {**DIMS, "total": 11}),
+        (DIMS, {**DIMS, "total": 8}),
+        ({"score": 12}, {"total": 12}),
+        # A present total is kept, even an invalid one: it must stay malformed.
+        ({**DIMS, "total": 99, "score": 11}, {**DIMS, "total": 99}),
+        ({"total": None, "score": 12}, {"total": None}),
+        # Nothing resolves: no total key, never None.
+        ({"novelty": 3, "score": 99}, {"novelty": 3}),
+        ({"variety_score": 12}, {}),
+        ({}, {}), (None, {}), ("8", {}), ([8], {}),
+    ])
+    def test_projection(self, stamp, expected):
+        before = repr(stamp)
+        assert project_dispatch_variety(stamp) == expected
+        assert repr(stamp) == before

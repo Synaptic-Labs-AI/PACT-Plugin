@@ -235,6 +235,59 @@ class TestPopulationAndAuditorWording:
             assert "one event means one dispatch" not in text, path
             assert "witnesses a dispatch" in text, path
 
+    @pytest.mark.parametrize("sentence", [
+        "A dispatched Task B whose stamp is missing or resolves to no "
+        "total is REFUSED at the terminal dispatch-wiring write (the "
+        "`TaskUpdate` setting `owner`+`addBlockedBy`) only when its owner "
+        "is listed in the team config as a non-exempt pact specialist: "
+        "`PACT_DISPATCH_VARIETY_MODE` defaults to `deny`, and `warn` or "
+        "`shadow` opts a consumer DOWN. A first dispatch, whose owner is "
+        "listed only after the spawn, and an owner-only write are never "
+        "refused, and neither is a stamp that resolves to a total but is "
+        "otherwise invalid: in each case a missing or invalid stamp gets "
+        "one non-blocking advisory when the dispatch is recorded. On that "
+        "advisory, write the whole `metadata.variety` block in one "
+        "`TaskUpdate`; a stamp written then still counts.",
+        "Its membership is the WITNESSED dispatch sites: the emit fires "
+        "when a lead's `Agent` spawn or an owner-bearing `TaskUpdate` puts "
+        "a non-teachback, non-exempt task in a pact specialist's hands, "
+        "and on nothing else — one event witnesses a dispatch and "
+        "contributes one counted site per (team, task), never by "
+        "inference; it does not prove one dispatch per task across arcs. "
+        "The spawn witnesses each `pending` or `in_progress` task its "
+        "`name` owns; it is the witness for a first dispatch, whose owner "
+        "is not a team member yet at the owner write. For an owner who is "
+        "already a member, an owner write in a SPLIT wiring (owner set in "
+        "one update, blockers at creation or in another) is a full "
+        "witness; the composite owner+addBlockedBy write is NOT required. "
+        "Membership is PATH-BLIND: a reviewer dispatch that either witness "
+        "records IS a dispatch site, exactly like a work dispatch — the "
+        "dispatching path is never a membership input. The stream counts "
+        "ONE SITE PER (team, task), not one per witness: the emit's dedup "
+        "marker is task-scoped, so a repeat owner write on the same task, "
+        "a respawn of its owner, and a later arc reusing the same task id, "
+        "each leave no second event. The last is UNREPORTABLE: no counter "
+        "records a deduped emit, so a reused-task-id dispatch is silently "
+        "absent and the arc cannot be reported as fully accounted for. The "
+        "dark set is DEFINED BY MECHANISM, never by lane: a dispatch is "
+        "dark when neither witness records it — owner absent, owner or "
+        "spawned type that is not a pact specialist, teachback-shaped "
+        "subject, teachback-exempt owner — when the emit's own "
+        "preconditions fail (a write from a non-canonical journal frame, a "
+        "spawn not made by the lead, a failed spawn call, an unresolvable "
+        "team or task id, a write that also sets `status` to `completed`, "
+        "a task already `completed` when the spawn is recorded), or when "
+        "there is no task at all, as with a taskless or anonymous subagent "
+        "lane; a lead-owned coordination umbrella is a task, and it is "
+        "dark through the SAME owner leg — its write names no pact "
+        "specialist — never through a separate umbrella rule; those lanes "
+        "are examples of the mechanism, never its definition.",
+    ], ids=["enforcement-split", "population"])
+    @pytest.mark.parametrize("name", ["pact-variety.md", "pact-protocols.md"])
+    def test_enforcement_and_population_sentences_are_whole(self, name, sentence):
+        text = (PLUGIN_ROOT / "protocols" / name).read_text(encoding="utf-8")
+        assert text.count(sentence) == 1
+
     def test_auditor_prohibition_names_real_consequences_and_unchanged_q5(self):
         text = (
             PLUGIN_ROOT / "agents" / "pact-orchestrator.md"

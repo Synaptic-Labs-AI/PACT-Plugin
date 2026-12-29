@@ -340,10 +340,10 @@ def extract_dispatch_coverage(
 
     - `variety` ABSENT — counted in `total`, absent from `variety_totals`,
       and NOT in `malformed`. An honest un-stamped dispatch: the coverage
-      gap the metric exists to surface. The emit merges the on-disk task
-      metadata with the owner-witnessing write, so an absent `variety` means
-      the dispatch was never stamped ANYWHERE — a compliance signal, not a
-      producer artefact.
+      gap the metric exists to surface. The emit reads the stamp the task
+      holds at the spawn, or once the owner write lands, so an absent
+      `variety` means the dispatch was not stamped by then — a compliance
+      signal, not a producer artefact.
     - `variety` PRESENT but unresolvable — counted in `total`, absent from
       `variety_totals`, AND listed in `malformed`. A data-quality defect.
       Folding these into the missing-stamp population would leave the ratio
@@ -649,16 +649,13 @@ def extract_final_dispatch_coverage(
     call: if a `metadata` key is ever added to the `dispatch_site` payload,
     the protection stated here is gone and the two sides diverge for real.
 
-    **A SECOND ASYMMETRY IS LIVE, AND IT IS THE ONE WITH A REACHABLE INPUT.**
-    `_dispatch_site_variety` projects only `DISPATCH_VARIETY_KEYS`, the four
-    dimensions plus the total, and its own docstring says a non-canonical
-    `score` key is a legal candidate that the projection DELIBERATELY DROPS.
-    So the `variety["score"]` candidate is unreachable on the dispatch side
-    and reachable on the snapshot side. A task stamped with `score` alone and
-    no `total` therefore emits a `dispatch_site` carrying NO `variety` key at
-    all, and its snapshot resolves a value. That member is counted in
-    `late_stamped`, which is the correct cell for it, and this note is here
-    so a reader meets the cause rather than infers a defect.
+    **A STAMP KEYED `score` REACHES BOTH SIDES WITH A VALUE.** The emit drops
+    the `score` key but writes the total it resolves to under `total`
+    (`teachback_schema.project_dispatch_variety`), so a task stamped with
+    `score` alone resolves on the dispatch side too. Events written before
+    that rule carry no `variety` for such a task; there the member is counted
+    in `late_stamped`. A `total` that is present but invalid is never
+    replaced, and keeps its malformed cell.
 
     **THE FALLBACK, in order:**
 
@@ -748,7 +745,7 @@ def extract_final_dispatch_coverage(
     `superseded`. What prevents that is NOT here: `_emit_dispatch_site` in
     `hooks/task_lifecycle_gate.py` takes an O_EXCL marker claim on
     `(team_name, task_id)` at step 7 of its ladder, so a repeated
-    owner-bearing write yields one site rather than two. That claim is in a
+    owner-bearing write or a respawn yields one site rather than two. That claim is in a
     different file and this function inherits it. If it is ever relaxed, the
     double count appears here and no term in the returned dict names it.
 

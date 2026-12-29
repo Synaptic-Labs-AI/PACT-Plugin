@@ -18,23 +18,31 @@ column 0. Inside a section use `###` or deeper; an `## [Unreleased]` heading
 goes only above the newest version. Every PR checks the whole file with
 `.github/scripts/check-release-notes.sh`.
 
-## v4.9.13: specialists started as PACT:pact-* are recognised
+## v4.9.13: every specialist dispatch is recognised and recorded
 
 ### Summary
 
-A specialist can be started under two spellings of its type: `pact-backend-coder` or `PACT:pact-backend-coder`. PACT treated the second one as an unknown agent when it looked up who owns a task. It now gives the same answer for both. Refs issue #1778.
+A specialist can be started under two spellings of its type: `pact-backend-coder` or `PACT:pact-backend-coder`. PACT treated the second one as an unknown agent when it looked up who owns a task. It now gives the same answer for both. PACT also missed most first dispatches, whatever the spelling, because a task gets its owner before that teammate exists. It now records them when the teammate is started. Refs issues #1778 and #1629.
 
 ### What landed
 
 - Task owners: a teammate started as `PACT:pact-*` now counts as a PACT specialist. Its dispatches appear in the wrap-up's variety numbers, and the lead is offered the command that waits for its work.
 - Dispatch check: giving such a teammate a blocked task that has no `metadata.variety` stamp is now refused, as it already was for the short spelling. Set `PACT_DISPATCH_VARIETY_MODE=warn` to get a warning instead.
 - Secretary: a secretary started as `PACT:pact-secretary` keeps its exemptions. It is not asked for a teachback and may complete its own bookkeeping tasks.
+- First dispatches: when the lead starts a specialist, PACT records every open work task that already belongs to that name. Each task is still counted once, however often its owner is written or its teammate is restarted.
+- Missing stamp: when a recorded dispatch has no valid `metadata.variety` stamp, the lead gets one message that names the task and what to write. Nothing is blocked, and a stamp added then still counts.
+- Stamps that keep their total under `score`: the journal now records that total instead of losing it, so such a dispatch no longer looks unstamped.
+- Instructions: The protocol and command text now says when a missing variety stamp is refused and when it is only reported, counts a lead's spawn as a recorded dispatch, and gives the auditor's task its own full stamp.
 - Lead: a task the lead owns is no longer treated as a dispatch, whichever way the lead's own type is recorded.
 - Peer list: an agent whose name is not known no longer sees itself listed as its own peer when the two spellings differ.
 
 ### Why
 
 Claude Code records a teammate's type exactly as the lead typed it. Three lookups compared that text with the short names only, so everything built on them was silent for teammates started with the long name.
+
+The number of recorded dispatches in the wrap-up goes up with this version, because first dispatches were mostly missing before. Do not compare it with earlier sessions.
+
+A new hook registration takes effect in a new session, so start one after you update.
 
 ## v4.9.12: cloud teammates get their Task tools again
 

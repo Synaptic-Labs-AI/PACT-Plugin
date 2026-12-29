@@ -1,12 +1,13 @@
 """dispatch_site — the hook-side emit that carries the coverage DENOMINATOR.
 
-One event per dispatched Task-B, emitted at the owner-WITNESSING TaskUpdate —
-any write naming a pact-specialist `owner` on a non-teachback, non-exempt
-task. The event's EXISTENCE is a dispatch site; the OPTIONAL `variety` within
+One event per dispatched Task-B. A first dispatch is recorded at the `Agent`
+call that spawns its owner; this file covers that branch's filters and the other
+witness, the owner write — any TaskUpdate naming an existing pact-specialist
+member as `owner` on a non-teachback, non-exempt task. The event's EXISTENCE is a dispatch site; the OPTIONAL `variety` within
 it is the numerator. Both terms come from one stream, which is what makes
 coverage > 1.0 structurally impossible rather than merely guarded.
 
-MEMBERSHIP IS OWNER-WITNESSED, NEVER INFERRED. Live dispatch practice wires
+MEMBERSHIP IS WITNESSED, NEVER INFERRED. Live dispatch practice wires
 owners in SPLIT writes (owner in one update, blockers at creation or in
 another), so the population leg is the owner-BEARING shape, not the composite
 owner+addBlockedBy the ordering gate keys on — a composite-keyed population is
@@ -335,17 +336,13 @@ class TestDispatchSiteVarietyProjectsThePostWriteStamp:
         assert not any(k.endswith("_rationale") for k in got)
 
     def test_a_non_canonical_key_is_dropped_even_though_it_RESOLVES(self):
-        """THE PROJECTION AND THE GATE DELIBERATELY DIFFER HERE, and the
-        difference is not a bug in either. `score` is a legal candidate for
-        `resolve_variety_total`, so the enforcement gate reads a stamp of
-        `{"score": 12}` as RESOLVED and stays silent — while this projection
-        drops it and the event records no variety.
-
-        The two answer different questions: the gate asks whether the
-        dispatch was stamped at all, this asks for the canonical dimensions
-        the calibration record is keyed on. Reds if someone 'aligns' them by
-        widening the projection."""
-        assert project({"score": 12}) == {}
+        """`score` is a legal candidate for `resolve_variety_total`, so the
+        enforcement gate reads a stamp of `{"score": 12}` as RESOLVED and
+        stays silent. The event must not record that dispatch as un-stamped:
+        the projection drops the `score` key and writes the resolved value
+        under the canonical `total`. Reds if `score` itself reaches the
+        event, or if the value is lost."""
+        assert project({"score": 12}) == {"total": 12}
 
     def test_no_stamp_on_either_side_is_an_EMPTY_dict(self):
         """Empty, not None: the caller renders an ABSENT `variety` key from
@@ -406,7 +403,7 @@ class TestEvaluationOrderNegations:
         The positive control matters: without it, an assertion of 'no emit'
         would pass even if the fixture could never emit at all."""
         seed(env, metadata={"variety": STAMP})
-        monkeypatch.setattr(tlg, "is_pact_specialist_owner", lambda o, t: True)
+        monkeypatch.setattr(tlg, "is_pact_specialist_owner", lambda *_a, **_k: True)
 
         # POSITIVE CONTROL — subsuming leg forced open, team_name VALID:
         # the emit fires, proving this fixture can produce an event.
@@ -886,3 +883,81 @@ class TestBareBaseRecordIsNotThisStoresTask:
         seed(env, metadata={"variety": STAMP})
         tlg.evaluate_lifecycle(wiring())
         assert [set(e.get("variety", {})) for e in sites(events)] == [CANONICAL]
+
+
+class TestSpawnRecordsFirstDispatches:
+    """_record_spawned_dispatches: name and type come from the Agent call, so the
+    owner is a name the config does not list. The full frame sequence through
+    real hook processes is in test_spawn_dispatch_record_seam.py."""
+
+    NAME = "new-coder"
+
+    def _seed(self, env, task_id="42", status="pending", owner=NAME, **kw):
+        seed(env, task_id, owner=owner, **kw)
+        path = env / ".claude" / "tasks" / TEAM / f"{task_id}.json"
+        path.write_text(json.dumps({**json.loads(path.read_text()), "status": status}))
+
+    def _spawn(self, agent_type="PACT:pact-backend-coder", response=None, frame=None, **ti):
+        return tlg._record_spawned_dispatches({
+            "tool_name": "Agent", "agent_type": LEAD,
+            "tool_input": {"name": self.NAME, "subagent_type": agent_type, **ti},
+            "tool_response": {"status": "ok"} if response is None else response,
+            **(frame or {}),
+        })
+
+    @pytest.mark.parametrize("agent_type", ["pact-backend-coder", "PACT:pact-backend-coder"])
+    def test_stamped_task_is_recorded_once_without_advice(self, env, events, agent_type):
+        self._seed(env, metadata={"variety": STAMP})
+        assert self._spawn(agent_type) == []
+        assert self._spawn(agent_type) == []
+        assert [(e["task_id"], e["variety"]["total"]) for e in sites(events)] == [("42", 11)]
+
+    def test_only_live_work_tasks_of_that_name_are_recorded(self, env, events):
+        self._seed(env, "1", subject="new-coder: TEACHBACK for x")
+        self._seed(env, "2")
+        self._seed(env, "3", status="in_progress")
+        self._seed(env, "4", status="completed")
+        self._seed(env, "5", owner="backend-coder")
+        rules = [rule for rule, _ in self._spawn()]
+        assert sorted(e["task_id"] for e in sites(events)) == ["2", "3"]
+        assert rules == ["variety_missing_on_recorded_dispatch"] * 2
+
+    @pytest.mark.parametrize("kwargs", [
+        {"agent_type": "PACT:pact-secretary"},
+        {"agent_type": "PACT:pact-orchestrator"},
+        {"agent_type": "general-purpose"},
+        {"agent_type": None},
+        {"name": ""},
+        {"name": None},
+        {"response": "Error: spawn failed"},
+        {"frame": {"agent_type": TEAMMATE}},
+        {"frame": {"agent_type": None, "session_id": "other-session"}},
+        {"frame": {"tool_input": "not a dict"}},
+    ])
+    def test_not_recorded(self, env, events, kwargs):
+        self._seed(env)
+        assert self._spawn(**kwargs) == []
+        assert sites(events) == []
+        assert self._spawn() and len(sites(events)) == 1, "control: this task is recordable"
+
+    @pytest.mark.parametrize("frame", [
+        {"agent_type": "pact-orchestrator"},
+        {"agent_type": LEAD, "agent_id": "a0123456789abcdef"},
+        {"agent_type": None, "session_id": "s1"},
+    ])
+    def test_every_lead_frame_is_recorded(self, env, events, frame):
+        self._seed(env)
+        assert len(self._spawn(frame=frame)) == 1 and len(sites(events)) == 1
+
+    @pytest.mark.parametrize("variety,problem", [
+        (None, "it carries no metadata.variety stamp"),
+        ({**STAMP, "total": None, "risk": 9}, "its metadata.variety stamp resolves to no total"),
+        ({**STAMP, "risk_rationale": " "}, "its metadata.variety stamp is not valid: per-dimension"),
+    ])
+    def test_follow_up_owner_write_gives_the_advice_once(self, env, events, variety, problem):
+        seed(env, metadata={"variety": variety} if variety else {})
+        rule = "variety_missing_on_recorded_dispatch"
+        first = [m for r, m in tlg.evaluate_lifecycle(wiring(blockers=())) if r == rule]
+        again = [m for r, m in tlg.evaluate_lifecycle(wiring(blockers=())) if r == rule]
+        assert len(first) == 1 and problem in first[0] and again == []
+        assert len(sites(events)) == 1

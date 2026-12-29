@@ -216,15 +216,16 @@ def is_owner_bearing_write(tool_input: object) -> bool:
     """True iff ``tool_input`` names a non-empty string ``owner`` — the
     owner-BEARING write shape, regardless of ``addBlockedBy``.
 
-    THIS IS THE dispatch_site POPULATION'S MEMBERSHIP LEG. Live dispatch
-    practice wires a specialist owner onto a work task in SPLIT writes:
+    THIS IS THE dispatch_site POPULATION'S OWNER-WRITE LEG. A first dispatch is
+    witnessed at the spawn instead, because its owner is not a member yet when
+    this write lands. Live dispatch practice wires a specialist owner onto a work task in SPLIT writes:
     ``owner`` lands in one TaskUpdate while the blockers landed at creation
     or in a separate update, so the COMPOSITE shape below (owner AND
     addBlockedBy in the same write) never occurs on a real arc — a
     population keyed on it is dark BY CONSTRUCTION, with nothing suppressed
     and no signal that anything was missed. The population leg is therefore
-    the broader owner-bearing shape: ANY owner-naming write on the task
-    WITNESSES the dispatch.
+    the broader owner-bearing shape: ANY write naming an existing member as
+    owner WITNESSES the dispatch.
 
     RELATION TO ``is_owner_wiring_shape``: the composite is a STRICT SUBSET
     (``is_owner_wiring_shape`` composes this predicate), so the two cannot
@@ -285,7 +286,8 @@ def is_owner_wiring_shape(tool_input: dict) -> bool:
 
         handoff_ordering_gate (the "terminal" wiring):
             is_owner_wiring_shape(tool_input)            # this function
-        dispatch_site emit (the Q5 population's witness):
+        dispatch_site emit (the Q5 population's owner-write witness; a first
+        dispatch is witnessed at the Agent call instead):
             is_owner_bearing_write(tool_input)           # above, broader
 
         AND is_pact_specialist_owner(owner, team_name)   # above
@@ -295,9 +297,10 @@ def is_owner_wiring_shape(tool_input: dict) -> bool:
     wire Task B with one composite update, but LIVE practice splits the
     write (owner in one update, blockers elsewhere), so a population keyed
     on this composite is dark on every real arc. The ordering gate keeps the
-    composite because "terminal" is its question; the population takes the
-    broader owner-bearing leg because "was the dispatch witnessed by an
-    owner write?" is its question.
+    composite because "terminal" is its question; the population's
+    owner-write witness takes the broader owner-bearing leg because "did this
+    write hand the task to someone?" is its question. Its other witness, the
+    spawn, reads no write shape.
 
     On top of the shape leg, each consumer applies its OWN exemption
     predicate: ``handoff_ordering_gate`` asks "may this owner self-complete?"
@@ -378,9 +381,9 @@ def variety_stamp_as_of_write(tool_input: object, task: object) -> dict:
 
     UNFILTERED BY DESIGN — every key of the post-write stamp, NOT the canonical
     ``DISPATCH_VARIETY_KEYS`` projection. A caller wanting the journal
-    projection applies it itself; a caller resolving a TOTAL must not, because
-    ``resolve_variety_total`` accepts non-canonical candidates (``score``) that
-    the projection discards.
+    projection applies ``teachback_schema.project_dispatch_variety`` itself,
+    which writes the total it resolves from a non-canonical candidate
+    (``score``) under ``total`` and drops the candidate.
 
     Pure: no FS, no I/O, never raises, and READ-ONLY on every input — builds one
     new dict and never mutates ``task``, ``tool_input`` or either metadata
