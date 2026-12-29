@@ -40139,3 +40139,554 @@ class TestRound63IndependentBase:
             entry.get("reason") == "parked_skip"
             for entry in settled.get("skipped", [])
         ), settled
+
+
+class TestRound64Base:
+    HEAD_UPPER = "ABCDEF0123456789ABCDEF0123456789ABCDEF01"
+    HEAD_LOWER = HEAD_UPPER.lower()
+    BASE_SHA = "b" * 40
+    POLICY_SHA = "c" * 40
+
+    def _pr(self, number, head=None, base="main", author="michael-wojcik"):
+        return {
+            "number": number,
+            "title": f"PR {number}",
+            "author": author,
+            "labels": [],
+            "headRefOid": head or self.HEAD_UPPER,
+            "baseRefName": base,
+        }
+
+    def _owned_ledger(self, item_key, motion, pr, *, park=False):
+        rows = [
+            _job(job_id="j1", item_key=item_key, motion=motion, pr=pr),
+            _row("job-end", job_id="j1", outcome="abandoned"),
+        ]
+        if park:
+            rows += [
+                _row(
+                    "park",
+                    item_key=item_key,
+                    needs="owner",
+                    tried="t",
+                    recommendation="r",
+                ),
+                _row("answer", item_key=item_key, text="proceed", at=T1),
+            ]
+        return rows
+
+    def _select(
+        self,
+        policy,
+        ledger,
+        prs,
+        *,
+        main_health=None,
+        issues=None,
+        alerts=None,
+        proposal=None,
+        default_branch="main",
+    ):
+        return auto_mode.select_next(
+            policy,
+            main_health or _main_health(),
+            self.BASE_SHA,
+            issues or [],
+            prs,
+            alerts or [],
+            {},
+            ledger,
+            proposal=proposal,
+            policy_sha=self.POLICY_SHA,
+            default_branch=default_branch,
+        )
+
+    def _added(self, path):
+        return _facts(
+            files=[_file(path, status="A", old_mode="000000", new_mode="100644")],
+            paths=[path],
+            numstat={path: {"added": 1, "deleted": 0, "binary": False}},
+            added_lines={path: ["x"]},
+        )
+
+    def test_round64_s1_nested_test_tree_pytest_configs_are_boundary(self):
+        config_names = (
+            "pytest.ini",
+            ".pytest.ini",
+            "pytest.toml",
+            ".pytest.toml",
+            "tox.ini",
+            "setup.cfg",
+            "pyproject.toml",
+        )
+        paths = []
+        for name in config_names:
+            paths.append(f"tests/{name}")
+            paths.append(f"tests/unit/{name}")
+            paths.append(f"pkg/tests/{name}")
+            paths.append(f"bench/tests/{name}")
+            paths.append(f"bench/tests/unit/{name}")
+            paths.append(f"bench/tasks/x/hidden_tests/{name}")
+            paths.append(f"bench/tasks/x/hidden_tests/unit/{name}")
+        old = '[tool.pytest.ini_options]\naddopts = "-q"\n'
+        new = '[tool.pytest.ini_options]\naddopts = "-k nothing_matches"\n'
+        for path in paths:
+            if path.endswith("/pyproject.toml"):
+                facts = _content_facts(path, old, new)
+            else:
+                facts = self._added(path)
+            classes = auto_mode.classify_boundary(facts, _policy())
+            assert classes == ["ci_scripts_instructions"], (path, classes)
+
+        classes = auto_mode.classify_boundary(
+            _content_facts("tests/pyproject.toml", old, new), _policy()
+        )
+        assert classes == ["ci_scripts_instructions"], classes
+
+        assert auto_mode.classify_boundary(
+            self._added("tests/conftest.py"), _policy()
+        ) == ["ci_scripts_instructions"]
+        for path in (
+            "tests/test_foo.py",
+            "tests/helper.py",
+            "docs/notes.md",
+            "src/helper.py",
+            "bench/tasks/t1/fixture/pyproject.toml",
+            "bench/tasks/t1/fixture/tests/conftest.py",
+        ):
+            assert (
+                "ci_scripts_instructions"
+                not in auto_mode.classify_boundary(
+                    self._added(path), _policy()
+                )
+            ), path
+
+    def test_round64_s2_untrusted_owned_pr_skips_non_issue_origin_items(
+        self,
+    ):
+        alert = {"source": "dependabot", "number": 5, "title": "Alert"}
+        cases = [
+            (
+                "main-red",
+                _policy(motions=["main-red"]),
+                {"main_health": _main_health("red", "tip1")},
+                "main-red:tip1",
+                "main-red",
+                False,
+            ),
+            (
+                "climb",
+                _policy(
+                    motions=["climb"],
+                    climb_targets=[{"id": "perf", "title": "Perf"}],
+                ),
+                {},
+                "climb:perf",
+                "climb",
+                True,
+            ),
+            (
+                "create",
+                _policy(motions=["create"]),
+                {"proposal": "Add a widget"},
+                auto_mode.create_item_key("Add a widget"),
+                "create",
+                True,
+            ),
+            (
+                "security-alert",
+                _policy(motions=["security"], security_source="alerts"),
+                {"alerts": [alert]},
+                "security:alert:dependabot:5",
+                "security",
+                False,
+            ),
+        ]
+        for index, (label, policy, kwargs, item_key, motion, park) in enumerate(
+            cases
+        ):
+            pr_number = 50 + index
+            untrusted = self._pr(pr_number, author="stranger")
+            ledger = self._owned_ledger(
+                item_key, motion, pr_number, park=park
+            )
+            result = self._select(policy, ledger, [untrusted], **kwargs)
+            assert result["action"] == "none", (label, result)
+            assert result["item"] is None, (label, result)
+            assert any(
+                entry["item_key"] == item_key
+                and entry["motion"] == motion
+                and entry["reason"] == "untrusted_author"
+                for entry in result["skipped"]
+            ), (label, result)
+
+            trusted = self._pr(pr_number, author="michael-wojcik")
+            control = self._select(policy, ledger, [trusted], **kwargs)
+            assert control["action"] == "start", (label, control)
+            assert control["item"]["item_key"] == item_key, (label, control)
+            assert control["item"]["pr_number"] == pr_number, (
+                label,
+                control,
+            )
+            assert control["item"]["head_sha"] == self.HEAD_LOWER, (
+                label,
+                control,
+            )
+
+    def test_round64_s2_precedence_and_issue_control_unchanged(self):
+        climb_policy = _policy(
+            motions=["climb"], climb_targets=[{"id": "perf", "title": "Perf"}]
+        )
+        parked_ledger = self._owned_ledger(
+            "climb:perf", "climb", 60, park=True
+        ) + [
+            _row(
+                "park",
+                item_key="pr:60",
+                needs="owner",
+                tried="t",
+                recommendation="r",
+            )
+        ]
+        parked = self._select(
+            climb_policy,
+            parked_ledger,
+            [self._pr(60, author="stranger")],
+        )
+        assert parked["action"] == "none", parked
+        assert any(
+            entry["item_key"] == "climb:perf"
+            and entry["reason"] == "parked_skip"
+            for entry in parked["skipped"]
+        ), parked
+        assert not any(
+            entry["item_key"] == "climb:perf"
+            and entry["reason"] == "untrusted_author"
+            for entry in parked["skipped"]
+        ), parked
+
+        nd = self._select(
+            _policy(motions=["main-red"]),
+            self._owned_ledger("main-red:tip1", "main-red", 61),
+            [self._pr(61, base="release/x", author="stranger")],
+            main_health=_main_health("red", "tip1"),
+        )
+        assert nd["action"] == "none", nd
+        assert any(
+            entry["item_key"] == "main-red:tip1"
+            and entry["reason"] == "non_default_base"
+            for entry in nd["skipped"]
+        ), nd
+        assert not any(
+            entry["item_key"] == "main-red:tip1"
+            and entry["reason"] == "untrusted_author"
+            for entry in nd["skipped"]
+        ), nd
+
+        issue = self._select(
+            _policy(motions=["bugs"]),
+            self._owned_ledger("issue:1", "bugs", 62),
+            [self._pr(62, author="stranger")],
+            issues=[{"number": 1, "title": "Bug", "labels": ["bug"]}],
+        )
+        assert issue["action"] == "none", issue
+        assert issue["item"] is None, issue
+        assert any(
+            entry["item_key"] == "issue:1"
+            and entry["reason"] == "untrusted_author"
+            for entry in issue["skipped"]
+        ), issue
+
+
+class TestRound64IndependentBase:
+    HEAD_MIXED = "AbCdEf0123456789ABCDEF0123456789ABCDEF01"
+    HEAD_LOWER = HEAD_MIXED.lower()
+    BASE_SHA = "d" * 40
+    POLICY_SHA = "e" * 40
+
+    def _new_file(self, path, lines=("one", "two")):
+        return _facts(
+            files=[_file(path, status="A", old_mode="000000", new_mode="100644")],
+            paths=[path],
+            numstat={
+                path: {"added": len(lines), "deleted": 0, "binary": False}
+            },
+            added_lines={path: list(lines)},
+        )
+
+    def test_round64_independent_s1_nested_pytest_configs_under_tests_trees(
+        self,
+    ):
+        config_names = (
+            "pytest.ini",
+            ".pytest.ini",
+            "pytest.toml",
+            ".pytest.toml",
+            "tox.ini",
+            "setup.cfg",
+            "pyproject.toml",
+        )
+        trees = (
+            "tests",
+            "tests/unit",
+            "services/api/tests",
+            "bench/tests",
+            "bench/tests/unit",
+            "bench/tasks/t1/" + "hidden" + "_tests",
+        )
+        old_pyproject = '[tool.pytest.ini_options]\naddopts = "-q"\n'
+        new_pyproject = '[tool.pytest.ini_options]\naddopts = "-k nothing_matches"\n'
+        for name in config_names:
+            for tree in trees:
+                path = f"{tree}/{name}"
+                facts = (
+                    _content_facts(path, old_pyproject, new_pyproject)
+                    if name == "pyproject.toml"
+                    else self._new_file(path)
+                )
+                classes = auto_mode.classify_boundary(facts, _policy())
+                assert classes == ["ci_scripts_instructions"], (path, classes)
+        for path in ("Tests/pytest.ini", "Pkg/Tests/Setup.cfg"):
+            classes = auto_mode.classify_boundary(
+                self._new_file(path), _policy()
+            )
+            assert classes == ["ci_scripts_instructions"], (path, classes)
+
+        options_only = _content_facts(
+            "tests/pyproject.toml",
+            '[tool.pytest.ini_options]\naddopts = "-q"\n',
+            '[tool.pytest.ini_options]\naddopts = "-k nothing_matches"\n',
+        )
+        assert auto_mode.classify_boundary(options_only, _policy()) == [
+            "ci_scripts_instructions"
+        ]
+
+        for path in (
+            "tests/conftest.py",
+            "pytest.ini",
+            "pact-plugin/pyproject.toml",
+            "pact-plugin/tests/unit/pytest.ini",
+        ):
+            classes = auto_mode.classify_boundary(
+                self._new_file(path), _policy()
+            )
+            assert "ci_scripts_instructions" in classes, (path, classes)
+
+        for path in (
+            "tests/test_foo.py",
+            "tests/helpers.py",
+            "src/tests/notes.md",
+            "bench/tasks/t1/fixture/pyproject.toml",
+            "bench/tasks/t1/fixture/tests/pytest.ini",
+            "bench/tasks/t1/fixture/tests/conftest.py",
+        ):
+            classes = auto_mode.classify_boundary(
+                self._new_file(path), _policy()
+            )
+            assert "ci_scripts_instructions" not in classes, (path, classes)
+            assert "unclassified" not in classes, (path, classes)
+
+    def _pr(self, number, *, author="michael-wojcik", base="main"):
+        return {
+            "number": number,
+            "title": f"PR {number}",
+            "author": author,
+            "labels": [],
+            "headRefOid": self.HEAD_MIXED,
+            "baseRefName": base,
+        }
+
+    def _owned_ledger(self, item_key, motion, number, *, park=False):
+        rows = [
+            _job(job_id="j1", item_key=item_key, motion=motion, pr=number),
+            _row("job-end", job_id="j1", outcome="abandoned"),
+        ]
+        if park:
+            rows += [
+                _row(
+                    "park",
+                    item_key=item_key,
+                    needs="owner",
+                    tried="t",
+                    recommendation="r",
+                ),
+                _row("answer", item_key=item_key, text="proceed", at=T1),
+            ]
+        return rows
+
+    def _select(
+        self,
+        policy,
+        ledger,
+        prs,
+        *,
+        main_health=None,
+        issues=None,
+        alerts=None,
+        proposal=None,
+    ):
+        return auto_mode.select_next(
+            policy,
+            main_health or _main_health(),
+            self.BASE_SHA,
+            issues or [],
+            prs,
+            alerts or [],
+            {},
+            ledger,
+            proposal=proposal,
+            policy_sha=self.POLICY_SHA,
+            default_branch="main",
+        )
+
+    def test_round64_independent_s2_untrusted_owned_pr_skips_non_issue_items(
+        self,
+    ):
+        create_key = auto_mode.create_item_key("Add widget")
+        alert = {"source": "dependabot", "number": 5, "title": "Alert"}
+        cases = (
+            (
+                "main-red",
+                _policy(motions=["main-red"]),
+                {"main_health": _main_health("red", "tip1", ["ci"])},
+                "main-red:tip1",
+                "main-red",
+                False,
+            ),
+            (
+                "climb",
+                _policy(
+                    motions=["climb"],
+                    climb_targets=[{"id": "perf", "title": "Perf"}],
+                ),
+                {},
+                "climb:perf",
+                "climb",
+                True,
+            ),
+            (
+                "create",
+                _policy(motions=["create"]),
+                {"proposal": "Add widget"},
+                create_key,
+                "create",
+                True,
+            ),
+            (
+                "security-alert",
+                _policy(motions=["security"], security_source="alerts"),
+                {"alerts": [alert]},
+                "security:alert:dependabot:5",
+                "security",
+                False,
+            ),
+        )
+        for index, (label, policy, kwargs, item_key, motion, park) in enumerate(
+            cases
+        ):
+            number = 70 + index
+            ledger = self._owned_ledger(item_key, motion, number, park=park)
+            for author in ("stranger", "Stranger", "", None):
+                result = self._select(
+                    policy,
+                    ledger,
+                    [self._pr(number, author=author)],
+                    **kwargs,
+                )
+                assert result["action"] == "none", (label, author, result)
+                assert result["item"] is None, (label, author, result)
+                assert any(
+                    entry["item_key"] == item_key
+                    and entry["motion"] == motion
+                    and entry["reason"] == "untrusted_author"
+                    for entry in result["skipped"]
+                ), (label, author, result)
+            trusted = self._select(
+                policy,
+                ledger,
+                [self._pr(number, author="MICHAEL-WOJCIK")],
+                **kwargs,
+            )
+            assert trusted["action"] == "start", (label, trusted)
+            assert trusted["item"]["item_key"] == item_key, (label, trusted)
+            assert trusted["item"]["pr_number"] == number, (label, trusted)
+            assert trusted["item"]["head_sha"] == self.HEAD_LOWER, (
+                label,
+                trusted,
+            )
+
+    def test_round64_independent_s2_precedence_issue_and_no_owned_controls(
+        self,
+    ):
+        parked = self._select(
+            _policy(motions=["main-red"]),
+            self._owned_ledger("main-red:tip1", "main-red", 80)
+            + [
+                _row(
+                    "park",
+                    item_key="pr:80",
+                    needs="owner",
+                    tried="t",
+                    recommendation="r",
+                )
+            ],
+            [self._pr(80, author="stranger")],
+            main_health=_main_health("red", "tip1", ["ci"]),
+        )
+        assert parked["action"] == "none", parked
+        assert [
+            entry["reason"]
+            for entry in parked["skipped"]
+            if entry["item_key"] == "main-red:tip1"
+        ] == ["parked_skip"], parked
+
+        alert = {"source": "dependabot", "number": 5, "title": "Alert"}
+        non_default = self._select(
+            _policy(motions=["security"], security_source="alerts"),
+            self._owned_ledger("security:alert:dependabot:5", "security", 81),
+            [self._pr(81, author="stranger", base="release/x")],
+            alerts=[alert],
+        )
+        assert non_default["action"] == "none", non_default
+        assert [
+            entry["reason"]
+            for entry in non_default["skipped"]
+            if entry["item_key"] == "security:alert:dependabot:5"
+        ] == ["non_default_base"], non_default
+
+        issue = {"number": 1, "title": "Bug", "labels": ["bug"]}
+        untrusted_issue = self._select(
+            _policy(motions=["bugs"]),
+            self._owned_ledger("issue:1", "bugs", 82),
+            [self._pr(82, author="stranger")],
+            issues=[issue],
+        )
+        assert untrusted_issue["action"] == "none", untrusted_issue
+        assert any(
+            entry["item_key"] == "issue:1"
+            and entry["reason"] == "untrusted_author"
+            for entry in untrusted_issue["skipped"]
+        ), untrusted_issue
+        trusted_issue = self._select(
+            _policy(motions=["bugs"]),
+            self._owned_ledger("issue:1", "bugs", 82),
+            [self._pr(82, author="michael-wojcik")],
+            issues=[issue],
+        )
+        assert trusted_issue["action"] == "start", trusted_issue
+        assert trusted_issue["item"]["pr_number"] == 82, trusted_issue
+        assert trusted_issue["item"]["head_sha"] == self.HEAD_LOWER, (
+            trusted_issue
+        )
+
+        no_owned = self._select(
+            _policy(
+                motions=["climb"],
+                climb_targets=[{"id": "perf", "title": "Perf"}],
+            ),
+            [],
+            [],
+        )
+        assert no_owned["action"] == "start", no_owned
+        assert no_owned["item"]["item_key"] == "climb:perf", no_owned
+        assert no_owned["item"]["pr_number"] is None, no_owned

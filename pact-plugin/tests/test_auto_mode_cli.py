@@ -8247,3 +8247,287 @@ class TestRound63IndependentCli:
             assert payload["item"]["motion"] == motion, (label, payload)
             assert payload["item"]["pr_number"] == 7, (label, payload)
             assert payload["item"]["head_sha"] == expected, (label, payload)
+
+
+class TestRound64RemediationCli:
+    HEAD_UPPER = "ABCDEF0123456789ABCDEF0123456789ABCDEF01"
+    HEAD_LOWER = HEAD_UPPER.lower()
+
+    def _seed_ledger(self, h, rows):
+        h.state_dir.mkdir(parents=True, exist_ok=True)
+        (h.state_dir / "ledger.jsonl").write_text(
+            "".join(json.dumps(row) + "\n" for row in rows),
+            encoding="utf-8",
+        )
+
+    def test_round64_nested_pytest_config_preflight_boundary(self, tmp_path):
+        for label, path, content in (
+            (
+                "pytest_ini",
+                "tests/pytest.ini",
+                "[pytest]\naddopts = -k nothing_matches\n",
+            ),
+            (
+                "pyproject",
+                "tests/pyproject.toml",
+                '[tool.pytest.ini_options]\naddopts = "-k nothing_matches"\n',
+            ),
+        ):
+            case = tmp_path / label
+            case.mkdir()
+            repo, base_sha, head_sha = _feat_repo(
+                case, files={path: content}
+            )
+            state = _pr_state(base_sha, head_sha)
+            state["pr_list"] = [
+                _open_pr_entry(12, head_sha, base_sha)
+            ]
+            h = Harness(case, repo, state)
+            token, _ = _begin(h)
+            proc, payload = h.run(
+                "check", "--token", token, "--pr", 12
+            )
+            assert proc.returncode == 1, (label, proc.stdout, proc.stderr)
+            assert payload["reasons"] == [
+                "boundary:ci_scripts_instructions"
+            ], label
+            assert not any(
+                row["event"] == "receipt" for row in h.ledger_rows()
+            ), label
+
+    def test_round64_select_untrusted_owned_pr_non_issue_item(
+        self, tmp_path
+    ):
+        at = "2026-12-26T00:00:00Z"
+        for label, author, expect_start in (
+            ("untrusted", "stranger", False),
+            ("trusted", "michael-wojcik", True),
+        ):
+            case = tmp_path / label
+            case.mkdir()
+            policy = _policy_text(
+                motions='["climb"]',
+                extra='[[climb_targets]]\nid = "perf"\ntitle = "Perf"\n',
+            )
+            repo, main_sha = _setup_repo(case, policy)
+            pr = _open_pr_entry(
+                7, self.HEAD_UPPER, main_sha,
+                title="Perf", author=author,
+            )
+            h = Harness(
+                case, repo, _state(main_sha, pr_list=[pr])
+            )
+            self._seed_ledger(
+                h,
+                [
+                    {
+                        "v": 1,
+                        "event": "job",
+                        "at": at,
+                        "job_id": "j1",
+                        "run_id": "r1",
+                        "item_key": "climb:perf",
+                        "motion": "climb",
+                        "title": "Perf",
+                        "opens_pr": True,
+                        "stage": "planned",
+                        "branch": None,
+                        "worktree": None,
+                        "plan_path": None,
+                        "pr": 7,
+                        "head_sha": None,
+                        "base_sha": None,
+                    },
+                    {
+                        "v": 1,
+                        "event": "job-end",
+                        "at": at,
+                        "job_id": "j1",
+                        "outcome": "abandoned",
+                    },
+                    {
+                        "v": 1,
+                        "event": "park",
+                        "at": at,
+                        "item_key": "climb:perf",
+                        "needs": "owner",
+                        "tried": "t",
+                        "recommendation": "r",
+                    },
+                    {
+                        "v": 1,
+                        "event": "answer",
+                        "at": at,
+                        "item_key": "climb:perf",
+                        "text": "proceed",
+                    },
+                ],
+            )
+            proc, payload = h.run("select")
+            assert proc.returncode == 0, (label, proc.stdout, proc.stderr)
+            if expect_start:
+                assert payload["action"] == "start", (label, payload)
+                assert payload["item"]["item_key"] == "climb:perf", (
+                    label,
+                    payload,
+                )
+                assert payload["item"]["pr_number"] == 7, (
+                    label,
+                    payload,
+                )
+                assert payload["item"]["head_sha"] == self.HEAD_LOWER, (
+                    label,
+                    payload,
+                )
+            else:
+                assert payload["action"] == "none", (label, payload)
+                assert payload["item"] is None, (label, payload)
+                assert any(
+                    entry["item_key"] == "climb:perf"
+                    and entry["reason"] == "untrusted_author"
+                    for entry in payload["skipped"]
+                ), (label, payload)
+
+
+class TestRound64IndependentCli:
+    HEAD_SHA = "AbCdEf0123456789ABCDEF0123456789ABCDEF01"
+    HEAD_LOWER = HEAD_SHA.lower()
+
+    def test_round64_independent_cli_nested_pytest_config_preflight_boundary(
+        self, tmp_path
+    ):
+        cases = (
+            (
+                "nested_pytest_ini",
+                "tests/unit/pytest.ini",
+                "[pytest]\naddopts = -k nothing\n",
+            ),
+            (
+                "nested_setup_cfg",
+                "services/api/tests/setup.cfg",
+                "[tool:pytest]\naddopts = -k nothing\n",
+            ),
+            (
+                "bench_tests_tox_ini",
+                "bench/tests/tox.ini",
+                "[pytest]\naddopts = -k nothing\n",
+            ),
+        )
+        for label, path, content in cases:
+            case = tmp_path / label
+            case.mkdir()
+            repo, base_sha, head_sha = _feat_repo(
+                case, files={path: content}
+            )
+            state = _pr_state(base_sha, head_sha)
+            state["pr_list"] = [_open_pr_entry(12, head_sha, base_sha)]
+            h = Harness(case, repo, state)
+            token, _ = _begin(h)
+            proc, payload = h.run("check", "--token", token, "--pr", 12)
+            assert proc.returncode == 1, (label, proc.stdout, proc.stderr)
+            assert payload["reasons"] == [
+                "boundary:ci_scripts_instructions"
+            ], label
+            assert not any(
+                row["event"] == "receipt" for row in h.ledger_rows()
+            ), label
+
+    def test_round64_independent_cli_select_main_red_untrusted_owned_pr(
+        self, tmp_path
+    ):
+        at = "2026-12-26T00:00:00Z"
+        for label, author, expect_start in (
+            ("untrusted", "Stranger", False),
+            ("trusted", "michael-wojcik", True),
+        ):
+            case = tmp_path / label
+            case.mkdir()
+            repo, main_sha = _setup_repo(
+                case, _policy_text(motions='["main-red"]')
+            )
+            failing = [
+                {
+                    "name": "ci",
+                    "status": "completed",
+                    "conclusion": "failure",
+                    "completed_at": "2026-12-26T00:00:00Z",
+                    "id": 1,
+                }
+            ]
+            check_runs_key = (
+                f"repos/owner/repo/commits/{main_sha}"
+                "/check-runs?per_page=100&page=1"
+            )
+            pr = _open_pr_entry(
+                7, self.HEAD_SHA, main_sha, title="ci", author=author
+            )
+            h = Harness(
+                case,
+                repo,
+                _state(
+                    main_sha,
+                    api_extra={
+                        check_runs_key: {
+                            "total_count": 1,
+                            "check_runs": failing,
+                        }
+                    },
+                    pr_list=[pr],
+                ),
+            )
+            h.state_dir.mkdir(parents=True, exist_ok=True)
+            key = f"main-red:{main_sha}"
+            rows = [
+                {
+                    "v": 1,
+                    "event": "job",
+                    "at": at,
+                    "job_id": "j1",
+                    "run_id": "r1",
+                    "item_key": key,
+                    "motion": "main-red",
+                    "title": "t",
+                    "opens_pr": True,
+                    "stage": "planned",
+                    "branch": None,
+                    "worktree": None,
+                    "plan_path": None,
+                    "pr": 7,
+                    "head_sha": None,
+                    "base_sha": None,
+                },
+                {
+                    "v": 1,
+                    "event": "job-end",
+                    "at": at,
+                    "job_id": "j1",
+                    "outcome": "abandoned",
+                },
+            ]
+            (h.state_dir / "ledger.jsonl").write_text(
+                "".join(json.dumps(row) + "\n" for row in rows),
+                encoding="utf-8",
+            )
+            proc, payload = h.run("select")
+            assert proc.returncode == 0, (label, proc.stdout, proc.stderr)
+            if expect_start:
+                assert payload["action"] == "start", (label, payload)
+                assert payload["item"]["item_key"] == key, (label, payload)
+                assert payload["item"]["motion"] == "main-red", (
+                    label,
+                    payload,
+                )
+                assert payload["item"]["pr_number"] == 7, (label, payload)
+                assert payload["item"]["head_sha"] == self.HEAD_LOWER, (
+                    label,
+                    payload,
+                )
+            else:
+                assert payload["action"] == "none", (label, payload)
+                assert payload["item"] is None, (label, payload)
+                assert any(
+                    entry["item_key"] == key
+                    and entry["motion"] == "main-red"
+                    and entry["reason"] == "untrusted_author"
+                    for entry in payload["skipped"]
+                ), (label, payload)

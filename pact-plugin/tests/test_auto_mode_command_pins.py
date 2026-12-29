@@ -3324,3 +3324,153 @@ class TestRound63ChangelogPins:
                 old in problem
                 for problem in _round63_changelog_violations(mutated)
             ), old
+
+
+ROUND64_STEP4_LITERAL = (
+    "or a re-selected non-issue origin item (`main-red:`, `climb:`, `create:`, "
+    "`security:alert:`) carrying `pr_number` and `head_sha` from an owned open PR"
+)
+ROUND64_COMMAND_CLAIMS = (ROUND64_STEP4_LITERAL,)
+ROUND64_README_VENV_LITERAL = (
+    "The shipped `lint-gate` check requires a working `.venv` in the main checkout: "
+    "the fresh detached check worktree symlinks it in when present and puts "
+    "`.venv/bin` first on `PATH`, and without it `verify-local-lint-gate.sh` exits 2 "
+    "(recorded as `check_failed`)."
+)
+ROUND64_POLICY_VENV_COMMENT_LINES = (
+    "# Requires a working .venv in the main checkout: it is symlinked into the",
+    "# fresh check worktree when present and put first on PATH; without it",
+    "# verify-local-lint-gate.sh exits 2 (recorded as check_failed).",
+)
+ROUND64_CHANGELOG_CLAIMS = (
+    "A non-issue origin item (`main-red:`, `climb:`, `create:`, `security:alert:`) "
+    "with an attached owned open PR whose author is not in `trusted_authors` is "
+    "skipped as `untrusted_author` (recorded in `skipped`), like an `issue:<n>` item, "
+    "after the `parked_skip` and `non_default_base` checks (round 64 A).",
+    "Nested pytest config files under tests trees (`tests/**/pytest.ini`, "
+    "`tests/**/.pytest.ini`, `tests/**/pytest.toml`, `tests/**/.pytest.toml`, "
+    "`tests/**/tox.ini`, `tests/**/setup.cfg`, `tests/**/pyproject.toml`, and the "
+    "`**/tests/**` equivalents), under `bench/tests/**`, and under "
+    "`bench/tasks/*/hidden_tests/**` are boundary `ci_scripts_instructions` globs "
+    "(round 64 A), so pytest 9.2 selecting a config found in a path argument (for "
+    "example `tests/pytest.ini` or a pytest-options-only `tests/pyproject.toml`) "
+    "parks the diff, while bench task `fixture/` roots stay clean.",
+    "The shipped example policy's comment and both READMEs state this precondition "
+    "(round 64 A).",
+)
+# Round 64's CHANGELOG clauses are additive: every round-63 sentence is retained,
+# so there is no superseded round-64 wording to ban.
+
+
+def _round64_command_violations(text: str) -> list[str]:
+    problems = [
+        f"R64 COMMAND claim missing or repeated: {literal}"
+        for literal in ROUND64_COMMAND_CLAIMS
+        if text.count(literal) != 1
+    ]
+    step4 = _numbered_step(text, 4)
+    if ROUND64_STEP4_LITERAL not in step4:
+        problems.append("R64 step 4 pr_number parenthetical missing")
+    return problems
+
+
+def _round64_readme_venv_violations(
+    readme_text: str, plugin_readme_text: str, policy_text: str
+) -> list[str]:
+    problems: list[str] = []
+    for label, text in (
+        ("README.md", readme_text),
+        ("pact-plugin/README.md", plugin_readme_text),
+    ):
+        if text.count(ROUND64_README_VENV_LITERAL) != 1:
+            problems.append(
+                f"R64 {label} .venv precondition missing or repeated"
+            )
+    for line in ROUND64_POLICY_VENV_COMMENT_LINES:
+        if policy_text.count(line) != 1:
+            problems.append(
+                f"R64 .pact/auto-mode.toml .venv comment line missing: {line}"
+            )
+    return problems
+
+
+def _round64_changelog_violations(text: str) -> list[str]:
+    return [
+        f"R64 CHANGELOG claim missing or repeated: {literal}"
+        for literal in ROUND64_CHANGELOG_CLAIMS
+        if text.count(literal) != 1
+    ]
+
+
+class TestRound64CommandPins:
+    def test_round64_step4_pr_number_parenthetical_is_pinned(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        assert _round64_command_violations(text) == []
+
+    def test_round64_readme_and_policy_venv_precondition_is_pinned(self):
+        assert (
+            _round64_readme_venv_violations(
+                (REPO_ROOT / "README.md").read_text(encoding="utf-8"),
+                (PLUGIN_ROOT / "README.md").read_text(encoding="utf-8"),
+                (REPO_ROOT / ".pact" / "auto-mode.toml").read_text(
+                    encoding="utf-8"
+                ),
+            )
+            == []
+        )
+
+    @pytest.mark.parametrize("literal", ROUND64_COMMAND_CLAIMS)
+    def test_deleting_round64_command_claim_reds(self, literal):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace(literal, "", 1)
+        assert mutated != text
+        assert any(
+            literal in problem
+            for problem in _round64_command_violations(mutated)
+        )
+
+    def test_deleting_round64_readme_venv_literal_reds(self):
+        readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+        mutated = readme.replace(ROUND64_README_VENV_LITERAL, "", 1)
+        assert mutated != readme
+        assert (
+            _round64_readme_venv_violations(
+                mutated,
+                (PLUGIN_ROOT / "README.md").read_text(encoding="utf-8"),
+                (REPO_ROOT / ".pact" / "auto-mode.toml").read_text(
+                    encoding="utf-8"
+                ),
+            )
+            != []
+        )
+
+    def test_deleting_round64_policy_venv_comment_line_reds(self):
+        policy = (REPO_ROOT / ".pact" / "auto-mode.toml").read_text(
+            encoding="utf-8"
+        )
+        mutated = policy.replace(ROUND64_POLICY_VENV_COMMENT_LINES[0], "", 1)
+        assert mutated != policy
+        assert (
+            _round64_readme_venv_violations(
+                (REPO_ROOT / "README.md").read_text(encoding="utf-8"),
+                (PLUGIN_ROOT / "README.md").read_text(encoding="utf-8"),
+                mutated,
+            )
+            != []
+        )
+
+
+class TestRound64ChangelogPins:
+    def test_round64_changelog_claims_are_pinned(self):
+        changelog = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+        assert _round64_changelog_violations(changelog) == []
+
+    @pytest.mark.parametrize("literal", ROUND64_CHANGELOG_CLAIMS)
+    def test_deleting_round64_changelog_claim_reds(self, literal):
+        changelog = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+        mutated = changelog.replace(literal, "", 1)
+        assert mutated != changelog
+        assert any(
+            literal in problem
+            for problem in _round64_changelog_violations(mutated)
+        )

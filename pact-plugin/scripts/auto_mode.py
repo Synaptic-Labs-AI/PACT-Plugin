@@ -290,24 +290,56 @@ CI_SCRIPT_JUDGE_GLOBS = (
     "pact-plugin/telegram/requirements.txt",
     "bench/constraints.txt",
     # pytest/python auto-loaded code and config in the trees checks execute in.
-    # Nested pyproject/tox/setup.cfg are limited to pact-plugin so bench fixture
-    # pyproject files do not become boundary. Ruff discovers ruff.toml /
-    # .ruff.toml / pyproject.toml per linted path; pytest 9.2 discovers
-    # pytest.toml / .pytest.toml / pytest.ini / .pytest.ini / pyproject.toml /
-    # tox.ini / setup.cfg walking up from cwd and stops at the first found.
+    # Ruff discovers ruff.toml / .ruff.toml / pyproject.toml per linted path;
+    # pytest 9.2 discovers pytest.toml / .pytest.toml / pytest.ini / .pytest.ini
+    # / pyproject.toml / tox.ini / setup.cfg walking up from cwd and stops at
+    # the first found. pytest 9.2 with a path argument (e.g. `pytest tests/`)
+    # also selects a config found in the argument path (`tests/pytest.ini`,
+    # `tests/pyproject.toml`) and moves rootdir there, so nested pytest config
+    # files under tests trees are boundary globs. Nested pytest configs are
+    # limited to pact-plugin, tests trees, and the bench test trees so bench
+    # task fixture-root pyproject files do not become boundary.
     "conftest.py",
     "tests/conftest.py",
     "tests/**/conftest.py",
     "**/tests/conftest.py",
     "**/tests/**/conftest.py",
+    "tests/**/pytest.ini",
+    "tests/**/.pytest.ini",
+    "tests/**/pytest.toml",
+    "tests/**/.pytest.toml",
+    "tests/**/tox.ini",
+    "tests/**/setup.cfg",
+    "tests/**/pyproject.toml",
+    "**/tests/**/pytest.ini",
+    "**/tests/**/.pytest.ini",
+    "**/tests/**/pytest.toml",
+    "**/tests/**/.pytest.toml",
+    "**/tests/**/tox.ini",
+    "**/tests/**/setup.cfg",
+    "**/tests/**/pyproject.toml",
     "tests/**/pytest.py",
     "**/tests/**/pytest.py",
     "bench/tasks/conftest.py",
     "bench/tasks/pytest.py",
     "bench/tests/**/conftest.py",
     "bench/tests/**/pytest.py",
+    "bench/tests/**/pytest.ini",
+    "bench/tests/**/.pytest.ini",
+    "bench/tests/**/pytest.toml",
+    "bench/tests/**/.pytest.toml",
+    "bench/tests/**/tox.ini",
+    "bench/tests/**/setup.cfg",
+    "bench/tests/**/pyproject.toml",
     "bench/tasks/*/hidden_tests/**/conftest.py",
     "bench/tasks/*/hidden_tests/**/pytest.py",
+    "bench/tasks/*/hidden_tests/**/pytest.ini",
+    "bench/tasks/*/hidden_tests/**/.pytest.ini",
+    "bench/tasks/*/hidden_tests/**/pytest.toml",
+    "bench/tasks/*/hidden_tests/**/.pytest.toml",
+    "bench/tasks/*/hidden_tests/**/tox.ini",
+    "bench/tasks/*/hidden_tests/**/setup.cfg",
+    "bench/tasks/*/hidden_tests/**/pyproject.toml",
     ".gitattributes",
     "**/.gitattributes",
     ".gitignore",
@@ -2870,6 +2902,13 @@ def select_next(
                 return "parked_skip"
             if is_non_default_base(owned_pr):
                 return "non_default_base"
+            if not item_key.startswith("issue:"):
+                entry = pr_by_number.get(owned_pr)
+                if (
+                    entry is not None
+                    and (entry.get("author") or "").lower() not in trusted
+                ):
+                    return "untrusted_author"
         if item_key in merge_ready_keys:
             merge_prs = merge_ready_by_item.get(item_key) or []
             if not merge_prs:
@@ -3003,7 +3042,7 @@ def select_next(
             reason = skip_reason(key)
             if not cap_allows_item(key):
                 continue
-            if reason in ("parked_skip", "non_default_base"):
+            if reason in ("parked_skip", "non_default_base", "untrusted_author"):
                 record_skip(key, motion, reason)
             if reason:
                 continue
@@ -3026,7 +3065,7 @@ def select_next(
                     if motion not in classify_motion({"kind": "alert"}, policy):
                         continue
                     reason = skip_reason(key)
-                    if reason in ("parked_skip", "non_default_base"):
+                    if reason in ("parked_skip", "non_default_base", "untrusted_author"):
                         record_skip(key, motion, reason)
                     if reason:
                         continue
@@ -3100,7 +3139,7 @@ def select_next(
                 if not cap_allows_item(key):
                     continue
                 reason = skip_reason(key)
-                if reason in ("parked_skip", "non_default_base"):
+                if reason in ("parked_skip", "non_default_base", "untrusted_author"):
                     record_skip(key, motion, reason)
                 if reason:
                     continue
@@ -3133,7 +3172,7 @@ def select_next(
             if not cap_allows_item(key):
                 continue
             reason = skip_reason(key)
-            if reason in ("parked_skip", "non_default_base"):
+            if reason in ("parked_skip", "non_default_base", "untrusted_author"):
                 record_skip(key, motion, reason)
             if reason:
                 continue

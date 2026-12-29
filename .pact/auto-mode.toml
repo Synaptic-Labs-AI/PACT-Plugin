@@ -38,6 +38,9 @@ stack = ["dependencies"]
 
 [[checks]]
 name = "lint-gate"
+# Requires a working .venv in the main checkout: it is symlinked into the
+# fresh check worktree when present and put first on PATH; without it
+# verify-local-lint-gate.sh exits 2 (recorded as check_failed).
 run = "PATH=\"$PWD/.venv/bin:$PATH\" bash scripts/verify-local-lint-gate.sh"
 paths = ["scripts/**", "pact-plugin/**"]
 timeout_seconds = 600
