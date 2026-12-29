@@ -62,7 +62,7 @@ from shared.pact_context import (
 from shared.paths import get_claude_config_dir
 from shared.session_state import is_safe_path_component, is_safe_plugin_root
 from shared.stale_session import recorded_session_id, session_block_rows
-from shared.task_utils import iter_team_task_jsons
+from shared.task_utils import iter_team_task_jsons, task_store_name
 from shared.session_journal import (
     _parse_ts,
     _ts_supersedes,
@@ -1881,7 +1881,8 @@ def _in_flight_prompt(
     rewrites it: for this session's own dir that is ``own_saved_team``, the
     value the caller read first. Another session's dir counts only once that
     session has ended, so a live parallel session is never read as this
-    one's predecessor.
+    one's predecessor. This session's own tasks can sit in a folder with
+    another name than that team; another session's are looked up under its team.
     """
     own = _same_dir(claim_dir, own_session_dir)
     if not own and not _session_ended(claim_dir):
@@ -1890,15 +1891,16 @@ def _in_flight_prompt(
     if not is_safe_path_component(team):
         team = ""
     phases = open_workflow_phases(claim_dir)
-    ids = in_progress_task_ids(team) if team else []
+    store = task_store_name(team) if own else team
+    ids = in_progress_task_ids(store) if store else []
     if not phases and not ids:
         return None
     phase_text = ", ".join(_sanitize_prompt_field(p) for p in phases) or "none"
     id_text = ", ".join(_sanitize_prompt_field(i) for i in ids) or "none"
-    team_text = _sanitize_prompt_field(team) if team else "none"
+    store_text = _sanitize_prompt_field(store) if store else "none"
     return (
         f"Work was in progress when this session last ran: phases "
-        f"{phase_text}; in-progress tasks {id_text} in `tasks/{team_text}/`. "
+        f"{phase_text}; in-progress tasks {id_text} in `tasks/{store_text}/`. "
         f"Treat this as a resume."
     )
 

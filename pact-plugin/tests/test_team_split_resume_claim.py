@@ -246,6 +246,24 @@ def test_the_claim_reads_the_team_recorded_before_this_launch(tmp_path,
     assert _CLAIM in context and _claimed_ids(context) == {"202", "215"}
 
 
+@pytest.mark.parametrize("folder", [OLD_TEAM, OLD_SID], ids=["same-name", "split-names"])
+@pytest.mark.parametrize("own", [True, False], ids=["own-session", "another-session"])
+def test_only_the_own_sessions_tasks_are_read_from_a_folder_of_another_name(
+        tmp_path, monkeypatch, own, folder):
+    """The task folder is named for the session id, not for the team. A resume
+    reads its own session's folder and names it; a new session's startup looks
+    up its predecessor's tasks under the predecessor's team only."""
+    world = _world(tmp_path, monkeypatch, old_tasks=_IN_FLIGHT, old_config=True,
+                   live_team=None)
+    (world.tasks / OLD_TEAM).rename(world.tasks / folder)
+    frame = (_frame(world, "resume") if own
+             else _frame(world, "startup", session_id=_STARTUP_SID))
+    context = _run(monkeypatch, world, frame)
+    found = own or folder == OLD_TEAM
+    assert _claimed_ids(context) == ({"202", "215"} if found else set())
+    assert (f"in `tasks/{folder}/`" in context) is found
+
+
 def test_a_refresh_claim_wins_over_work_in_flight(tmp_path, monkeypatch):
     """A refresh claim and in-progress tasks: the refresh claim surfaces and
     the in-flight claim does not, so a session gets one resumption prompt."""

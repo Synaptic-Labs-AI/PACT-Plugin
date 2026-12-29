@@ -1301,7 +1301,7 @@ def bind_launcher_identity(
     # arrives, and these imports are needed only once identity is being bound.
     from .pact_context import resolve_agent_name
     from .session_registry import resolve as registry_resolve
-    from .task_utils import iter_team_task_jsons
+    from .task_utils import iter_team_task_jsons, task_store_name
 
     if not isinstance(input_data, dict) or not team_name:
         return None
@@ -1373,7 +1373,7 @@ def bind_launcher_identity(
         return None
 
     task_ids, anchor_completed = owner_anchor_tasks(
-        list(iter_team_task_jsons(team_name)), agent_name
+        list(iter_team_task_jsons(task_store_name(team_name))), agent_name
     )
     if not task_ids:
         return None

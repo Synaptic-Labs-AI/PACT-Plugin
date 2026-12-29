@@ -120,6 +120,10 @@ CELLS = {
     # joins by type and can be wrong; a confirmation comes from the lead's own call.
     "17-its-spawn-bound-to-another": Cell(SIBLING_BOUND, _meta(), *JOINED),
     "18-its-spawn-confirmed-for-another": Cell(SIBLING_CONFIRMED, _meta()),
+    # Cell 05 while another teammate has its own confirmed spawn.
+    "21-another-spawn-confirmed-for-another": Cell(
+        [_spawn(), _spawn("coder2", OTHER_SPAWN), roster.confirm(OTHER_SPAWN, OTHER_AGENT, TYPE)],
+        _meta(), *JOINED),
     # Cell 05 with the PACT: prefix on one side only.
     "19-unbound-namespaced-spawn-type": Cell(
         [roster.intent(OWN_SPAWN, NAME, NAMESPACED)], _meta(), *JOINED),
@@ -327,7 +331,7 @@ def _before_the_launch() -> str:
 @pytest.mark.parametrize("others, verdict", [
     ([cloud.LEAD_WATCHER], "allow_flagged"), ([], "allow_no_job")], ids=["leads-watcher", "none"])
 def test_the_agent_itself_and_the_leads_watcher_are_not_its_jobs(tmp_path, others, verdict):
-    """The captured stops with no job of its own: during the work, and the last one."""
+    """A stop with no job of its own, with and without the lead's watcher running."""
     world = _world(tmp_path, CELLS[CONFIRMED])
     world.add_task(3, NAME)
     jobs = [cloud.own_entry(AGENT, TYPE), *others]
@@ -347,7 +351,7 @@ def test_the_agent_itself_and_the_leads_watcher_are_not_its_jobs(tmp_path, other
 ], ids=["handoff-wait", "handoff-no-wait", "accepted-wait", "accepted-wait-cleared",
         "accepted-wait-from-before-the-launch", "accepted-wait-without-a-time-zone"])
 def test_a_later_stop_with_its_own_job_running(tmp_path, status, wait, blocked):
-    """The captured stops after the HANDOFF and after its acceptance."""
+    """A stop after the HANDOFF, and one after its acceptance."""
     world = _world(tmp_path, CELLS[CONFIRMED])
     _launch(world, "bown1")
     world.add_task(3, NAME, status=status, wait=wait and wait())

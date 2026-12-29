@@ -35,6 +35,7 @@ from typing import Any
 from shared import pact_context
 from shared.error_output import hook_error_json
 from shared.session_state import summarize_session_state
+from shared.task_utils import task_store_name
 from shared.teachback_schema import resolve_variety_total
 from shared.variety_scorer import MAX_SCORE, MIN_SCORE
 
@@ -133,6 +134,7 @@ def build_hook_output(
     state = summarize_session_state(
         tasks_base_dir=tasks_base_dir,
         teams_base_dir=teams_base_dir,
+        task_store=task_store_name(pact_context.get_team_name(), tasks_base_dir),
     )
 
     custom_instructions = build_custom_instructions(state)

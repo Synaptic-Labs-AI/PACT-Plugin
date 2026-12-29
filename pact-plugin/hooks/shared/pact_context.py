@@ -1546,6 +1546,12 @@ def get_team_name() -> str:
     return _aligned_cache
 
 
+def membership_team(store_name: str) -> str:
+    """The team whose members, roles and names apply beside tasks read from the
+    folder `store_name`: the session's team, or that folder's name without one."""
+    return get_team_name() or store_name
+
+
 def get_session_id() -> str:
     """Convenience: return session_id from context. Empty string on error."""
     return get_pact_context().get("session_id", "")

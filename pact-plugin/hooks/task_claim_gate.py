@@ -134,6 +134,7 @@ try:
         open_blocker_ids,
         read_task_json,
         task_dir_for,
+        task_store_name,
     )
     from shared.intentional_wait import is_self_complete_exempt
     from shared.session_state import is_safe_path_component
@@ -223,7 +224,7 @@ def _stdin_team(stdin: dict) -> str:
 # ─── claim-candidate predicates ──────────────────────────────────────────────
 
 
-def _is_unblocked(task: dict, team_name: str) -> bool:
+def _is_unblocked(task: dict, store: str) -> bool:
     """§7 CORRECTED unblocked predicate, decided by the shared blocker check
     ``open_blocker_ids``: every ``blockedBy`` id is a ``completed`` or
     ``deleted`` task or has no task file, and none is a file that exists but
@@ -242,11 +243,11 @@ def _is_unblocked(task: dict, team_name: str) -> bool:
     unknown dependency keeps the task out of the claim candidates, so it is
     never auto-claimed.
     """
-    blockers = open_blocker_ids(task, team_name)
+    blockers = open_blocker_ids(task, store)
     return not blockers.open_ids and not blockers.unknown_ids
 
 
-def _any_unclaimed_claim_candidate(tasks: list, team_name: str) -> bool:
+def _any_unclaimed_claim_candidate(tasks: list, team_name: str, store: str) -> bool:
     """F3 relevance-guard for the attribution-free generic advisory.
 
     The in-process and identity-unconfident branches cannot attribute a specific
@@ -261,7 +262,7 @@ def _any_unclaimed_claim_candidate(tasks: list, team_name: str) -> bool:
             continue  # must be a pre-assigned (owned) task
         if task.get("status") != "pending":
             continue
-        if not _is_unblocked(task, team_name):
+        if not _is_unblocked(task, store):
             continue
         if is_teachback_subject(task.get("subject") or ""):
             continue
@@ -419,12 +420,12 @@ def _evaluate(stdin: dict) -> str | None:
     # The @team half survives the in-process name-collapse, so it is the primary
     # team source in BOTH modes; the context-file + stdin fallbacks cover a
     # registry miss.
+    try:
+        pact_context.init(stdin)  # task_store_name reads the context too
+    except Exception:
+        pass
     team_name = team_from_registry
     if not team_name:
-        try:
-            pact_context.init(stdin)
-        except Exception:
-            pass
         team_name = pact_context.get_team_name() or _stdin_team(stdin)
     if not team_name or not is_safe_path_component(team_name):
         return None  # cannot locate config → fail-safe NO-OP
@@ -456,12 +457,15 @@ def _evaluate(stdin: dict) -> str | None:
     )
 
     # ── Step 4: load the team task set ONCE (blockers: open_blocker_ids) ─────────
-    tasks = list(iter_team_task_jsons(team_name))
+    # A tmux teammate's own process cannot tell which folder is live, so there
+    # the read and the _atomic_claim write both stay under the team.
+    store = task_store_name(team_name) if in_process else team_name
+    tasks = list(iter_team_task_jsons(store))
 
     if in_process:
         # IN-PROCESS: identity collapsed → generic non-mutating advisory only,
         # F3 relevance-guarded. NEVER auto-flip.
-        if _any_unclaimed_claim_candidate(tasks, team_name):
+        if _any_unclaimed_claim_candidate(tasks, team_name, store):
             return _GENERIC_CLAIM_NUDGE
         return None
 
@@ -469,11 +473,11 @@ def _evaluate(stdin: dict) -> str | None:
     if not confident_name:
         # Identity UNCONFIDENT (registry miss / unregistered teammate). NEVER
         # guess a typed owner; fall back to the generic, attribution-free nudge.
-        if _any_unclaimed_claim_candidate(tasks, team_name):
+        if _any_unclaimed_claim_candidate(tasks, team_name, store):
             return _GENERIC_CLAIM_NUDGE
         return None
 
-    mine = _owned_claimable(tasks, confident_name, team_name)
+    mine = _owned_claimable(tasks, confident_name, team_name, store)
 
     # F1 idempotency: nothing claimable → NO-OP. After a flip the task is
     # in_progress (not pending) → never re-nagged, never re-flipped.
@@ -494,7 +498,7 @@ def _evaluate(stdin: dict) -> str | None:
     return _claim_nudge_multi([str(t.get("id")) for t in mine])
 
 
-def _owned_claimable(tasks: list, name: str, team_name: str) -> list:
+def _owned_claimable(tasks: list, name: str, team_name: str, store: str) -> list:
     """Tasks owned by `name` that are `pending`, unblocked (§7), not a
     teachback task and not self-complete-exempt: the claim candidates."""
     return [
@@ -502,7 +506,7 @@ def _owned_claimable(tasks: list, name: str, team_name: str) -> list:
         for t in tasks
         if t.get("owner") == name
         and t.get("status") == "pending"
-        and _is_unblocked(t, team_name)  # §7 — every blocker closed
+        and _is_unblocked(t, store)  # §7 — every blocker closed
         and not is_teachback_subject(t.get("subject") or "")
         and not is_self_complete_exempt(t, team_name)
     ]
@@ -528,16 +532,17 @@ def _evaluate_cloud(stdin: dict, team_name: str) -> str | None:
         return None
     if not subagent_meta.subagent_launcher_id(stdin):
         return None
-    tasks = list(iter_team_task_jsons(team_name))
+    store = task_store_name(team_name)
+    tasks = list(iter_team_task_jsons(store))
     name = roster_backed_name(stdin, team_name)
     if name:
-        mine = _owned_claimable(tasks, name, team_name)
+        mine = _owned_claimable(tasks, name, team_name, store)
         if not mine:
             return None
         if len(mine) == 1:
             return _claim_nudge_single(str(mine[0].get("id")))
         return _claim_nudge_multi([str(t.get("id")) for t in mine])
-    if _any_unclaimed_claim_candidate(tasks, team_name):
+    if _any_unclaimed_claim_candidate(tasks, team_name, store):
         return _GENERIC_CLAIM_NUDGE
     return None
 

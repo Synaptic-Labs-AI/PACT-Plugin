@@ -203,11 +203,13 @@ def is_pact_specialist_owner(
 def _cloud_owner_is_specialist(
     owner: str, team_name: str, teams_dir: str | None
 ) -> bool:
-    """Cloud leg: with no team config, True iff a spawn named `owner` attached to
-    an agent and every type recorded for that name is a registered specialist.
+    """Cloud leg: with no team config, True iff an agent is bound to the name
+    `owner` and every type recorded for that name is a registered specialist.
 
-    A refused spawn leaves an intent that nothing attaches, so it alone does not
-    make a running specialist. A lead type, and a bare type that a project or
+    A refused spawn starts no agent, so the name alone does not make a running
+    specialist. Of two spawns of one type asked for together, a start can bind
+    to the wrong one: until the lead's confirm, a refused name can read as
+    running and a running one as not. A lead type, and a bare type that a project or
     user agent file shadows, is not one. The same rule on types as
     intentional_wait._cloud_owner_has_exempt_type, so a secretary admitted here
     is also exempt there. The caller catches errors.
@@ -215,12 +217,11 @@ def _cloud_owner_is_specialist(
     from . import cloud_roster
 
     roster = cloud_roster.load_roster(team_name, teams_dir)
-    spawns = [i for i in roster.intents.values() if i.name == owner] if roster else []
-    if not any(i.tool_use_id in roster.attached for i in spawns):
+    if not roster or all(b.name != owner for b in roster.bindings.values()):
         return False
     from .actor_identity import typed_without_frame
 
-    types = {typed_without_frame(t) for t in {i.type for i in spawns}}
+    types = {typed_without_frame(i.type) for i in roster.intents.values() if i.name == owner}
     return not types & pact_context.LEAD_AGENT_TYPES and all(
         is_registered_pact_specialist(t) for t in types
     )

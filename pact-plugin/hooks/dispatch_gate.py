@@ -107,7 +107,7 @@ try:
         has_task_assigned,
     )
     from shared.session_journal import append_event_checked, make_event
-    from shared.task_utils import resolve_task_dir
+    from shared.task_utils import resolve_task_dir, task_store_name
     from shared.paths import get_claude_config_dir
     from shared.stale_session import detect_stale_session_block
     from shared import cloud_roster, subagent_meta
@@ -511,8 +511,7 @@ def evaluate_dispatch(
     # ⑧ Task assignment — TaskCreate must precede Agent spawn so the
     # teammate has work on arrival. The task folder can have another name than
     # the session team.
-    task_store = resolve_task_dir()
-    if not has_task_assigned(task_store.name if task_store else session_team, name):
+    if not has_task_assigned(task_store_name(session_team), name):
         return ("DENY",
                 f"PACT dispatch_gate: no Task assigned to owner={name!r} "
                 f"in team {session_team!r}. Create Task A (teachback) + "
@@ -595,13 +594,10 @@ def _journal_decision(decision: str, reason: str | None, rule: str | None,
         # journal_emit_skipped naming this type when the write does not land,
         # so a lost dispatch_decision leaves a durable trace rather than
         # vanishing.
-        # NOTHING READS dispatch_decision TODAY. The liveness check that once
-        # treated it as its own witness was retired together with the Q5
-        # coverage ratio, and Q5's surviving sample-loss report reads only
-        # skipped_type == "dispatch_site". The capture stays — it is the cheap
-        # half, and a stream with no reader is harmless where a silently
-        # dropped one is not — but do NOT justify anything downstream on the
-        # claim that this event is watched.
+        # ONE READER: commands/bootstrap.md has the lead compare the last ALLOW
+        # for the secretary with the last resume. It greps for `decision` with
+        # `subagent_type` straight after it, so keep that order and put no
+        # field between them on an ALLOW. No hook or script reads this event.
         append_event_checked(event, "dispatch_decision")
     except Exception:
         # Journal is best-effort; gate decision stands regardless.

@@ -43,3 +43,18 @@ def test_the_spawns_task_is_looked_up_in_the_live_task_folder(
     assert (out.get("permissionDecision") == "deny") is refused, out
     if refused:
         assert "no Task assigned" in out["permissionDecisionReason"]
+
+
+@pytest.mark.parametrize("owner, refused", [(NAME, False), ("someone-else", True)])
+def test_with_two_task_folders_the_session_teams_folder_is_read(
+        tmp_path, monkeypatch, owner, refused):
+    """The saved team name is another team's and both have a task folder, so no
+    live folder resolves. The session team, found by its config, decides."""
+    monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", str(HOOKS_DIR.parent))
+    world = World(tmp_path)
+    context = world.session_dir(LEAD_SID) / "pact-session-context.json"
+    context.write_text(json.dumps({**json.loads(context.read_text()), "team_name": "session-saved"}))
+    (world.config / "tasks" / "session-saved").mkdir()
+    world.add_task(1, owner)
+
+    assert (_spawn(world).get("permissionDecision") == "deny") is refused

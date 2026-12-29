@@ -329,6 +329,7 @@ try:
         open_blocker_ids,
         read_task_json,
         resolve_task_dir,
+        task_store_name,
     )
     from shared.teachback_schema import (
         DISPATCH_VARIETY_KEYS,
@@ -949,7 +950,7 @@ def _emit_dispatch_site(
             return
         owner = tool_input.get("owner", "")
         # Roles come from the membership team; the task and marker from the store.
-        member_team = pact_context.get_team_name() or team_name
+        member_team = pact_context.membership_team(team_name)
         if not is_pact_specialist_owner(owner, member_team):
             return
         # (5) NOT a teachback Task-A gate (by subject).
@@ -2161,7 +2162,7 @@ def evaluate_lifecycle(
     # key by construction (the teammate twin resolves the same way).
     resolved_task_dir = resolve_task_dir()
     team_name = resolved_task_dir.name if resolved_task_dir else ""
-    member_team = pact_context.get_team_name() or team_name
+    member_team = pact_context.membership_team(team_name)
 
     # ②a #906 auditor-verdict overwrite-protection (codified mirror).
     # ONE hook, TWO structural branches keyed on is_lead (no new matcher):
@@ -3423,7 +3424,7 @@ def _extend_launch_records_on_claim(input_data: dict) -> None:
         team_name, _name = frame_team_and_name(input_data)
         if not team_name:
             return
-        task = read_task_json(str(task_id), team_name)
+        task = read_task_json(str(task_id), task_store_name(team_name))
         owner = task.get("owner") if isinstance(task, dict) else None
         if not isinstance(owner, str) or not owner:
             return

@@ -62,7 +62,7 @@ from shared.background_work import (
 from shared.intentional_wait import validate_wait
 from shared.paths import get_claude_config_dir
 from shared.session_state import is_safe_path_component
-from shared.task_utils import iter_team_task_jsons
+from shared.task_utils import iter_team_task_jsons, task_store_name
 from shared import state_file
 
 
@@ -604,7 +604,8 @@ def main():
             print(_SUPPRESS_OUTPUT)
             sys.exit(0)
 
-        tasks = list(iter_team_task_jsons(team_name))
+        store = task_store_name(team_name)
+        tasks = list(iter_team_task_jsons(store))
         if not tasks:
             print(_SUPPRESS_OUTPUT)
             sys.exit(0)
@@ -622,7 +623,7 @@ def main():
                 ),
             ) is not None:
                 # The hold may have outlived task changes; cleanup must see current state.
-                tasks = list(iter_team_task_jsons(team_name))
+                tasks = list(iter_team_task_jsons(store))
         except Exception as hold_error:
             # Fall through to the ordinary output; stderr only, so stdout and exit stay unchanged.
             # Non-printables (ANSI ESC, BEL, line breaks) become spaces: one plain, bounded line.

@@ -751,6 +751,7 @@ def summarize_session_state(
     team_name: str | None = None,
     tasks_base_dir: str | None = None,
     teams_base_dir: str | None = None,
+    task_store: str | None = None,
 ) -> dict[str, Any]:
     """
     Single-session state summary for PACT compaction hooks.
@@ -771,6 +772,8 @@ def summarize_session_state(
             None uses the home-dir default.
         teams_base_dir: Override for ~/.claude/teams/ root (testing).
             None uses the home-dir default.
+        task_store: Folder under tasks/ that holds the team's tasks, when it
+            has another name than the team. None uses team_name.
 
     Returns:
         10-key dict:
@@ -816,7 +819,8 @@ def summarize_session_state(
         state["variety_score"] = _derive_variety_from_journal(events)
 
         # Disk-sourced fields ---------------------------------------
-        counts = _read_task_counts(team_name, tasks_base_dir)
+        task_store = task_store or team_name
+        counts = _read_task_counts(task_store, tasks_base_dir)
         state["completed"] = counts["completed"]
         state["in_progress"] = counts["in_progress"]
         state["pending"] = counts["pending"]
@@ -826,13 +830,13 @@ def summarize_session_state(
 
         # Feature-subject disk fallback: if the journal identified a
         # feature_id but no matching agent_handoff yet exists, look up
-        # the subject from ~/.claude/tasks/{team_name}/{feature_id}.json.
+        # the subject from ~/.claude/tasks/{task_store}/{feature_id}.json.
         # Preserves the pre-refactor behavior where analyze_task_state
         # surfaced the subject directly from disk. Still session-scoped
-        # — same team_name path.
+        # — same folder as the counts.
         if feature_id and not feature_subject:
             fallback = _read_feature_subject_from_disk(
-                team_name, feature_id, tasks_base_dir
+                task_store, feature_id, tasks_base_dir
             )
             # Only accept the fallback if it is a real feature subject,
             # not a system task subject (Phase:/BLOCKER:/etc.). If the

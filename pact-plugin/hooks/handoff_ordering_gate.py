@@ -218,7 +218,7 @@ def _evaluate(input_data: dict) -> str | None:
     # that DOES carry a HANDOFF would silently lose the nudge here. See the
     # is_self_complete_exempt docstring (shared/intentional_wait.py) for the
     # canonical exempt-surface definition.
-    member_team = pact_context.get_team_name() or team_name
+    member_team = pact_context.membership_team(team_name)
     if is_self_complete_exempt(task, member_team) or is_teachback_subject(subject):
         return None  # exempt → no handoff expected, no warn
 
@@ -503,7 +503,7 @@ def _evaluate_dispatch_variety(input_data: dict) -> str | None:
     # → excluded here naturally; the secretary (pact-secretary) PASSES this check
     # and is suppressed by the is_self_complete_exempt carve-out below.
     # The roles come from the membership team, the task from the store team.
-    member_team = pact_context.get_team_name() or team_name
+    member_team = pact_context.membership_team(team_name)
     if not is_pact_specialist_owner(owner, member_team):
         return None  # owner does not resolve to a pact specialist → not a dispatch
 

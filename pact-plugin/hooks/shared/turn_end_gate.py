@@ -49,7 +49,7 @@ from .actor_identity import roster_backed_name
 from .subagent_meta import META_MAX_BYTES, subagent_launcher_id, subagent_metadata  # noqa: F401  # re-export: moved to subagent_meta
 from .paths import get_claude_config_dir
 from .session_journal import append_event_checked, make_event
-from .task_utils import iter_team_task_jsons, resolve_task_dir
+from .task_utils import iter_team_task_jsons, task_store_name
 # Re-exported: the watcher command shape lives beside the arm-command
 # builder, so the producer and this consumer cannot drift apart.
 from .wait_target import is_holder_wait_command, is_wait_watcher_command  # noqa: F401
@@ -468,8 +468,7 @@ def _is_own_row(record: dict, name: str, agent_id: Any) -> bool:
 
 def _tasks_with_valid_wait(team: str, name: str) -> list:
     # The task folder can have another name than the team.
-    store = resolve_task_dir()
-    tasks = list(iter_team_task_jsons(store.name if store else team))
+    tasks = list(iter_team_task_jsons(task_store_name(team)))
     anchor_ids, _anchor_completed = background_work.owner_anchor_tasks(tasks, name)
     return [
         t for t in tasks

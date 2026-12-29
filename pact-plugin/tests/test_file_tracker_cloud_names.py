@@ -91,6 +91,15 @@ def test_the_warning_tells_another_agent_of_the_readers_type_from_the_reader(clo
     assert "session" not in warning.split("also edited by")[1]
 
 
+def test_the_warning_tells_two_agents_of_one_name_apart(cloud):
+    third, spawn = roster.agent_id(3), roster.tool_use_id(3)
+    roster.write_roster(cloud.config, TEAM, [
+        *roster.read_roster(cloud.config, TEAM),
+        roster.intent(spawn, "coder-one", TYPE), roster.confirm(spawn, third, TYPE)])
+    assert _edit(cloud, FIRST, TYPE) == ""
+    assert "also edited by another coder-one." in _edit(cloud, third, TYPE)
+
+
 def _old_row(world: World, label: str) -> None:
     """A row from before rows held an agent id: the lead's session instead."""
     (world.config / "teams" / TEAM / "file-edits.json").write_text(json.dumps([{

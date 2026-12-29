@@ -49,7 +49,8 @@ def get_task_list(tasks_base_dir: str | None = None) -> list[dict[str, Any]] | N
     Read TaskList from the Claude Task system.
 
     Two live storage topologies, keyed on a structural signal (team_name):
-      - TEAM session -> tasks under ~/.claude/tasks/{team_name}/   (Agent Teams)
+      - TEAM session -> tasks under ~/.claude/tasks/{team_name}/, or the
+        session's live task folder when that has another name (Agent Teams)
       - SOLO session -> tasks under ~/.claude/tasks/{session_id}/  (no team)
     team_name is mode-independent (resolves identically under in-process and
     tmux), so the team branch needs no teammateMode detection. This function
@@ -64,15 +65,17 @@ def get_task_list(tasks_base_dir: str | None = None) -> list[dict[str, Any]] | N
         List of task dicts, or None if tasks unavailable
     """
     # TEAM branch (the team-dir resolution fix): a team session stores tasks
-    # under {team_name}, NOT the bare session_id. Reuse the path-traversal-safe
-    # SSOT reader. An empty/absent team dir returns None and MUST NOT fall
-    # through to the solo session_id dir: a team session with no tasks yet is
-    # still a team session (branch key = "is this a team session?", not "did the
-    # team dir have tasks?"). The return lives INSIDE the `if` to guarantee that
-    # invariant — control never reaches the solo branch when team_name is truthy.
+    # under {team_name}, or in the live folder task_store_name resolves when no
+    # {team_name} dir exists. Reuse the path-traversal-safe SSOT reader. An
+    # empty team dir returns None and MUST NOT fall through to the solo branch:
+    # a team session with no tasks yet is still a team session (branch key = "is
+    # this a team session?", not "did the team dir have tasks?"). The return
+    # lives INSIDE the `if` to guarantee that invariant — control never reaches
+    # the solo branch, or CLAUDE_CODE_TASK_LIST_ID, when team_name is truthy.
     team_name = get_team_name()
     if team_name:
-        tasks = list(iter_team_task_jsons(team_name, tasks_base_dir=tasks_base_dir))
+        store = task_store_name(team_name, tasks_base_dir)
+        tasks = list(iter_team_task_jsons(store, tasks_base_dir=tasks_base_dir))
         return tasks if tasks else None
 
     # SOLO / no-team branch: the CLAUDE_CODE_TASK_LIST_ID-or-session_id key
@@ -549,6 +552,21 @@ def resolve_task_dir(tasks_base_dir: str | Path | None = None) -> Path | None:
         return _resolve_live_team_dir(base)
     except (OSError, ValueError):
         return None
+
+
+def task_store_name(team_name: str, tasks_base_dir: str | Path | None = None) -> str:
+    """The folder under tasks/ that holds `team_name`'s tasks, which can have
+    another name than the team.
+
+    The live folder is known only for the team of this session's own context.
+    For any other team, and when no folder resolves, this is `team_name`.
+    Members, roles and inboxes stay under the team, never under this name.
+    """
+    aligned, _persisted = _context_team_candidates()
+    if not team_name or team_name.lower() != aligned:
+        return team_name
+    store = resolve_task_dir(tasks_base_dir)
+    return store.name if store else team_name
 
 
 def iter_team_task_files(

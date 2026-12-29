@@ -133,6 +133,19 @@ def test_of_two_overlapping_spawns_the_unbound_one_is_no_specialist_until_confir
     assert is_pact_specialist_owner(CODER, TEAM) is True
 
 
+def test_a_refused_spawn_beside_a_started_one_stops_counting_at_the_confirm(world):
+    """Both are asked for together and "coder2" is refused. The one start binds
+    to the later spawn, so until the confirm each name reads as the other."""
+    first, second, agent = roster.tool_use_id(1), roster.tool_use_id(2), roster.agent_id(1)
+    records = [roster.intent(first, CODER, TYPE), roster.intent(second, "coder2", TYPE),
+               roster.bind(second, agent, TYPE)]
+    names = (CODER, "coder2")
+    roster.write_roster(world.config, TEAM, records)
+    assert [is_pact_specialist_owner(name, TEAM) for name in names] == [False, True]
+    roster.write_roster(world.config, TEAM, [*records, roster.confirm(first, agent, TYPE)])
+    assert [is_pact_specialist_owner(name, TEAM) for name in names] == [True, False]
+
+
 @pytest.mark.parametrize("agent_type, specialist", [(TYPE, False), (NAMESPACED, True)])
 def test_a_project_agent_file_shadows_only_the_bare_type(world, agent_type, specialist):
     _shadow(world)
