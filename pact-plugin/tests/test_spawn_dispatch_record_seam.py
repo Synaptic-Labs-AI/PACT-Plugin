@@ -91,8 +91,9 @@ def refused(runs):
 class World:
     """A config root, project and task store that a live session leaves on disk.
 
-    cloud=True leaves out config.json. store names the task directory when it
-    differs from the team directory."""
+    cloud=True leaves out config.json and sets the variable that marks a cloud
+    session. store names the task directory when it differs from the team
+    directory."""
 
     def __init__(self, root, *, cloud=False, store=TEAM):
         self.root, self.cloud = root, cloud
@@ -116,6 +117,8 @@ class World:
         self.env.update(HOME=str(root), CLAUDE_CONFIG_DIR=str(self.config),
                         CLAUDE_PROJECT_DIR=str(self.project),
                         CLAUDE_PLUGIN_ROOT=str(PLUGIN))
+        if cloud:
+            self.env["CLAUDE_CODE_REMOTE"] = "true"
         self.calls = 0
 
     # --- disk state ---
@@ -928,6 +931,26 @@ class TestLeadOwnedTasks:
         assert world.recorded == ["5"]
 
 
+class TestWaitCommandOffer:
+    """The gate hands the lead a wait command for a task it gives to a running
+    specialist."""
+
+    def offers(self, world, task_id, owner):
+        runs = world.update(task_id, owner=owner)
+        assert refused(runs) == []
+        return re.findall(r"--task (\S+) --predicate \S+",
+                          "".join(r.context for r in runs))
+
+    @SPELLINGS
+    def test_offered_for_a_specialist_and_not_for_the_lead(self, world, ns):
+        world.join(CODER, ns + CODER_TYPE)
+        world.join("boss", f"{ns}pact-orchestrator")
+        world.task("4", metadata={"variety": STAMP})
+        world.task("5", metadata={"variety": STAMP})
+        assert self.offers(world, "5", "boss") == []
+        assert self.offers(world, "4", CODER) == ["4"]
+
+
 class TestBothSpellingsAnswerAlike:
     CODE = """
 import json, sys
@@ -1088,6 +1111,14 @@ class TestCloudFirstDispatch:
         assert world.advice == []
 
     @STORES
+    def test_recorded_with_no_config_outside_the_cloud(self, tmp_path, store):
+        world = World(tmp_path, cloud=True, store=store)
+        del world.env["CLAUDE_CODE_REMOTE"]
+        world.task("4", owner=CODER, metadata={"variety": STAMP})
+        assert refused(world.spawn()) == []
+        assert world.sites == [("4", NUMBERS)]
+
+    @STORES
     @SPELLINGS
     def test_unstamped_is_told_and_not_refused(self, tmp_path, store, ns):
         world = World(tmp_path, cloud=True, store=store)
@@ -1146,6 +1177,12 @@ class TestCloudFollowUps:
         cloud.update("9", owner=CODER)
         assert cloud.sites == [("4", NUMBERS), ("9", NUMBERS)]
         assert cloud.advice == []
+
+    def test_recorded_with_no_config_outside_the_cloud(self, cloud):
+        del cloud.env["CLAUDE_CODE_REMOTE"]
+        self.spawn_with_task(cloud, CODER, CODER_TYPE, "4")
+        assert self.follow_up(cloud, CODER)
+        assert cloud.sites == [("4", NUMBERS), ("9", NUMBERS)]
 
     @SPELLINGS
     def test_unstamped_is_told_and_not_refused(self, cloud, ns):

@@ -7777,7 +7777,8 @@ def test_begin_clears_a_kept_rounds_tmp_in_the_root_it_holds(tmp_path, capsys, m
 
     monkeypatch.setattr(review_scratch, "clear_tmp", clear_tmp)
     rc, _out, err = run(capsys, *_begin_argv(root, "r02"))
-    assert rc == review_scratch.OK and looked == [[]] and "r01" not in err, err
+    # The message names the root, whose path can itself contain "r01".
+    assert rc == review_scratch.OK and looked == [[]] and "r01" not in err.replace(str(root), ""), err
 
 
 @pytest.mark.parametrize("command", ["sweep", "begin"])
