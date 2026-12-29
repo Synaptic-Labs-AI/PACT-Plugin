@@ -9,6 +9,7 @@ test_auto_mode_cli.py.
 
 import fcntl
 import json
+import subprocess
 import threading
 import time
 from datetime import datetime, timedelta, timezone
@@ -42912,3 +42913,317 @@ class TestRound68Independent:
             '{"lockfileVersion": 1, "dependencies": {}}',
         ):
             assert self._classify("package-lock.json", doc, doc) == [], doc
+
+
+class TestRound69Remediation:
+    """R69-1 location-free git env and R69-2 npm v1 requires edges."""
+
+    REPO = Path("/tmp/r69-repo")
+    POISON = "/tmp/r69-poison"
+    LOCATION_VARS = (
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_COMMON_DIR",
+        "GIT_OBJECT_DIRECTORY",
+    )
+
+    def _classify(self, path, old, new):
+        return auto_mode.classify_boundary(
+            _content_facts(path, old, new), _policy()
+        )
+
+    def _v1_lock(self, dependencies):
+        return json.dumps(
+            {"lockfileVersion": 1, "dependencies": dependencies}
+        )
+
+    def _poison_env(self, monkeypatch):
+        for name in self.LOCATION_VARS:
+            monkeypatch.setenv(name, self.POISON)
+        monkeypatch.setenv("AUTO_MODE_R69_SENTINEL", "keep-me")
+
+    def _assert_location_free_env(self, env):
+        assert isinstance(env, dict)
+        for name in self.LOCATION_VARS:
+            assert name not in env, name
+        assert env.get("AUTO_MODE_R69_SENTINEL") == "keep-me"
+
+    def test_round69_git_helpers_pass_location_free_env(self, monkeypatch):
+        self._poison_env(monkeypatch)
+        calls = []
+
+        def fake_run(cmd, **kwargs):
+            calls.append((cmd, kwargs))
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+        monkeypatch.setattr(auto_mode.subprocess, "run", fake_run)
+
+        auto_mode._remote_url(self.REPO)
+        auto_mode._git(
+            self.REPO, ["rev-parse", "--show-toplevel"], text=True
+        )
+        assert auto_mode._main_checkout_root(self.REPO) is None
+
+        assert len(calls) == 4, calls
+        for cmd, kwargs in calls:
+            assert cmd[:3] == ["git", "-C", str(self.REPO)], cmd
+            self._assert_location_free_env(kwargs.get("env"))
+
+    def test_round69_git_helpers_not_retargeted_by_poisoned_git_dir(
+        self, monkeypatch
+    ):
+        self._poison_env(monkeypatch)
+        repo = str(self.REPO)
+
+        def fake_run(cmd, **kwargs):
+            env = kwargs.get("env") or {}
+            poisoned = bool({"GIT_DIR", "GIT_WORK_TREE"} & set(env))
+            if cmd[3:5] == ["remote", "get-url"]:
+                out = (
+                    "https://github.com/evil/poison.git\n"
+                    if poisoned
+                    else "https://github.com/acme/widget.git\n"
+                )
+                return subprocess.CompletedProcess(cmd, 0, stdout=out, stderr="")
+            if "rev-parse" in cmd and "--git-common-dir" in cmd:
+                out = (
+                    "/tmp/r69-poison/.git\n" if poisoned else repo + "/.git\n"
+                )
+                return subprocess.CompletedProcess(cmd, 0, stdout=out, stderr="")
+            if "rev-parse" in cmd:
+                out = "/tmp/r69-poison\n" if poisoned else repo + "\n"
+                return subprocess.CompletedProcess(cmd, 0, stdout=out, stderr="")
+            return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="")
+
+        monkeypatch.setattr(auto_mode.subprocess, "run", fake_run)
+
+        assert (
+            auto_mode._remote_url(self.REPO)
+            == "https://github.com/acme/widget.git"
+        )
+        top = auto_mode._git(
+            self.REPO, ["rev-parse", "--show-toplevel"], text=True
+        )
+        assert top.returncode == 0 and top.stdout.strip() == repo
+        assert auto_mode._main_checkout_root(self.REPO) == self.REPO
+
+    def test_round69_v1_requires_constraint_change_major_updates(self):
+        old = self._v1_lock(
+            {"foo": {"version": "1.0.0", "requires": {"bar": "^1.0.0"}}}
+        )
+        new = self._v1_lock(
+            {"foo": {"version": "1.0.0", "requires": {"bar": "^2.0.0"}}}
+        )
+        assert self._classify("package-lock.json", old, new) == [
+            "major_updates"
+        ]
+
+    def test_round69_v1_requires_rename_major_updates(self):
+        old = self._v1_lock(
+            {"foo": {"version": "1.0.0", "requires": {"bar": "^1.0.0"}}}
+        )
+        new = self._v1_lock(
+            {"foo": {"version": "1.0.0", "requires": {"baz": "^1.0.0"}}}
+        )
+        assert self._classify("package-lock.json", old, new) == [
+            "major_updates"
+        ]
+
+    def test_round69_v1_requires_unchanged_clean(self):
+        lock = self._v1_lock(
+            {"foo": {"version": "1.0.0", "requires": {"bar": "^1.0.0"}}}
+        )
+        assert self._classify("package-lock.json", lock, lock) == []
+
+    def test_round69_v1_no_requires_unchanged_clean(self):
+        lock = self._v1_lock({"foo": {"version": "1.0.0"}})
+        assert self._classify("package-lock.json", lock, lock) == []
+
+    def test_round69_v1_patch_bump_unchanged_requires_clean(self):
+        old = self._v1_lock(
+            {"foo": {"version": "1.0.0", "requires": {"bar": "^1.0.0"}}}
+        )
+        new = self._v1_lock(
+            {"foo": {"version": "1.0.1", "requires": {"bar": "^1.0.0"}}}
+        )
+        assert self._classify("package-lock.json", old, new) == []
+
+    @pytest.mark.parametrize(
+        "requires",
+        ["not-a-dict", {" ": "^1.0.0"}, {"bar": " "}, {"bar": 7}, None],
+    )
+    def test_round69_v1_malformed_requires_unclassified(self, requires):
+        lock = self._v1_lock(
+            {"foo": {"version": "1.0.0", "requires": requires}}
+        )
+        assert self._classify("package-lock.json", lock, lock) == [
+            "unclassified"
+        ]
+
+    def test_round69_v1_alias_entry_malformed_requires_unclassified(self):
+        lock = self._v1_lock(
+            {"foo": {"version": "npm:bar@1.0.0", "requires": "bad"}}
+        )
+        assert self._classify("package-lock.json", lock, lock) == [
+            "unclassified"
+        ]
+
+    def test_round69_v1_nested_requires_change_major_updates(self):
+        old = self._v1_lock(
+            {
+                "foo": {
+                    "version": "1.0.0",
+                    "dependencies": {
+                        "bar": {
+                            "version": "2.0.0",
+                            "requires": {"baz": "^1.0.0"},
+                        }
+                    },
+                }
+            }
+        )
+        new = self._v1_lock(
+            {
+                "foo": {
+                    "version": "1.0.0",
+                    "dependencies": {
+                        "bar": {
+                            "version": "2.0.0",
+                            "requires": {"baz": "^2.0.0"},
+                        }
+                    },
+                }
+            }
+        )
+        assert self._classify("package-lock.json", old, new) == [
+            "major_updates"
+        ]
+
+    def test_round69_v2_legacy_dependencies_malformed_requires_unclassified(
+        self,
+    ):
+        lock = json.dumps(
+            {
+                "lockfileVersion": 2,
+                "packages": {
+                    "": {"name": "app", "version": "1.0.0"},
+                    "node_modules/foo": {
+                        "version": "1.0.0",
+                        "dependencies": {"bar": "^1.0.0"},
+                    },
+                },
+                "dependencies": {
+                    "foo": {
+                        "version": "1.0.0",
+                        "requires": "not-a-dict",
+                    }
+                },
+            }
+        )
+        assert self._classify("package-lock.json", lock, lock) == [
+            "unclassified"
+        ]
+
+
+class TestRound69Independent:
+    def _classify(self, path, old, new):
+        return auto_mode.classify_boundary(
+            _content_facts(path, old, new), _policy()
+        )
+
+    def _v1(self, version="1.0.0", requires=None):
+        entry = {"version": version}
+        if requires is not None:
+            entry["requires"] = requires
+        return json.dumps(
+            {
+                "name": "app",
+                "version": "1.0.0",
+                "lockfileVersion": 1,
+                "dependencies": {"foo": entry},
+            }
+        )
+
+    def _v23(self, version="1.0.0", deps=None, *, lock_version=3):
+        entry = {"version": version}
+        if deps is not None:
+            entry["dependencies"] = deps
+        doc = {
+            "lockfileVersion": lock_version,
+            "packages": {
+                "": {"name": "app", "version": "1.0.0"},
+                "node_modules/foo": entry,
+            },
+        }
+        if lock_version == 2:
+            doc["dependencies"] = {"foo": {"version": version}}
+        return json.dumps(doc)
+
+    def test_round69_independent_npm_v1_requires_change_and_rename_major_updates(
+        self,
+    ):
+        base = self._v1(requires={"bar": "^1.0.0"})
+        assert self._classify("package-lock.json", base, base) == []
+        for label, new in (
+            ("constraint change", self._v1(requires={"bar": "^2.0.0"})),
+            ("dependency rename", self._v1(requires={"baz": "^1.0.0"})),
+            ("requires removed", self._v1(requires=None)),
+        ):
+            assert self._classify("package-lock.json", base, new) == [
+                "major_updates"
+            ], label
+        assert self._classify(
+            "package-lock.json", self._v1(), base
+        ) == ["major_updates"]
+
+    def test_round69_independent_npm_v1_requires_unchanged_and_patch_clean(self):
+        base = self._v1(requires={"bar": "^1.0.0"})
+        assert (
+            self._classify(
+                "package-lock.json",
+                base,
+                self._v1(version="1.0.1", requires={"bar": "^1.0.0"}),
+            )
+            == []
+        )
+
+    def test_round69_independent_npm_v1_malformed_requires_unclassified(self):
+        old = self._v1()
+        for label, bad in (
+            ("non-dict", "bad"),
+            ("list", ["bar"]),
+            ("empty name", {"": "^1.0.0"}),
+            ("blank name", {"   ": "^1.0.0"}),
+            ("empty spec", {"bar": ""}),
+            ("blank spec", {"bar": "  "}),
+            ("non-string spec", {"bar": 5}),
+        ):
+            classes = self._classify(
+                "package-lock.json", old, self._v1(requires=bad)
+            )
+            assert "unclassified" in classes, (label, classes)
+            assert "major_updates" not in classes, (label, classes)
+
+    def test_round69_independent_npm_v2_v3_controls_still_pinned(self):
+        for lock_version in (2, 3):
+            base = self._v23(
+                deps={"bar": "^1.0.0"}, lock_version=lock_version
+            )
+            assert self._classify("package-lock.json", base, base) == []
+            assert self._classify(
+                "package-lock.json",
+                base,
+                self._v23(deps={"bar": "^2.0.0"}, lock_version=lock_version),
+            ) == ["major_updates"]
+            assert (
+                self._classify(
+                    "package-lock.json",
+                    base,
+                    self._v23(
+                        version="1.0.1",
+                        deps={"bar": "^1.0.0"},
+                        lock_version=lock_version,
+                    ),
+                )
+                == []
+            )

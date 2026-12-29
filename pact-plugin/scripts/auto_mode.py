@@ -91,6 +91,7 @@ if str(_HOOKS_DIR) not in sys.path:
     sys.path.append(str(_HOOKS_DIR))
 
 from shared.paths import get_auto_mode_dir  # noqa: E402
+from shared.project_scope import git_env_without_location  # noqa: E402
 
 CANONICAL_MOTIONS = ("main-red", "bugs", "security", "backlog", "stack", "climb", "create")
 LEASE_TTL_SECONDS = 3 * 60 * 60
@@ -662,6 +663,7 @@ def _remote_url(repo: Path) -> str:
             encoding="utf-8",
             errors="replace",
             timeout=15,
+            env=git_env_without_location(),
         )
     except (subprocess.TimeoutExpired, OSError):
         return ""
@@ -731,7 +733,7 @@ def _git(repo: Path, args, *, code: str = "ref_unreadable", timeout: int = 60, t
         kwargs["encoding"] = "utf-8"
         kwargs["errors"] = "replace"
     try:
-        return subprocess.run(cmd, **kwargs)
+        return subprocess.run(cmd, env=git_env_without_location(), **kwargs)
     except subprocess.TimeoutExpired:
         raise FactError(code, f"git {' '.join(args)} timed out after {timeout}s")
     except (FileNotFoundError, OSError) as exc:
@@ -8074,6 +8076,24 @@ def _parse_npm_lock_content(text: str, *, prior=None):
                 if not isinstance(name, str) or not isinstance(entry, dict):
                     bad = True
                     continue
+                requires_edges: list[tuple[str, str]] = []
+                if "requires" in entry:
+                    requires = entry.get("requires")
+                    if not isinstance(requires, dict):
+                        bad = True
+                    else:
+                        for dep_name, spec in requires.items():
+                            if (
+                                not isinstance(dep_name, str)
+                                or not dep_name.strip()
+                                or not isinstance(spec, str)
+                                or not spec.strip()
+                            ):
+                                bad = True
+                                continue
+                            requires_edges.append(
+                                (dep_name.strip().lower(), spec.strip())
+                            )
                 if "version" not in entry:
                     bad = True
                 else:
@@ -8098,6 +8118,17 @@ def _parse_npm_lock_content(text: str, *, prior=None):
                             dependencies_pairs.setdefault(
                                 pair_name, []
                             ).append(parsed)
+                            if parsed is not None:
+                                dependencies_pairs.record_package(
+                                    pair_name, parsed
+                                )
+                                for dependency, constraint in requires_edges:
+                                    dependencies_pairs.record_package_edge(
+                                        pair_name,
+                                        parsed,
+                                        dependency,
+                                        constraint,
+                                    )
                             resolved = entry.get("resolved")
                             if resolved is not None and not isinstance(
                                 resolved, str
@@ -14109,6 +14140,7 @@ def _main_checkout_root(repo: Path) -> Path | None:
             encoding="utf-8",
             errors="replace",
             timeout=30,
+            env=git_env_without_location(),
         )
         common = proc.stdout.strip() if proc.returncode == 0 else ""
         if not common:
@@ -14119,6 +14151,7 @@ def _main_checkout_root(repo: Path) -> Path | None:
                 encoding="utf-8",
                 errors="replace",
                 timeout=30,
+                env=git_env_without_location(),
             )
             common = proc.stdout.strip() if proc.returncode == 0 else ""
             if common and not os.path.isabs(common):
