@@ -118,6 +118,25 @@ class TestPeerInject:
         assert "architect" not in result
         assert result.endswith(_COMPLETION_AUTHORITY_NOTE)
 
+    @pytest.mark.parametrize("own", ["pact-architect", "PACT:pact-architect"])
+    @pytest.mark.parametrize("stored", ["pact-architect", "PACT:pact-architect"])
+    def test_type_fallback_ignores_the_namespace(self, tmp_path, own, stored):
+        from peer_inject import get_peer_context
+
+        team_dir = tmp_path / "teams" / "pact-test"
+        team_dir.mkdir(parents=True)
+        (team_dir / "config.json").write_text(json.dumps({"members": [
+            {"name": "self-agent", "agentType": stored},
+            {"name": "backend-coder", "agentType": "PACT:pact-backend-coder"},
+            {"name": "typeless", "agentType": None},
+        ]}))
+
+        result = get_peer_context(
+            agent_type=own, team_name="pact-test", teams_dir=str(tmp_path / "teams"))
+
+        assert "self-agent" not in result
+        assert "backend-coder" in result and "typeless" in result
+
     def test_returns_none_when_no_team_config(self, tmp_path):
         from peer_inject import get_peer_context
 

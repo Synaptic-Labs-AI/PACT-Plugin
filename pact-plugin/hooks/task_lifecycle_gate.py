@@ -359,7 +359,8 @@ except BaseException as _module_load_error:  # noqa: BLE001 — fail-closed catc
 # is_self_complete_exempt(task, team_name) in shared.intentional_wait
 # (the SSOT). The predicate keys on team-config agentType (NOT owner
 # name) — secretaries spawned under any name reach the carve-out as
-# long as the team-config records agentType=pact-secretary. team_name
+# long as the team-config records agentType=pact-secretary, with or
+# without the `PACT:` prefix. team_name
 # is resolved via pact_context at the call site below. The dispatch_gate
 # RESERVED_NAMES set still reserves the `secretary`/`pact-secretary`
 # literals as a defense-in-depth name perimeter — see
@@ -1661,40 +1662,6 @@ def _is_non_lead_frame(input_data: dict) -> bool:
     )
 
 
-def _owner_resolves_to_lead(owner: str, team_name: str) -> bool:
-    """True iff this owner resolves through team config to a LEAD agentType
-    (``shared.pact_context.LEAD_AGENT_TYPES`` is the SSOT), so a lead-owned
-    task never qualifies as a watch target at either arm-supply shape.
-
-    Why this exists beside ``is_pact_specialist_owner``: the registry check
-    that predicate composes admits ANY ``agents/pact-*.md`` definition —
-    including the orchestrator a lead member resolves to — so it returns
-    True for the bare lead name, and a lead-owned pending parent would
-    pass qualification at both shapes (measured live). The
-    specialist leg answers "is this owner a pact-* agent"; this one answers
-    "is this owner THE lead", and a watch target needs the first WITHOUT the
-    second. Fail-closed to False on every unresolvable path (empty inputs,
-    missing/malformed config, member-not-found, non-string agentType, any
-    unexpected exception): an owner that does not positively resolve to a
-    lead agentType is not a lead, and the specialist leg beside this one
-    fail-closes the same way."""
-    if not isinstance(owner, str) or not owner:
-        return False
-    if not isinstance(team_name, str) or not team_name:
-        return False
-    try:
-        for member in pact_context.iter_team_members(team_name):
-            if member.get("name") == owner:
-                agent_type = member.get("agentType")
-                return (
-                    isinstance(agent_type, str)
-                    and agent_type in pact_context.LEAD_AGENT_TYPES
-                )
-        return False
-    except Exception:
-        return False
-
-
 def _norm_ids(*sources: object) -> list:
     """The normalised, de-duplicated ids named by each list in sources, in
     order. Non-list sources and entries that name no task are dropped
@@ -1771,7 +1738,6 @@ def _handoff_ready(
         and isinstance(owner, str)
         and bool(owner.strip())
         and is_pact_specialist_owner(owner, member_team)
-        and not _owner_resolves_to_lead(owner, member_team)
         and not _secretary_owned(owner, member_team)
         and not _open_blockers(
             record, store_team, added, done, unreadable, task_id, self_blocked

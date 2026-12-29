@@ -78,6 +78,8 @@ def _seed_team_config(tmp_path, monkeypatch, team, members=None):
     agents_dir.mkdir(parents=True, exist_ok=True)
     for m in members:
         at = m.get("agentType", "")
+        if isinstance(at, str):
+            at = at.removeprefix("PACT:")
         if isinstance(at, str) and at.startswith("pact-"):
             (agents_dir / f"{at}.md").write_text(
                 f"---\nname: {at}\n---\n", encoding="utf-8",
@@ -987,6 +989,75 @@ class TestIsPactSpecialistOwner:
 
         monkeypatch.setattr(ctx_module, "iter_team_members", _raise)
         assert is_pact_specialist_owner("backend-coder", TEAM) is False
+
+
+_BOTH_SPELLINGS = pytest.mark.parametrize("prefix", ["", "PACT:"], ids=["bare", "prefixed"])
+
+
+class TestBothSpellingsOfTheMemberType:
+    """The platform stores a member's type as the lead typed it, so the config
+    may say `pact-backend-coder` or `PACT:pact-backend-coder`. Both must give
+    the same answer, in the helper and in the deny decision."""
+
+    @staticmethod
+    def _members(prefix):
+        return [
+            {"name": "backend-coder", "agentType": prefix + "pact-backend-coder"},
+            {"name": "secretary", "agentType": prefix + "pact-secretary"},
+            {"name": "boss", "agentType": prefix + "pact-orchestrator"},
+        ]
+
+    @_BOTH_SPELLINGS
+    @pytest.mark.parametrize("owner,expected", [
+        ("backend-coder", True), ("secretary", True), ("boss", False),
+    ])
+    def test_helper(self, tmp_path, monkeypatch, prefix, owner, expected):
+        _seed_team_config(tmp_path, monkeypatch, TEAM, self._members(prefix))
+        from shared.dispatch_helpers import is_pact_specialist_owner
+        assert is_pact_specialist_owner(owner, TEAM) is expected
+
+    @pytest.mark.parametrize("agent_type", [
+        "OTHER:pact-backend-coder", "pact:pact-backend-coder",
+        "PACT:pact-unregistered", "PACT:", "", None, 7,
+    ])
+    def test_helper_rejects_every_other_spelling(self, tmp_path, monkeypatch, agent_type):
+        _seed_team_config(tmp_path, monkeypatch, TEAM, [
+            {"name": "coder", "agentType": agent_type},
+            {"name": "control", "agentType": "PACT:pact-backend-coder"},
+        ])
+        # The seeder registers every member type; this one must stay unregistered.
+        (tmp_path / "plugin" / "agents" / "pact-unregistered.md").unlink(missing_ok=True)
+        from shared.dispatch_helpers import is_pact_specialist_owner
+        assert is_pact_specialist_owner("coder", TEAM) is False
+        assert is_pact_specialist_owner("control", TEAM) is True
+
+    @_BOTH_SPELLINGS
+    @pytest.mark.parametrize("owner,denied", [
+        ("backend-coder", True), ("secretary", False), ("boss", False), ("ghost", False),
+    ])
+    def test_unstamped_wiring_write(
+        self, tmp_path, monkeypatch, pact_context, prefix, owner, denied,
+    ):
+        _ctx(pact_context, monkeypatch, tmp_path)
+        _seed_team_config(tmp_path, monkeypatch, TEAM, self._members(prefix))
+        _seed_task(tmp_path, TEAM, "42", subject="impl foo", metadata={})
+        advisory = gate._evaluate_dispatch_variety(_wiring_update("42", owner=owner))
+        assert (advisory is not None) is denied
+
+    @pytest.mark.parametrize("subject,metadata,update", [
+        ("impl foo", {"variety": _variety(8)}, {}),
+        ("x: TEACHBACK for foo", {}, {}),
+        ("impl foo", {"completion_type": "signal", "type": "blocker"}, {}),
+        ("impl foo", {}, {"add_blocked_by": None}),
+        ("impl foo", {}, {"agent_type": TEAMMATE}),
+    ], ids=["stamped", "teachback", "signal", "owner-only", "teammate-frame"])
+    def test_each_condition_alone_lifts_the_prefixed_deny(
+        self, tmp_path, monkeypatch, pact_context, subject, metadata, update,
+    ):
+        _ctx(pact_context, monkeypatch, tmp_path)
+        _seed_team_config(tmp_path, monkeypatch, TEAM, self._members("PACT:"))
+        _seed_task(tmp_path, TEAM, "42", subject=subject, metadata=metadata)
+        assert gate._evaluate_dispatch_variety(_wiring_update("42", **update)) is None
 
 
 # =============================================================================

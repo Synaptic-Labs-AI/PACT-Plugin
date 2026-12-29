@@ -498,9 +498,10 @@ def _evaluate_dispatch_variety(input_data: dict) -> str | None:
     # real owners are bare names, so the old prefix check was always False (the
     # gate was dead-on-arrival). is_pact_specialist_owner fail-CLOSES to False on
     # any unresolvable path → this gate fail-OPENS (return None), never strands.
+    # The config's agentType counts with or without the `PACT:` prefix.
     # SOLO_EXEMPT agents (general-purpose/Explore/Plan) have non-pact agentTypes
-    # → excluded here naturally; the secretary (pact-secretary) PASSES this check
-    # and is suppressed by the is_self_complete_exempt carve-out below.
+    # → excluded here naturally, and the lead is excluded by type; the secretary
+    # (pact-secretary) PASSES this check and is suppressed by the is_self_complete_exempt carve-out below.
     if not is_pact_specialist_owner(owner, team_name):
         return None  # owner does not resolve to a pact specialist → not a dispatch
 

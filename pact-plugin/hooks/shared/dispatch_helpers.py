@@ -6,8 +6,11 @@ Summary: Shared helpers for #662 dispatch_gate.py and task_lifecycle_gate.py.
 Exposes:
   - is_registered_pact_specialist(subagent_type) — registry check (one
     of the dispatch_gate rules; rejects unregistered pact-* spawns)
+  - is_dispatchable_specialist_type(raw) — a registered specialist type, bare
+    or ``PACT:``-prefixed, that is not the lead's
   - is_pact_specialist_owner(owner, team_name) — bare-owner → team-config
-    agentType → registry resolution (one leg of the dispatch recognition)
+    agentType → registry resolution (one leg of the dispatch recognition);
+    False for the lead
   - is_owner_bearing_write(tool_input) — pure structural recognition of an
     owner-BEARING TaskUpdate's SHAPE (the dispatch_site population's
     membership leg; broader than the composite wiring shape, because live
@@ -153,21 +156,35 @@ def is_registered_pact_specialist(
     return subagent_type in registry
 
 
+def is_dispatchable_specialist_type(raw: object) -> bool:
+    """True iff ``raw``, with or without one leading ``PACT:``, is a registered
+    pact specialist other than the lead.
+
+    The registry globs ``agents/pact-*.md``, which includes the orchestrator,
+    so the lead is excluded here: work the lead owns is not a dispatch.
+    """
+    if not isinstance(raw, str):
+        return False
+    agent_type = pact_context.strip_pact_namespace(raw)
+    return (
+        agent_type not in pact_context.LEAD_AGENT_TYPES
+        and is_registered_pact_specialist(agent_type)
+    )
+
+
 def is_pact_specialist_owner(
     owner: str, team_name: str, teams_dir: str | None = None
 ) -> bool:
     """True iff ``owner`` names a team member whose agentType is a registered
-    pact specialist (``agents/pact-*.md``).
+    pact specialist (``agents/pact-*.md``) and not the lead.
 
     Real task owners are BARE specialist names (``backend-coder``,
-    ``test-engineer``), NOT ``pact-``-prefixed — ``pact-*`` is the team-config
-    agentType, never the owner. So identifying "this owner is a pact specialist
-    teammate" requires resolving the bare owner through team config to its
-    agentType (the SAME owner→member→agentType resolution
-    ``intentional_wait._is_exempt_agent_type`` uses), then checking registry
-    membership. Composes the two existing primitives — ``iter_team_members`` (the
-    resolution SSOT) + ``is_registered_pact_specialist`` (the registry check) —
-    rather than duplicating either.
+    ``test-engineer``), NOT ``pact-``-prefixed — ``pact-*`` (or ``PACT:pact-*``)
+    is the team-config agentType, never the owner. So identifying "this owner is
+    a pact specialist teammate" requires resolving the bare owner through team
+    config to its agentType (``pact_context.member_agent_type``, which
+    ``intentional_wait._is_exempt_agent_type`` also uses), then checking it with
+    ``is_dispatchable_specialist_type``.
 
     Fail-CLOSED to ``False`` on every unresolvable path (empty owner/team_name,
     missing/malformed config, member-not-found, missing/non-str agentType, OR
@@ -186,14 +203,9 @@ def is_pact_specialist_owner(
     if not isinstance(team_name, str) or not team_name:
         return False
     try:
-        for member in pact_context.iter_team_members(team_name, teams_dir):
-            if member.get("name") == owner:
-                agent_type = member.get("agentType")
-                return (
-                    isinstance(agent_type, str)
-                    and is_registered_pact_specialist(agent_type)
-                )
-        return False
+        return is_dispatchable_specialist_type(
+            pact_context.member_agent_type(team_name, owner, teams_dir)
+        )
     except Exception:
         return False  # fail-closed → gate fail-OPEN (never strands a dispatch)
 
@@ -314,8 +326,9 @@ def is_owner_wiring_shape(tool_input: dict) -> bool:
     broader ``is_owner_bearing_write`` above.
 
     Owners are BARE names (``backend-coder``), never ``pact-``-prefixed —
-    ``pact-*`` is the team-config agentType. This function deliberately does no
-    name-shape test at all; ``is_pact_specialist_owner`` owns that resolution.
+    ``pact-*`` or ``PACT:pact-*`` is the team-config agentType. This function
+    deliberately does no name-shape test at all; ``is_pact_specialist_owner``
+    owns that resolution.
 
     Pure function: no FS, no I/O, never raises. Non-dict input → False.
     Composes ``is_owner_bearing_write`` so the owner half of the test is

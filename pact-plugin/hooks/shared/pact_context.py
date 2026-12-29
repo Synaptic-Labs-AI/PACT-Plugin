@@ -2452,6 +2452,33 @@ def iter_team_members(
     return [m for m in members if isinstance(m, dict)]
 
 
+def member_agent_type(
+    team_name: str,
+    name: str,
+    teams_dir: str | None = None,
+) -> str | None:
+    """The type of the first member called ``name``, without one leading
+    ``PACT:``; None when there is no such member or it has no usable type.
+
+    The config stores the type as the lead typed it at the spawn, so both
+    ``pact-*`` and ``PACT:pact-*`` occur. Compare a member's type through this
+    function. ``iter_team_members`` keeps the raw spelling for callers that
+    need it.
+
+    Does not catch: a RuntimeError from ``Path.home()`` passes through
+    ``iter_team_members``, and each caller has its own answer for it.
+    """
+    if not isinstance(name, str) or not name:
+        return None
+    for member in iter_team_members(team_name, teams_dir):
+        if member.get("name") == name:
+            agent_type = member.get("agentType")
+            if not isinstance(agent_type, str):
+                return None
+            return strip_pact_namespace(agent_type) or None
+    return None
+
+
 def _lookup_agent_in_team_config(
     agent_id: str,
     team_name: str,

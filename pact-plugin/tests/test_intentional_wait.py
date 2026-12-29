@@ -1019,6 +1019,25 @@ class TestIsTeachbackExempt:
         assert is_teachback_exempt(123, "test-team", teams_dir) is False  # type: ignore[arg-type]
 
 
+class TestBothSpellingsOfTheMemberType:
+    """The config stores the type as the lead typed it: bare or `PACT:`-prefixed."""
+
+    @pytest.mark.parametrize("agent_type,expected", [
+        ("pact-secretary", True),
+        ("PACT:pact-secretary", True),
+        ("PACT:PACT:pact-secretary", False),
+        ("OTHER:pact-secretary", False),
+        ("PACT:pact-backend-coder", False),
+        ("PACT:pact-orchestrator", False),
+    ])
+    def test_both_exemption_lookups(self, teams_dir, agent_type, expected):
+        from shared.intentional_wait import _is_exempt_agent_type, is_teachback_exempt
+
+        _write_team_config(teams_dir, "test-team", [{"name": "s", "agentType": agent_type}])
+        assert _is_exempt_agent_type("s", "test-team", teams_dir) is expected
+        assert is_teachback_exempt("s", "test-team", teams_dir) is expected
+
+
 class TestKnownReasonsLiteralRegressionGuard:
     """Pin the exact set of known reasons. Any silent removal/rename must fail loudly.
 
