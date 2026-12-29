@@ -383,12 +383,13 @@ def extract_dispatch_coverage(
 
 
 def _latest_snapshot_by_task(
-    snapshot_events: list[dict], team: object = None
+    snapshot_events: list[dict], team: object = None, own_team_only: bool = False
 ) -> dict[str, dict]:
     """Index `task_metadata_snapshot` events by task id, keeping the LATEST.
 
     With `team`, a snapshot that names another team is skipped: one journal can
-    hold two teams with the same task id. A snapshot without a team counts.
+    hold two teams with the same task id. A snapshot without a team counts,
+    unless `own_team_only` asks for snapshots that name `team`.
 
     LATEST means the greatest PARSED instant. On an equal instant the LATER
     element in list order wins, which is why the compare is `>=`. Journal
@@ -419,6 +420,8 @@ def _latest_snapshot_by_task(
         if task_id is None:
             continue
         named = event.get("team")
+        if own_team_only and not (team and named):
+            continue
         if team and named and str(named).lower() != str(team).lower():
             continue
         ts = event.get("ts")
@@ -752,7 +755,9 @@ def extract_final_dispatch_coverage(
     MAKE.** The loop iterates `dispatch_site_events`, so two events for the
     same task contribute its final value TWICE and can count twice in
     `superseded`. Two teams in one journal can each have an event with the same
-    task id: those are two dispatches, and each takes its own team's snapshot.
+    task id: those are two dispatches. For such an id only a snapshot that names
+    the dispatch's own team is used, and no `variety_assessed` event, because
+    that one names no team; without a snapshot the dispatch keeps its own total.
     What prevents two events for one task is NOT here: `_emit_dispatch_site` in
     `hooks/task_lifecycle_gate.py` takes an O_EXCL marker claim on
     `(team_name, task_id)` at step 7 of its ladder, so a repeated
@@ -782,6 +787,13 @@ def extract_final_dispatch_coverage(
         dispatch_assessed_events
     )
 
+    teams_by_task: dict[str, set[str]] = {}
+    for event in dispatch_site_events:
+        if isinstance(event, dict) and event.get("team"):
+            teams_by_task.setdefault(str(event.get("task_id")), set()).add(
+                str(event["team"]).lower()
+            )
+
     variety_totals: list[int] = []
     malformed: list[dict] = []
     fallback_used = 0
@@ -809,8 +821,9 @@ def extract_final_dispatch_coverage(
             site_vector = _dimension_vector(site_variety)
             task_id = event.get("task_id")
             if task_id is not None:
+                shared_id = len(teams_by_task.get(str(task_id), ())) > 1
                 snapshot = _latest_snapshot_by_task(
-                    snapshot_events, event.get("team")
+                    snapshot_events, event.get("team"), own_team_only=shared_id
                 ).get(str(task_id))
                 if snapshot is not None:
                     metadata = snapshot.get("metadata")
@@ -824,7 +837,7 @@ def extract_final_dispatch_coverage(
                     )
                     snapshot_vector = _dimension_vector(snapshot_variety)
                 assessed = latest_dispatch_assessed.get(str(task_id))
-                if assessed is not None:
+                if assessed is not None and not shared_id:
                     assessed_value = resolve_variety_total(
                         assessed.get("variety")
                     )

@@ -34,6 +34,8 @@ from typing import NamedTuple
 import pytest
 from helpers import CHILD_PYTHON
 
+from shared.variety_divergence import extract_final_dispatch_coverage
+
 PLUGIN = Path(__file__).resolve().parent.parent
 HOOKS = PLUGIN / "hooks"
 
@@ -822,6 +824,37 @@ class TestATaskThatIsNotInTheStore:
         assert written.sites == [("4", NUMBERS)]
 
 
+class TestTheResponseToTheWrite:
+    @pytest.fixture(params=[{"owner": CODER}, {"status": "in_progress"}],
+                    ids=["owner-write", "claim"])
+    def answered(self, request, world):
+        """The post event of a write for an unstamped task, with a given response."""
+        world.join(CODER, CODER_TYPE)
+        world.task("4", owner=CODER)
+
+        def write(response):
+            world.fire("PostToolUse", "TaskUpdate", {"taskId": "4", **request.param}, response)
+            return world.recorded, len(world.advice)
+        return write
+
+    @pytest.mark.parametrize("failure", [
+        pytest.param({"success": False, "taskId": "4", "error": "x"}, id="success-false"),
+        pytest.param("Error: the task could not be updated", id="error-text"),
+    ])
+    def test_a_failed_write_is_no_dispatch(self, answered, failure):
+        assert answered(failure) == ([], 0)
+        assert answered({"success": True, "taskId": "4"}) == (["4"], 1)
+
+    @pytest.mark.parametrize("response", [
+        pytest.param({"success": True, "taskId": "4", "updatedFields": ["owner"]}, id="normal"),
+        pytest.param(None, id="missing"),
+        pytest.param({}, id="empty-object"),
+        pytest.param({"status": "of-the-future"}, id="unknown"),
+    ])
+    def test_any_other_response_is_recorded(self, answered, response):
+        assert answered(response) == (["4"], 1)
+
+
 class TestAKilledRecorder:
     """The recorder holds a lock on its marker until its row is written. A killed
     one leaves the marker pending and not locked."""
@@ -969,6 +1002,26 @@ class TestAResumedSessionWithTwoStores:
         assert resumed.sites == []
         resumed.update("9", status="in_progress")
         assert resumed.recorded == ["9"]
+
+    def test_the_wrap_up_keeps_two_tasks_with_one_id_apart(self, owned):
+        """A snapshot names no team while both task folders exist."""
+        owned.spawned()
+        owned.update("4", status="completed")
+        new = "session-cccc1111"
+        for kind in ("teams", "tasks"):
+            (owned.config / kind / new).mkdir()
+        (owned.team / "config.json").rename(owned.config / "teams" / new / "config.json")
+        owned.store = owned.config / "tasks" / new
+        late = {**STAMP, "novelty": 3, "scope": 3, "uncertainty": 3, "risk": 3, "total": 12}
+        owned.create("4", metadata={"variety": late})
+        owned.update("4", owner=CODER)
+        owned.spawned()
+        sites, snapshots = owned.rows("dispatch_site"), owned.rows("task_metadata_snapshot")
+        assert [row["team"] for row in sites] == [TEAM, new]
+        assert [row.get("team") for row in snapshots] == [TEAM, None]
+        result = extract_final_dispatch_coverage(sites, snapshots)
+        assert result["variety_totals"] == [8, 12]
+        assert result["superseded"] == 0
 
     def test_a_context_without_a_team_records_nothing(self, world):
         """PACT refuses to guess a team there, though a config names this session."""

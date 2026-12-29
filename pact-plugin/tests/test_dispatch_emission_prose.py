@@ -246,8 +246,9 @@ class TestPopulationAndAuditorWording:
         "is listed in the team config as a non-exempt pact specialist: "
         "`PACT_DISPATCH_VARIETY_MODE` defaults to `deny`, and `warn` or "
         "`shadow` opts a consumer DOWN. A first dispatch, whose owner is "
-        "listed only after the spawn, and an owner-only write are never "
-        "refused, and neither is a stamp that resolves to a total but is "
+        "listed only after the spawn, an owner-only write, and any write in "
+        "a resumed session whose context still names the old team while both "
+        "teams have a task folder are never refused, and neither is a stamp that resolves to a total but is "
         "otherwise invalid: in each case a missing or invalid stamp is "
         "reported to you in a non-blocking advisory when your own "
         "spawn or write records the dispatch; a teammate's write or claim "
@@ -318,10 +319,9 @@ class TestPopulationAndAuditorWording:
             if lead_in in line
         ]
         assert tails == [
-            " Stamp it before the wiring write below: that write refuses a "
-            "missing stamp for a teammate listed in the team config, and for "
-            "any other teammate the missing stamp is reported when the "
-            "dispatch is recorded."
+            " Stamp it before the wiring write below: a missing stamp is "
+            "refused at that write or, where that write is not checked, "
+            "reported when the dispatch is recorded."
         ] * steps
 
     @pytest.mark.parametrize("name", ["README.md", "reference/config.md"])
@@ -334,9 +334,10 @@ class TestPopulationAndAuditorWording:
         assert (
             ": a dispatch-wiring `TaskUpdate` whose Task B carries no "
             "resolvable `metadata.variety` is blocked when its owner is "
-            "listed in the team config as a non-exempt pact specialist. A "
-            "first dispatch, whose owner is listed only after the spawn, is "
-            "never blocked; a missing or invalid stamp on it gets an advisory. "
+            "listed in the team config as a non-exempt pact specialist. Where "
+            "that write is not checked, as on a first dispatch, whose owner is "
+            "listed only after the spawn, nothing is blocked; a missing or "
+            "invalid stamp gets an advisory. "
         ) in rows[0]
         assert "(nothing is blocked; a missing or invalid stamp is reported in an advisory" in rows[0]
         assert ", and a write that `deny` would refuse can give two)" in rows[0]

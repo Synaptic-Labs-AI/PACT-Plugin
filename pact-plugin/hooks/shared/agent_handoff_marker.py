@@ -871,7 +871,10 @@ def claim_pending(
 def _take_over_pending(dir_fd: int, filename: str, recorded: Callable[[], bool]) -> int | None:
     """The locked marker of a dead claim, now this process's; None on any error."""
     try:
-        fd = os.open(filename, os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), dir_fd=dir_fd)
+        # POSIX leaves O_RDWR on a named pipe undefined: O_NONBLOCK keeps the open from
+        # waiting, S_ISREG below refuses the pipe.
+        fd = os.open(filename, os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+                     | getattr(os, "O_NONBLOCK", 0), dir_fd=dir_fd)
     except OSError:
         return None
     try:

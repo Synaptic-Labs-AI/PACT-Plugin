@@ -1130,9 +1130,15 @@ def _record_written_dispatch(
 ) -> list[tuple[str, str]]:
     """Record the dispatch a TaskUpdate witnesses, by its owner or by its claim.
     Returns its missing-stamp advisory. A task that is not in the store is no
-    dispatch: its row would claim the id for a later task. Hermetic: never raises.
+    dispatch: its row would claim the id for a later task. Nor is a failed write:
+    its response is an error text or says ``success: false``. Hermetic: never raises.
     """
     try:
+        response = input_data.get("tool_response")
+        if isinstance(response, str) or (
+            isinstance(response, dict) and response.get("success") is False
+        ):
+            return []
         if not team_name:
             team_name = _dispatch_store(input_data)
             if not team_name:
