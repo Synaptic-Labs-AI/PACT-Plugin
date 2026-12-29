@@ -26,10 +26,11 @@ Counter-tests, measured by source-only mutation in a scratch copy
   the dispatch denial: an empty detail -> 1 failed (each part of the
     explanation is asserted on its own); no bare-sentence fallback ->
     1 failed; the diagnosis on a team whose config exists -> 1 failed
-  the cloud rule (23 cases): drop it -> 4 failed; its team-name check ->
+  the cloud rule (25 cases): drop it -> 4 failed; its team-name check ->
     2 failed; its roster check -> 3 failed; accept an intent alone ->
-    1 failed; let it outrank matching teams -> 1 failed; drop the denial's
-    use of it -> 1 failed
+    1 failed; let it outrank matching teams -> 2 failed; answer yes on an
+    error -> 1 failed; drop the denial's use of it -> 1 failed; use it there
+    without checking that nothing is left to explain -> 1 failed
 """
 
 import io
@@ -321,6 +322,28 @@ def test_two_matching_teams_are_still_reported_in_a_cloud_session(
     reset_context_module()
     ctx_module.init({"session_id": OLD_SID})
     assert ctx_module.describe_team_alignment().state == "ambiguous"
+
+
+def test_a_cloud_denial_still_explains_two_matching_teams(tmp_path, monkeypatch):
+    """The denial stays plain only when there is nothing to explain."""
+    world = _cloud_world(tmp_path, monkeypatch, live_team=NEW_TEAM,
+                         second_corroborated=True)
+    reason = _deny_reason(monkeypatch, world)
+    head = reason[:reason.find("KNOWN CAUSES")]
+    assert "no Task assigned" in reason
+    assert _NO_CONFIG in head
+    assert NEW_TEAM in head and SECOND_TEAM in head
+
+
+def test_a_roster_read_that_fails_keeps_the_cloud_notice(tmp_path, monkeypatch):
+    from shared import cloud_roster
+    world = _cloud_world(tmp_path, monkeypatch)
+
+    def fail(*_args, **_kwargs):
+        raise OSError("unreadable")
+
+    monkeypatch.setattr(cloud_roster, "load_roster", fail)
+    assert _NO_CONFIG in _session_start_context(monkeypatch, world)
 
 
 @pytest.mark.parametrize("records,said", [(("intent", "bind"), False), ((), True)])
