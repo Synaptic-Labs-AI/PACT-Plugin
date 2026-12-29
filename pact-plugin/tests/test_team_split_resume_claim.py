@@ -37,6 +37,7 @@ import pytest
 
 from fixtures.role_frames import captured_compaction_lead_sessionstart
 from fixtures.team_split import (
+    NEW_SID,
     NEW_TEAM,
     OLD_SID,
     OLD_TEAM,
@@ -47,6 +48,7 @@ from fixtures.team_split import (
     run_hook,
     saved_team_name,
     split_world,
+    write_task,
 )
 
 import session_init
@@ -262,6 +264,46 @@ def test_only_the_own_sessions_tasks_are_read_from_a_folder_of_another_name(
     found = own or folder == OLD_TEAM
     assert _claimed_ids(context) == ({"202", "215"} if found else set())
     assert (f"in `tasks/{folder}/`" in context) is found
+
+
+@pytest.mark.parametrize("cloud, live_lead, holding", [
+    (False, NEW_SID, [OLD_SID]),
+    (False, OLD_SID, [OLD_SID]),
+    (True, None, [OLD_SID]),
+    (False, NEW_SID, [NEW_TEAM]),
+    (False, NEW_SID, [OLD_TEAM, NEW_TEAM]),
+    (False, NEW_SID, [OLD_TEAM, NEW_TEAM, OLD_SID]),
+], ids=["replaced-team-id-folder", "own-lead-id-folder", "cloud-id-folder", "current-team-folder",
+        "saved-and-current", "all-three"])
+def test_a_resume_that_moves_the_record_names_each_own_folder_with_work(
+        tmp_path, monkeypatch, cloud, live_lead, holding):
+    """The launch moves the record off the saved team. The session's tasks can
+    sit in the saved team's folder, the current team's or the session id's:
+    each one that holds in-progress tasks is named with its own ids."""
+    if cloud:
+        monkeypatch.setenv("CLAUDE_CODE_REMOTE", "true")
+    world = split_world(tmp_path, monkeypatch, saved_team=OLD_TEAM, claude_md=True,
+                        live_team=NEW_TEAM if live_lead else None, live_lead_sid=live_lead,
+                        foreign="foreign-cwd", foreign_tasks=_IN_FLIGHT)
+    for n, folder in enumerate(holding):
+        (world.tasks / folder).mkdir(exist_ok=True)
+        write_task(world.tasks / folder, {"id": str(301 + n), "status": "in_progress"})
+    context = _run(monkeypatch, world, _frame(world, "resume"))
+    assert saved_team_name(world) == (OLD_SID if cloud else NEW_TEAM), "precondition"
+    named = " and ".join(f"{301 + n} in `tasks/{f}/`" for n, f in enumerate(holding))
+    assert f"in-progress tasks {named}. Treat this as a resume." in context
+
+
+def test_a_startup_never_reports_its_own_folders_as_the_predecessors(tmp_path, monkeypatch):
+    """The predecessor left an open phase and no task; the tasks under the new
+    session's id and team are not the predecessor's."""
+    world = _world(tmp_path, monkeypatch, old_tasks=_DONE, journal=(
+        {"type": "phase_transition", "phase": "CODE", "status": "started"}, "session_end"))
+    for folder in (_STARTUP_SID, f"session-{_STARTUP_SID[:8]}"):
+        (world.tasks / folder).mkdir()
+        write_task(world.tasks / folder, _IN_FLIGHT[0])
+    context = _run(monkeypatch, world, _frame(world, "startup", session_id=_STARTUP_SID))
+    assert f"in-progress tasks none in `tasks/{OLD_TEAM}/`" in context
 
 
 def test_a_refresh_claim_wins_over_work_in_flight(tmp_path, monkeypatch):

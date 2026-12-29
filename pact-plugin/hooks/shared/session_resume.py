@@ -57,12 +57,14 @@ from shared.pact_context import (
     _build_session_path,
     _is_unknown_or_missing_session,
     get_session_dir,
+    get_session_id,
+    get_team_name,
     project_slug,
 )
 from shared.paths import get_claude_config_dir
 from shared.session_state import is_safe_path_component, is_safe_plugin_root
 from shared.stale_session import recorded_session_id, session_block_rows
-from shared.task_utils import iter_team_task_jsons, task_store_name
+from shared.task_utils import iter_team_task_jsons
 from shared.session_journal import (
     _parse_ts,
     _ts_supersedes,
@@ -1881,8 +1883,9 @@ def _in_flight_prompt(
     rewrites it: for this session's own dir that is ``own_saved_team``, the
     value the caller read first. Another session's dir counts only once that
     session has ended, so a live parallel session is never read as this
-    one's predecessor. This session's own tasks can sit in a folder with
-    another name than that team; another session's are looked up under its team.
+    one's predecessor. This session's own tasks can sit in the folder of that
+    team, of the team it has now, or of its session id: each one that holds
+    in-progress tasks is named. Another session's are looked up under its team.
     """
     own = _same_dir(claim_dir, own_session_dir)
     if not own and not _session_ended(claim_dir):
@@ -1891,16 +1894,21 @@ def _in_flight_prompt(
     if not is_safe_path_component(team):
         team = ""
     phases = open_workflow_phases(claim_dir)
-    store = task_store_name(team) if own else team
-    ids = in_progress_task_ids(store) if store else []
-    if not phases and not ids:
+    folders = [team, get_team_name(), get_session_id()] if own else [team]
+    held = [
+        f"{', '.join(_sanitize_prompt_field(i) for i in ids)} "
+        f"in `tasks/{_sanitize_prompt_field(folder)}/`"
+        for folder in dict.fromkeys(folders)
+        if folder and (ids := in_progress_task_ids(folder))
+    ]
+    if not phases and not held:
         return None
     phase_text = ", ".join(_sanitize_prompt_field(p) for p in phases) or "none"
-    id_text = ", ".join(_sanitize_prompt_field(i) for i in ids) or "none"
-    store_text = _sanitize_prompt_field(store) if store else "none"
+    team_text = _sanitize_prompt_field(team) if team else "none"
+    task_text = " and ".join(held) or f"none in `tasks/{team_text}/`"
     return (
         f"Work was in progress when this session last ran: phases "
-        f"{phase_text}; in-progress tasks {id_text} in `tasks/{store_text}/`. "
+        f"{phase_text}; in-progress tasks {task_text}. "
         f"Treat this as a resume."
     )
 
@@ -1925,8 +1933,8 @@ def check_resume_state(
     On a launch (``launch`` True: a startup or a resume, never a compaction
     or a clear), when neither claim survives, a third arm with the lowest
     precedence reports work left in flight: phases started and unfinished,
-    or in-progress tasks in the claim dir's recorded team. It returns None
-    when there is none.
+    or in-progress tasks in a folder of the claim dir's session (see
+    _in_flight_prompt). It returns None when there is none.
 
     The two per-event-type interpreters stay SEPARATE functions because
     their fail directions are opposite and must never share a predicate:
