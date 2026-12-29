@@ -1516,13 +1516,13 @@ def read_ledger(root: Path) -> list[dict]:
             if not lock_path.exists():
                 return rows
             continue
-        except OSError:
-            return _read_ledger_unlocked(root)
+        except OSError as exc:
+            raise FactError("state_unwritable", f"cannot open state lock: {exc}")
         try:
             try:
                 fcntl.flock(fd, fcntl.LOCK_SH)
-            except OSError:
-                return _read_ledger_unlocked(root)
+            except OSError as exc:
+                raise FactError("state_unwritable", f"cannot lock state: {exc}")
             return _read_ledger_unlocked(root)
         finally:
             try:
@@ -4659,8 +4659,6 @@ def _parse_manifest_line(line: str, kind: str):
     if text in ("-e", "--editable"):
         return [], False
     if text.startswith("-"):
-        if re.match(r"^-{1,2}[A-Za-z]", text):
-            return [], True
         return [], False
     text, inline_options_ok = _split_requirement_trailing_options(text)
     if not inline_options_ok:
@@ -7186,8 +7184,6 @@ def _parse_requirement_item(item: str):
     if text in ("-e", "--editable"):
         return [], False
     if text.startswith("-"):
-        if re.match(r"^-{1,2}[A-Za-z]", text):
-            return [], True
         return [], False
     text, inline_options_ok = _split_requirement_trailing_options(text)
     if not inline_options_ok:
@@ -7683,11 +7679,11 @@ def _parse_npm_lock_content(text: str, *, prior=None):
         bad = True
         lock_version = None
     else:
-        if lock_version == 1 and has_packages:
+        if lock_version == 1 and (has_packages or not has_dependencies):
             bad = True
         if lock_version == 2 and not (has_packages and has_dependencies):
             bad = True
-        if lock_version >= 3 and doc.get("dependencies"):
+        if lock_version >= 3 and (not has_packages or doc.get("dependencies")):
             bad = True
     packages_pairs = _DependencyPairs()
     dependencies_pairs = _DependencyPairs()
@@ -9841,7 +9837,9 @@ def _pnpm_trailing_comment_ok(rest: str) -> bool:
     return stripped != rest and stripped.startswith("#")
 
 
-def _pnpm_balanced_gap_ok(gap: str, *, is_last: bool) -> bool:
+def _pnpm_balanced_gap_ok(
+    gap: str, *, is_last: bool, allow_colon: bool = True
+) -> bool:
     """Validate depth-0 text after a balanced token (separators, bare runs)."""
     if not gap:
         return is_last
@@ -9853,25 +9851,44 @@ def _pnpm_balanced_gap_ok(gap: str, *, is_last: bool) -> bool:
     if stripped[0] not in ":,":
         return False
     separator = stripped[0]
+    if separator == ":" and not allow_colon:
+        return False
     rest = stripped[1:]
     while True:
         lead = rest.lstrip()
         if lead.startswith("#"):
-            return rest != lead and is_last
+            # A comment may follow a key's colon (with its leading space) at
+            # gap end; a comma before a comment is a dangling separator.
+            return separator == ":" and rest != lead and is_last
         if not lead:
-            if separator == ",":
-                return not is_last
-            return True
+            # A separator with nothing after it is valid only when the next
+            # balanced token supplies the value/key; at gap end it dangles.
+            return not is_last
         if separator == ":":
             comma = lead.find(",")
+            colon = lead.find(":")
             if comma == -1:
+                # A bare value must reach the gap end with no further colon.
+                if colon != -1:
+                    return False
                 return is_last
+            if comma == 0 or (colon != -1 and colon < comma):
+                return False
+            value = lead[:comma]
+            if not value.strip() or ":" in value:
+                return False
             rest = lead[comma + 1 :]
             separator = ","
         else:
+            # The comma branch needs a key: a balanced token (empty lead), a
+            # bare key followed by ':', never '#', ':' or a stray value.
+            if lead.startswith(("#", ":")):
+                return False
             colon = lead.find(":")
             comma = lead.find(",")
             if colon == -1 or (comma != -1 and comma < colon):
+                return False
+            if not lead[:colon].strip():
                 return False
             rest = lead[colon + 1 :]
             separator = ":"
@@ -9928,17 +9945,23 @@ def _pnpm_resolution_balance_ok(inner: str) -> bool:
         return True
     if text[0] in "{[":
         return _pnpm_trailing_comment_ok(text[balanced[0][1] :])
+    allow_colon = not text[: balanced[0][0]].rstrip().endswith(":")
     for position, (_start, end) in enumerate(balanced):
         next_start = (
             balanced[position + 1][0]
             if position + 1 < len(balanced)
             else length
         )
+        is_last = position + 1 == len(balanced)
+        gap = text[end:next_start]
         if not _pnpm_balanced_gap_ok(
-            text[end:next_start],
-            is_last=position + 1 == len(balanced),
+            gap, is_last=is_last, allow_colon=allow_colon
         ):
             return False
+        if not is_last:
+            # A colon separator introduces a value token (not a key), so the
+            # next gap may not start another ':' separator.
+            allow_colon = not gap.rstrip().endswith(":")
     return True
 
 
@@ -13997,6 +14020,7 @@ def cmd_end(ctx: Context, args):
     _require_token_option(args)
     root = ctx.state_root()
     now = utcnow()
+    _require_lease_readonly(root, args.token, now)
     with _locked(root):
         state = _read_state_unlocked(root)
         lease = _lease_guard(state, args.token, now)
@@ -14020,6 +14044,7 @@ def cmd_heartbeat(ctx: Context, args):
     _require_token_option(args)
     root = ctx.state_root()
     now = utcnow()
+    _require_lease_readonly(root, args.token, now)
     with _locked(root):
         state = _read_state_unlocked(root)
         _lease_guard(state, args.token, now)
@@ -14114,6 +14139,14 @@ def cmd_job(ctx: Context, args):
     if args.opens_pr is True and args.pr is not None:
         raise UsageError(
             "--opens-pr cannot be used with --pr; a PR-attached job opens no new PR"
+        )
+    if (
+        args.opens_pr is True
+        and isinstance(args.item, str)
+        and args.item.strip().startswith("pr:")
+    ):
+        raise UsageError(
+            "--opens-pr cannot be used with a pr: item; a PR-attached job opens no new PR"
         )
     provided_base = None
     if args.base is not None:
@@ -14367,6 +14400,7 @@ def cmd_job_end(ctx: Context, args):
     _require_token_option(args)
     root = ctx.state_root()
     now = utcnow()
+    _require_lease_readonly(root, args.token, now)
     with _locked(root):
         state = _read_state_unlocked(root)
         _lease_guard(state, args.token, now)
@@ -14724,6 +14758,7 @@ def cmd_park(ctx: Context, args):
         raise UsageError("--item must be non-empty")
     root = ctx.state_root()
     now = utcnow()
+    _require_lease_readonly(root, args.token, now)
     with _locked(root):
         state = _read_state_unlocked(root)
         _lease_guard(state, args.token, now)
@@ -14748,6 +14783,8 @@ def cmd_answer(ctx: Context, args):
     if not isinstance(args.item, str) or not args.item.strip():
         raise UsageError("--item must be non-empty")
     root = ctx.state_root()
+    if not (root / "ledger.jsonl").exists():
+        raise UsageError(f"unknown item: {args.item}")
     with _locked(root):
         ledger = read_ledger(root)
         if not known_item(args.item, ledger):

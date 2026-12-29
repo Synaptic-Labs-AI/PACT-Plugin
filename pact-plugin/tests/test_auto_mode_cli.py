@@ -6419,3 +6419,264 @@ class TestRound58RemediationCli:
             if p.is_file()
         }
         assert state_after == state_before
+
+
+class TestRound59BaseCli:
+    def test_round59_n1_job_create_rejects_opens_pr_on_pr_item(self, tmp_path):
+        policy = _policy_text(open_pr_cap=2, motions='["bugs", "backlog"]')
+        repo, main_sha = _setup_repo(tmp_path, policy)
+        h = Harness(tmp_path, repo, _state(main_sha))
+        token, _ = _begin(h)
+        before = h.ledger_rows()
+        for item in ("pr:5", "pr:6", " pr:7 ", "pr:not-a-number"):
+            proc, payload = h.run(
+                "job", "--token", token, "--item", item, "--motion",
+                "backlog", "--title", "PR item", "--opens-pr",
+            )
+            assert proc.returncode == 2, (item, proc.stdout, proc.stderr)
+            assert payload["error"] == "usage", (item, payload)
+            assert "--opens-pr" in payload["detail"], (item, payload)
+            assert "pr:" in payload["detail"], (item, payload)
+        assert h.ledger_rows() == before
+        # clean controls: pr: item without --opens-pr, new-PR item with it
+        proc, created = h.run(
+            "job", "--token", token, "--item", "pr:8", "--motion",
+            "backlog", "--title", "PR 8",
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert created["opens_pr"] is False, created
+        proc, created2 = h.run(
+            "job", "--token", token, "--item", "issue:9", "--motion",
+            "bugs", "--title", "Fix", "--opens-pr",
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert created2["opens_pr"] is True, created2
+        # update-path invariant for a pr:-keyed job is unchanged
+        proc, payload = h.run(
+            "job", "--token", token, "--item", "pr:8", "--opens-pr"
+        )
+        assert proc.returncode == 2, (proc.stdout, proc.stderr)
+        assert payload["error"] == "usage", payload
+        assert "--opens-pr" in payload["detail"], payload
+
+    def test_round59_n3_rejected_token_creates_no_state(self, tmp_path):
+        policy = _policy_text(open_pr_cap=2, motions='["bugs"]')
+        repo, main_sha = _setup_repo(tmp_path, policy)
+        h = Harness(tmp_path, repo, _state(main_sha))
+        calls = (
+            ("end", ("end", "--token", "wrong-token-123", "--why", "done")),
+            ("heartbeat", ("heartbeat", "--token", "wrong-token-123")),
+            (
+                "park",
+                (
+                    "park",
+                    "--token",
+                    "wrong-token-123",
+                    "--item",
+                    "issue:1",
+                    "--needs",
+                    "owner",
+                    "--tried",
+                    "t",
+                    "--recommendation",
+                    "r",
+                ),
+            ),
+            (
+                "job-end",
+                (
+                    "job-end",
+                    "--token",
+                    "wrong-token-123",
+                    "--job",
+                    "j1",
+                    "--outcome",
+                    "abandoned",
+                ),
+            ),
+        )
+        for name, argv in calls:
+            proc, payload = h.run(*argv)
+            assert proc.returncode == 1, (name, proc.stdout, proc.stderr)
+            assert payload["reasons"] == ["lease_lost"], (name, payload)
+            assert not h.state_dir.exists(), name
+            assert not (h.state_dir / "lock").exists(), name
+        for blank in ("", " "):
+            for name, argv in calls:
+                tokens = list(argv)
+                tokens[tokens.index("--token") + 1] = blank
+                proc, payload = h.run(*tokens)
+                assert proc.returncode == 2, (blank, name, proc.stdout)
+                assert payload["error"] == "usage", (blank, name, payload)
+                assert not h.state_dir.exists(), (blank, name)
+        proc, payload = h.run("answer", "--item", "issue:1", "--text", "ok")
+        assert proc.returncode == 2, (proc.stdout, proc.stderr)
+        assert payload["error"] == "usage", payload
+        assert "unknown item" in payload["detail"], payload
+        assert not h.state_dir.exists()
+        # clean controls: begin, then heartbeat/park/answer/job-end/end work
+        token, _ = _begin(h)
+        job_proc, job = h.run(
+            "job", "--token", token, "--item", "issue:1", "--motion",
+            "bugs", "--title", "T",
+        )
+        assert job_proc.returncode == 0, (job_proc.stdout, job_proc.stderr)
+        proc, _ = h.run("heartbeat", "--token", token)
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        proc, _ = h.run(
+            "park", "--token", token, "--item", "issue:1", "--needs",
+            "owner", "--tried", "t", "--recommendation", "r",
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        proc, answered = h.run("answer", "--item", "issue:1", "--text", "go")
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert answered["answered"] is True
+        proc, _ = h.run(
+            "job-end", "--token", token, "--job", job["job_id"],
+            "--outcome", "parked",
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        proc, _ = h.run("end", "--token", token, "--why", "done")
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        # existing state: a wrong-token call leaves state bytes untouched
+        token2, _ = _begin(h)
+        before = {
+            p.name: p.read_bytes()
+            for p in sorted(h.state_dir.iterdir())
+            if p.is_file()
+        }
+        proc, payload = h.run("heartbeat", "--token", "wrong-token-123")
+        assert proc.returncode == 1 and payload["reasons"] == ["lease_lost"]
+        proc, payload = h.run("end", "--token", "wrong-token-123", "--why", "x")
+        assert proc.returncode == 1 and payload["reasons"] == ["lease_lost"]
+        after = {
+            p.name: p.read_bytes()
+            for p in sorted(h.state_dir.iterdir())
+            if p.is_file()
+        }
+        assert after == before
+        proc, _ = h.run("heartbeat", "--token", token2)
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+
+
+class TestRound59RemediationCli:
+    def _fixture(self, tmp_path, motions='["bugs", "backlog"]'):
+        repo, main_sha = _setup_repo(tmp_path, _policy_text(motions=motions))
+        h = Harness(tmp_path, repo, _state(main_sha))
+        return h
+
+    def test_round59_opens_pr_rejected_on_pr_keyed_create(self, tmp_path):
+        h = self._fixture(tmp_path)
+        token, _ = _begin(h)
+        before_jobs = [
+            row for row in h.ledger_rows() if row.get("event") == "job"
+        ]
+        proc, payload = h.run(
+            "job",
+            "--token",
+            token,
+            "--item",
+            "pr:5",
+            "--motion",
+            "backlog",
+            "--title",
+            "X",
+            "--opens-pr",
+        )
+        assert proc.returncode == 2, (proc.stdout, proc.stderr)
+        assert payload and payload.get("error") == "usage", payload
+        assert "--opens-pr" in (payload.get("detail") or ""), payload
+        after_jobs = [
+            row for row in h.ledger_rows() if row.get("event") == "job"
+        ]
+        assert after_jobs == before_jobs
+
+        proc, payload = h.run(
+            "job",
+            "--token",
+            token,
+            "--item",
+            "issue:1",
+            "--motion",
+            "bugs",
+            "--title",
+            "T",
+            "--opens-pr",
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert payload["opens_pr"] is True, payload
+        proc, payload = h.run(
+            "job",
+            "--token",
+            token,
+            "--item",
+            "pr:5",
+            "--motion",
+            "backlog",
+            "--title",
+            "X",
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert payload["opens_pr"] is False, payload
+
+    def test_round59_rejected_token_creates_no_state_dir_or_lock(self, tmp_path):
+        h = self._fixture(tmp_path, motions='["bugs"]')
+        assert not h.state_dir.exists()
+        token_calls = (
+            ("end", ("end", "--token", "wrong-token-123", "--why", "done")),
+            ("heartbeat", ("heartbeat", "--token", "wrong-token-123")),
+            (
+                "park",
+                (
+                    "park",
+                    "--token",
+                    "wrong-token-123",
+                    "--item",
+                    "issue:1",
+                    "--needs",
+                    "owner",
+                    "--tried",
+                    "t",
+                    "--recommendation",
+                    "r",
+                ),
+            ),
+            (
+                "job-end",
+                (
+                    "job-end",
+                    "--token",
+                    "wrong-token-123",
+                    "--job",
+                    "j1",
+                    "--outcome",
+                    "parked",
+                ),
+            ),
+        )
+        for name, argv in token_calls:
+            proc, payload = h.run(*argv)
+            assert proc.returncode == 1, (name, proc.stdout, proc.stderr)
+            assert payload and "lease_lost" in payload.get("reasons", []), (
+                name,
+                payload,
+            )
+            assert not h.state_dir.exists(), name
+        proc, payload = h.run("answer", "--item", "issue:1", "--text", "go")
+        assert proc.returncode == 2, (proc.stdout, proc.stderr)
+        assert payload and payload.get("error") == "usage", payload
+        assert not h.state_dir.exists()
+
+        token, _ = _begin(h)
+        lock_file = h.state_dir / "lock"
+        assert lock_file.exists()
+        lock_file.unlink()
+        state_files_before = sorted(p.name for p in h.state_dir.iterdir())
+        proc, payload = h.run("heartbeat", "--token", "wrong-token-123")
+        assert proc.returncode == 1, (proc.stdout, proc.stderr)
+        assert "lease_lost" in payload.get("reasons", []), payload
+        assert not lock_file.exists()
+        assert sorted(p.name for p in h.state_dir.iterdir()) == state_files_before
+        proc, payload = h.run("heartbeat", "--token", token)
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert lock_file.exists()

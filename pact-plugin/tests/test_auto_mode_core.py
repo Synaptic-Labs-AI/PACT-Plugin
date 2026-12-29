@@ -36367,3 +36367,679 @@ class TestRound58Remediation:
             assert self._classify(
                 "pnpm-lock.yaml", text, text
             ) == [], label
+
+
+class TestRound59Base:
+    def _classify(self, path, old, new):
+        return auto_mode.classify_boundary(
+            _content_facts(path, old, new), _policy()
+        )
+
+    def test_round59_f59_1_gap_grammar_candidates_and_controls(self):
+        bad_values = (
+            "'a': [x]:",
+            "'a': {b: 1}:",
+            "'a': \"x\":",
+            "a: [x]:",
+            "'a': [x]::",
+            "'a': [x]: # c",
+            "'a': {b: 1}: # c",
+            "'a': {b: 1}: x",
+            "'a': {b: 1}: {c: 2}",
+            "'a': [x]: [y]",
+            "'a': \"x\": \"y\"",
+            "'a': [x]: y",
+            "'a': [x], # c",
+            "'a': {b: 1}, # c",
+            "'a': 1, # c",
+            "'a': [x],: [y]",
+            "'a': 1,: 'b'",
+            "'a': 1:",
+            "'a': [x],:",
+            "'a': {b: 1} , # c",
+            "'a': {b: 1},\t# c",
+        )
+        for text in bad_values:
+            assert auto_mode._pnpm_resolution_balance_ok(text) is False, text
+        clean_values = (
+            "'a': 1",
+            "'a': plain",
+            "a: plain scalar",
+            "'a': [x], b: {c: 1}",
+            "a: [x], b: {c: 1}",
+            "'a': [x],\t'b': 2",
+            "'a': [x], 'b': 2",
+            "'a': [x], [y]",
+            "'a': {b: 1}, 'b': 2",
+            "'a': 1, 'b': 2",
+            "'a': 1, b: 2",
+            "[x] # c",
+            "{a: 1} # c",
+            "[x]",
+            "'a': {b: 1} # c",
+            '"a:b": 1, "a:c": 2',
+            "'a:b': 1, 'a:c': 2",
+            "{'a:b': 1, 'a:c': 2}",
+            '{"a:b": 1, "a:c": 2}',
+            "'a', 'b'",
+            "'a': # c",
+            "'a': [x] # c",
+        )
+        for text in clean_values:
+            assert auto_mode._pnpm_resolution_balance_ok(text) is True, text
+        assert auto_mode._pnpm_balanced_gap_ok(":", is_last=True) is False
+        assert auto_mode._pnpm_balanced_gap_ok(":", is_last=False) is True
+        assert auto_mode._pnpm_balanced_gap_ok(",", is_last=True) is False
+        assert auto_mode._pnpm_balanced_gap_ok(", ", is_last=False) is True
+        assert auto_mode._pnpm_balanced_gap_ok(",\t", is_last=False) is True
+        assert auto_mode._pnpm_balanced_gap_ok(": x", is_last=True) is True
+        assert auto_mode._pnpm_balanced_gap_ok(": x", is_last=False) is False
+        assert auto_mode._pnpm_balanced_gap_ok(": 1:", is_last=True) is False
+        assert auto_mode._pnpm_balanced_gap_ok(", # c", is_last=True) is False
+        assert auto_mode._pnpm_balanced_gap_ok(", # c", is_last=False) is False
+        assert auto_mode._pnpm_balanced_gap_ok(",: ", is_last=False) is False
+        assert auto_mode._pnpm_balanced_gap_ok(": ", is_last=True) is False
+        assert auto_mode._pnpm_balanced_gap_ok(": ", is_last=False) is True
+        assert auto_mode._pnpm_balanced_gap_ok(" # c", is_last=True) is True
+        assert auto_mode._pnpm_balanced_gap_ok(" # c", is_last=False) is False
+        assert auto_mode._pnpm_balanced_gap_ok(": # c", is_last=True) is True
+        assert auto_mode._pnpm_balanced_gap_ok(": # c", is_last=False) is False
+
+        def lock(body):
+            return "lockfileVersion: '9.0'\n" + body
+
+        def field_header(value):
+            return lock(
+                "packages:\n  foo@1.0.0:\n"
+                f"    dependenciesMeta: {value}\n"
+            )
+
+        def block_child(value, section="packages"):
+            return lock(
+                f"{section}:\n  foo@1.0.0:\n    dependenciesMeta:\n"
+                "      bar:\n"
+                f"        injected: {value}\n"
+            )
+
+        def importer_entry(value):
+            return lock(
+                "importers:\n  .:\n    dependencies:\n      foo:\n"
+                "        specifier: ^1.0.0\n        version: 1.0.0\n"
+                "    dependenciesMeta:\n"
+                f"      foo: {{injected: {value}}}\n"
+                "packages:\n  foo@1.0.0: {}\n"
+            )
+
+        def importer_block(value):
+            return lock(
+                "importers:\n  .:\n    dependencies:\n      foo:\n"
+                "        specifier: ^1.0.0\n        version: 1.0.0\n"
+                "    dependenciesMeta:\n      foo:\n"
+                f"        injected: {value}\n"
+                "packages:\n  foo@1.0.0: {}\n"
+            )
+
+        def flow_value(value):
+            return lock(
+                "packages:\n  foo@1.0.0:\n    dependenciesMeta: "
+                f"{{bar: {{injected: {value}}}}}\n"
+            )
+
+        for value in bad_values:
+            for doc in (
+                field_header(value),
+                block_child(value),
+                block_child(value, "snapshots"),
+                importer_entry(value),
+                importer_block(value),
+                flow_value(value),
+            ):
+                assert auto_mode._parse_pnpm_content(doc)[1] is True, (
+                    value,
+                    doc,
+                )
+                assert self._classify(
+                    "pnpm-lock.yaml", doc, doc
+                ) == ["unclassified"], (value, doc)
+        clean_doc = field_header("true")
+        for value in (
+            "'a': 1",
+            "'a': [x]",
+            "'a': {b: 1}",
+            '"a": {b: 1}',
+            "'a': # c",
+            "'a': [x], b: {c: 1}",
+            "'a': [x],\t'b': 2",
+            "'a': {b: 1}, 'b': 2",
+            "'a': [x], 'b': 2",
+            "'a': 1, 'b': 2",
+            "'a': 1, b: 2",
+        ):
+            doc = field_header(value)
+            assert auto_mode._parse_pnpm_content(doc)[1] is False, value
+            assert self._classify(
+                "pnpm-lock.yaml", doc, doc
+            ) == [], value
+            assert "unclassified" not in self._classify(
+                "pnpm-lock.yaml", clean_doc, doc
+            ), value
+        for flow in (
+            "{'a:b': 1, 'a:c': 2}",
+            '{"a:b": 1, "a:c": 2}',
+            "{a: [x], b: {c: 1}}",
+        ):
+            doc = lock(
+                "packages:\n  foo@1.0.0:\n"
+                f"    dependenciesMeta: {flow}\n"
+            )
+            assert auto_mode._parse_pnpm_content(doc)[1] is False, flow
+            assert self._classify(
+                "pnpm-lock.yaml", doc, doc
+            ) == [], flow
+
+    def test_round59_s3_npm_lock_requires_sections(self):
+        for content in (
+            '{"lockfileVersion":3}',
+            '{"lockfileVersion":1}',
+            '{"lockfileVersion":3,"dependencies":{}}',
+            '{"lockfileVersion":1,"packages":{}}',
+            '{"lockfileVersion":2}',
+            '{"lockfileVersion":2,"packages":{}}',
+            '{"lockfileVersion":2,"dependencies":{}}',
+        ):
+            assert auto_mode._parse_npm_lock_content(content)[1] is True, content
+            assert self._classify(
+                "package-lock.json", content, content
+            ) == ["unclassified"], content
+        for content in (
+            '{"lockfileVersion":3,"packages":{}}',
+            '{"lockfileVersion":1,"dependencies":{}}',
+            '{"lockfileVersion":2,"packages":{},"dependencies":{}}',
+        ):
+            assert auto_mode._parse_npm_lock_content(content)[1] is False, content
+            assert self._classify(
+                "package-lock.json", content, content
+            ) == [], content
+        old3 = json.dumps(
+            {
+                "lockfileVersion": 3,
+                "packages": {"node_modules/foo": {"version": "1.0.0"}},
+            }
+        )
+        new3 = '{"lockfileVersion":3}'
+        old1 = json.dumps(
+            {
+                "lockfileVersion": 1,
+                "dependencies": {"foo": {"version": "1.0.0"}},
+            }
+        )
+        new1 = '{"lockfileVersion":1}'
+        for old, new in (
+            (old3, new3),
+            (new3, old3),
+            (old1, new1),
+            (new1, old1),
+        ):
+            classes = self._classify("package-lock.json", old, new)
+            assert "unclassified" in classes, (old, new, classes)
+
+    def test_round59_s4_pyproject_option_entries_fail_closed(self):
+        for text in (
+            "--hash=bbb",
+            "--hash=aaa",
+            "--index-url=https://example.com/simple",
+            "--no-binary=:all:",
+            "--pre",
+            "-x",
+            "-foo",
+        ):
+            assert auto_mode._parse_requirement_item(text) == ([], False), text
+        assert auto_mode._parse_requirement_item("--editable=./requests") == (
+            [("requests", None)],
+            True,
+        )
+        assert auto_mode._parse_requirement_item("-e ./pkg") == (
+            [("pkg", None)],
+            True,
+        )
+        pdm = (
+            "[tool.pdm.dev-dependencies]\n"
+            "dev = [\n"
+            '    "-e file:///${PROJECT_ROOT}/foo",\n'
+            '    "-e bar",\n'
+            '    "--editable baz",\n'
+            '    "--editable=qux",\n'
+            '    "pinned==1.0.0",\n'
+            "]\n"
+        )
+        pairs, bad = auto_mode._parse_toml_content(pdm)
+        assert bad is False, (pairs, bad)
+        assert pairs["foo"] == [None] and pairs["pinned"] == ["1.0.0"]
+        old = (
+            '[project]\nname = "x"\n'
+            'dependencies = ["requests==2.42.0", "--hash=aaa"]\n'
+        )
+        new = (
+            '[project]\nname = "x"\n'
+            'dependencies = ["requests==2.42.0", "--hash=bbb"]\n'
+        )
+        for left, right in ((old, new), (new, old), (old, old)):
+            classes = self._classify("app/pyproject.toml", left, right)
+            assert "unclassified" in classes, (left, right, classes)
+        clean = (
+            '[project]\nname = "x"\n'
+            'dependencies = ["requests==2.42.0"]\n'
+        )
+        assert self._classify("app/pyproject.toml", clean, clean) == []
+
+    def test_round59_n2_read_ledger_lock_open_errors_fail_closed(
+        self, tmp_path, monkeypatch
+    ):
+        root = tmp_path / "state"
+        root.mkdir()
+        auto_mode._append_ledger_unlocked(root, _row("run"))
+        lock_path = root / "lock"
+        real_open = auto_mode.os.open
+        real_read = auto_mode._read_ledger_unlocked
+        for exc in (
+            PermissionError(13, "permission denied", str(lock_path)),
+            IsADirectoryError(21, "is a directory", str(lock_path)),
+        ):
+
+            def failing_open(path, flags, *args, _exc=exc, **kwargs):
+                if Path(path) == lock_path:
+                    raise _exc
+                return real_open(path, flags, *args, **kwargs)
+
+            read_calls = []
+            monkeypatch.setattr(auto_mode.os, "open", failing_open)
+            monkeypatch.setattr(
+                auto_mode,
+                "_read_ledger_unlocked",
+                lambda r: read_calls.append(r) or real_read(r),
+            )
+            with pytest.raises(auto_mode.FactError) as excinfo:
+                auto_mode.read_ledger(root)
+            assert excinfo.value.code == "state_unwritable"
+            assert read_calls == []
+            monkeypatch.setattr(auto_mode.os, "open", real_open)
+            monkeypatch.setattr(
+                auto_mode, "_read_ledger_unlocked", real_read
+            )
+        lock_path.write_text("", encoding="utf-8")
+        rows = auto_mode.read_ledger(root)
+        assert rows == [_row("run")]
+        real_flock = auto_mode.fcntl.flock
+
+        def failing_flock(fd, op):
+            raise OSError(9, "bad file descriptor")
+
+        monkeypatch.setattr(auto_mode.fcntl, "flock", failing_flock)
+        with pytest.raises(auto_mode.FactError) as excinfo:
+            auto_mode.read_ledger(root)
+        assert excinfo.value.code == "state_unwritable"
+        monkeypatch.setattr(auto_mode.fcntl, "flock", real_flock)
+
+
+class TestRound59Remediation:
+    def _classify(self, path, old, new):
+        return auto_mode.classify_boundary(
+            _content_facts(path, old, new), _policy()
+        )
+
+    def _lock9(self, body):
+        return "lockfileVersion: '9.0'\n" + body
+
+    def test_round59_pnpm_gap_grammar(self):
+        bad_values = (
+            "'a': [x]:",
+            "'a': {b: 1}:",
+            '\'a\': "x":',
+            "a: [x]:",
+            "'a': [x]::",
+            "'a': [x]: # c",
+            "'a': {b: 1}: # c",
+            "'a': {b: 1}: x",
+            "'a': {b: 1}: {c: 2}",
+            "'a': [x]: [y]",
+            '\'a\': "x": "y"',
+            "'a': [x]: y",
+            "'a': [x], # c",
+            "'a': {b: 1}, # c",
+            "'a': {b: 1} , # c",
+            "'a': {b: 1},\t# c",
+            "'a': [x],: [y]",
+            "'a': 1,: 'b'",
+            "'a': 1, # c",
+            "'a': [x],",
+        )
+        for value in bad_values:
+            assert auto_mode._pnpm_resolution_balance_ok(value) is False, value
+        good_values = (
+            "'a': 1",
+            "'a': [x]",
+            "'a': {b: 1}",
+            '"a": 1',
+            "'a': [x], 'b': 1",
+            "'a': [x], b: {c: 1}",
+            "a: [x], b: {c: 1}",
+            "'a': [x],\t'b': 2",
+            "'a': {b: 1}, 'b': 2",
+            "'a': # c",
+            "'a': {b: 1} # c",
+            "[x] # c",
+            '"a:b": 1, "a:c": 2',
+            "'a:b': 1, 'a:c': 2",
+        )
+        for value in good_values:
+            assert auto_mode._pnpm_resolution_balance_ok(value) is True, value
+        # Trailing space-separated # comments after a balanced flow stay clean
+        # in the balance helper.
+        for value in ("[x] # c", "{a: 1} # c"):
+            assert auto_mode._pnpm_resolution_balance_ok(value) is True, value
+
+        def field_header(section, value):
+            return self._lock9(
+                f"{section}:\n  foo@1.0.0:\n    dependenciesMeta: {value}\n"
+            )
+
+        def block_child(section, value):
+            return self._lock9(
+                f"{section}:\n  foo@1.0.0:\n    dependenciesMeta:\n"
+                "      bar:\n"
+                f"        injected: {value}\n"
+            )
+
+        def flow_value(section, value):
+            return self._lock9(
+                f"{section}:\n  foo@1.0.0:\n    dependenciesMeta: {{bar: {value}}}\n"
+            )
+
+        def importer_entry(value):
+            return self._lock9(
+                "importers:\n  .:\n    dependencies:\n      foo:\n"
+                "        specifier: ^1.0.0\n        version: 1.0.0\n"
+                "    dependenciesMeta:\n"
+                f"      foo: {{injected: {value}}}\n"
+                "packages:\n  foo@1.0.0: {}\n"
+            )
+
+        def importer_block(value):
+            return self._lock9(
+                "importers:\n  .:\n    dependencies:\n      foo:\n"
+                "        specifier: ^1.0.0\n        version: 1.0.0\n"
+                "    dependenciesMeta:\n      foo:\n"
+                f"        injected: {value}\n"
+                "packages:\n  foo@1.0.0: {}\n"
+            )
+
+        builders = []
+        for section in ("packages", "snapshots"):
+            builders.append((f"{section}-field-header", lambda v, s=section: field_header(s, v)))
+            builders.append((f"{section}-block-child", lambda v, s=section: block_child(s, v)))
+            builders.append((f"{section}-flow-value", lambda v, s=section: flow_value(s, v)))
+        builders.append(("importer-entry", importer_entry))
+        builders.append(("importer-block", importer_block))
+
+        for label, build in builders:
+            for value in bad_values:
+                doc = build(value)
+                assert auto_mode._parse_pnpm_content(doc)[1] is True, (label, value)
+                assert self._classify(
+                    "pnpm-lock.yaml", doc, doc
+                ) == ["unclassified"], (label, value)
+            for value in good_values:
+                doc = build(value)
+                assert auto_mode._parse_pnpm_content(doc)[1] is False, (label, value)
+                assert self._classify(
+                    "pnpm-lock.yaml", doc, doc
+                ) == [], (label, value)
+
+        # A field-header flow-map value (or a flow-map value) with a trailing
+        # # comment fails closed as unclassified; block/importer contexts and
+        # the balance helper keep it clean.
+        for label, build in builders:
+            doc = build("{a: 1} # c")
+            if label in (
+                "packages-field-header",
+                "snapshots-field-header",
+                "packages-flow-value",
+                "snapshots-flow-value",
+            ):
+                assert auto_mode._parse_pnpm_content(doc)[1] is True, label
+                assert self._classify(
+                    "pnpm-lock.yaml", doc, doc
+                ) == ["unclassified"], label
+            else:
+                assert auto_mode._parse_pnpm_content(doc)[1] is False, label
+                assert self._classify(
+                    "pnpm-lock.yaml", doc, doc
+                ) == [], label
+        for section in ("packages", "snapshots"):
+            doc = self._lock9(
+                f"{section}:\n  foo@1.0.0:\n"
+                "    resolution: {integrity: X} # c\n"
+            )
+            assert auto_mode._parse_pnpm_content(doc)[1] is True, section
+            assert self._classify(
+                "pnpm-lock.yaml", doc, doc
+            ) == ["unclassified"], section
+
+        # Round42/43 flow-map controls stay clean.
+        for resolution in (
+            "{integrity: a}",
+            '{"a:b": 1, "a:c": 2}',
+            '{"a:": 1}',
+        ):
+            doc = self._lock9(
+                "packages:\n  foo@1.0.0:\n    resolution: " + resolution + "\n"
+            )
+            assert auto_mode._parse_pnpm_content(doc)[1] is False, resolution
+            assert self._classify(
+                "pnpm-lock.yaml", doc, doc
+            ) == [], resolution
+        for flow_map in (
+            "{foo: [{a: 1, b: 2}]}",
+            "[a, b]",
+            "{foo: [[{a: 1, b: 2}]]}",
+        ):
+            assert (
+                auto_mode._pnpm_flow_map_duplicate_keys(flow_map) is False
+            ), flow_map
+
+    def test_round59_npm_empty_lock_v1_v3_fails_closed(self):
+        full_v3 = (
+            '{"lockfileVersion":3,"packages":{'
+            '"":{"name":"x","version":"1.0.0"},'
+            '"node_modules/foo":{"version":"1.0.0"}}}'
+        )
+        full_v1 = (
+            '{"lockfileVersion":1,"dependencies":{'
+            '"foo":{"version":"1.0.0"}}}'
+        )
+        full_v2 = (
+            '{"lockfileVersion":2,"packages":{'
+            '"node_modules/foo":{"version":"1.0.0"}},'
+            '"dependencies":{"foo":{"version":"1.0.0"}}}'
+        )
+        for doc in (
+            '{"lockfileVersion": 3}',
+            '{"lockfileVersion": 1}',
+            '{"lockfileVersion": 3, "dependencies": {}}',
+            '{"lockfileVersion": 1, "packages": {}}',
+            '{"lockfileVersion": 2}',
+        ):
+            assert auto_mode._parse_npm_lock_content(doc)[1] is True, doc
+            assert self._classify("package-lock.json", doc, doc) == [
+                "unclassified"
+            ], doc
+        for doc in (
+            '{"lockfileVersion": 3, "packages": {}}',
+            '{"lockfileVersion": 1, "dependencies": {}}',
+            '{"lockfileVersion": 2, "packages": {}, "dependencies": {}}',
+            full_v3,
+            full_v1,
+            full_v2,
+        ):
+            assert auto_mode._parse_npm_lock_content(doc)[1] is False, doc
+            assert self._classify("package-lock.json", doc, doc) == [], doc
+        classes = self._classify(
+            "package-lock.json", full_v3, '{"lockfileVersion":3}'
+        )
+        assert "unclassified" in classes
+        classes = self._classify(
+            "package-lock.json", full_v1, '{"lockfileVersion":1}'
+        )
+        assert "unclassified" in classes
+
+    def test_round59_pyproject_option_like_dependency_rejected(self):
+        for line in (
+            "-x",
+            "--flag",
+            "--hash=bbb",
+            "--hash=aaa",
+            "--extra-index-url=https://example.com/simple",
+            "-f wheels",
+            "--no-deps",
+            "-e",
+            "--editable",
+        ):
+            assert auto_mode._parse_requirement_item(line) == ([], False), line
+            assert auto_mode._parse_manifest_line(line, "requirements") == (
+                [],
+                False,
+            ), line
+        assert auto_mode._parse_manifest_line(
+            "requests==2.42.0", "requirements"
+        ) == ([("requests", "2.42.0")], True)
+        old_doc = '[project]\nname = "x"\ndependencies = ["requests==2.42.0"]\n'
+        new_doc = (
+            '[project]\nname = "x"\n'
+            'dependencies = ["requests==2.42.0", "--hash=bbb"]\n'
+        )
+        classes = self._classify("app/pyproject.toml", old_doc, new_doc)
+        assert "unclassified" in classes, classes
+        bad_old = (
+            '[project]\nname = "x"\n'
+            'dependencies = ["requests==2.42.0", "--hash=aaa"]\n'
+        )
+        classes = self._classify("app/pyproject.toml", bad_old, new_doc)
+        assert "unclassified" in classes, classes
+        assert auto_mode._parse_requirement_item("requests==2.42.0") == (
+            [("requests", "2.42.0")],
+            True,
+        )
+
+    def test_round59_read_ledger_lock_open_error_fails_closed(self, tmp_path):
+        root = tmp_path / "state"
+        root.mkdir()
+        base = _row("run")
+        with auto_mode._locked(root):
+            auto_mode._append_ledger_unlocked(root, base)
+        lock_path = root / "lock"
+        real_open = auto_mode.os.open
+        real_unlocked = auto_mode._read_ledger_unlocked
+        unlocked_calls = []
+        state = {"fired": False}
+
+        def wrapped_unlocked(path):
+            unlocked_calls.append(path)
+            return real_unlocked(path)
+
+        def failing_open(path, flags, *args, **kwargs):
+            if not state["fired"] and Path(path) == lock_path:
+                state["fired"] = True
+                raise PermissionError(13, "Permission denied", str(path))
+            return real_open(path, flags, *args, **kwargs)
+
+        monkeypatch = pytest.MonkeyPatch()
+        try:
+            monkeypatch.setattr(auto_mode, "_read_ledger_unlocked", wrapped_unlocked)
+            monkeypatch.setattr(auto_mode.os, "open", failing_open)
+            with pytest.raises(auto_mode.FactError) as excinfo:
+                auto_mode.read_ledger(root)
+        finally:
+            monkeypatch.undo()
+        assert excinfo.value.code == "state_unwritable"
+        assert "lock" in str(excinfo.value)
+        assert state["fired"] is True
+        assert unlocked_calls == []
+
+        # EISDIR-shaped OSError also fails closed.
+        unlocked_calls.clear()
+        state["fired"] = False
+
+        def failing_open_isdir(path, flags, *args, **kwargs):
+            if not state["fired"] and Path(path) == lock_path:
+                state["fired"] = True
+                raise IsADirectoryError(21, "Is a directory", str(path))
+            return real_open(path, flags, *args, **kwargs)
+
+        monkeypatch = pytest.MonkeyPatch()
+        try:
+            monkeypatch.setattr(auto_mode, "_read_ledger_unlocked", wrapped_unlocked)
+            monkeypatch.setattr(auto_mode.os, "open", failing_open_isdir)
+            with pytest.raises(auto_mode.FactError) as excinfo:
+                auto_mode.read_ledger(root)
+        finally:
+            monkeypatch.undo()
+        assert excinfo.value.code == "state_unwritable"
+        assert unlocked_calls == []
+
+        # A flock failure also fails closed instead of reading unlocked.
+        unlocked_calls.clear()
+        state["fired"] = False
+        real_flock = auto_mode.fcntl.flock
+
+        def failing_flock(fd, op):
+            if not state["fired"]:
+                state["fired"] = True
+                raise PermissionError(13, "Permission denied")
+            return real_flock(fd, op)
+
+        monkeypatch = pytest.MonkeyPatch()
+        try:
+            monkeypatch.setattr(auto_mode, "_read_ledger_unlocked", wrapped_unlocked)
+            monkeypatch.setattr(auto_mode.fcntl, "flock", failing_flock)
+            with pytest.raises(auto_mode.FactError) as excinfo:
+                auto_mode.read_ledger(root)
+        finally:
+            monkeypatch.undo()
+        assert excinfo.value.code == "state_unwritable"
+        assert unlocked_calls == []
+
+        # Benign lock-absent read still returns rows without creating a lock.
+        lock_path.unlink()
+        unlocked_calls.clear()
+        rows = auto_mode.read_ledger(root)
+        assert rows == [base]
+        assert not lock_path.exists()
+
+    def test_round59_pnpm_importer_trailing_comment_claim(self):
+        def entry(comment):
+            return self._lock9(
+                "importers:\n  .:\n    dependencies:\n      foo:\n"
+                "        specifier: ^1.0.0\n        version: 1.0.0\n"
+                "    dependenciesMeta:\n"
+                "      foo: {injected: true}" + comment + "\n"
+                "packages:\n  foo@1.0.0: {}\n"
+            )
+
+        def header(comment):
+            return self._lock9(
+                "importers:\n  .:\n    dependencies:\n      foo:\n"
+                "        specifier: ^1.0.0\n        version: 1.0.0\n"
+                "    dependenciesMeta: {foo: {injected: true}}"
+                + comment
+                + "\n"
+                "packages:\n  foo@1.0.0: {}\n"
+            )
+
+        for doc in (entry(" # c"), header(" # c")):
+            assert auto_mode._parse_pnpm_content(doc)[1] is True, doc
+            assert self._classify("pnpm-lock.yaml", doc, doc) == [
+                "unclassified"
+            ], doc
+        for doc in (entry(""), header("")):
+            assert auto_mode._parse_pnpm_content(doc)[1] is False, doc
+            assert self._classify("pnpm-lock.yaml", doc, doc) == [], doc
