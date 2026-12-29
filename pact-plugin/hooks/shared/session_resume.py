@@ -1873,25 +1873,33 @@ def _session_ended(session_dir: str) -> bool:
         return False
 
 
-def _task_folders_of(session_dir: str, recorded_team: str) -> list[str]:
+def _task_folders_of(session_dir: str, recorded_team: str) -> dict[str, bool]:
     """Every folder under tasks/ that can hold the tasks of session_dir's
-    session: the team it recorded last, the teams its journal names (a resume
-    can move the record, so the last one is not enough; the launch in progress
-    has journaled its own team by now), the team whose config names it as lead,
-    and the two folders named for its id."""
+    session, each with whether its tasks are certainly that session's and still
+    where the work is.
+
+    The folders: the team it recorded last, the teams its journal names (a
+    resume can move the record, so the last one is not enough; the launch in
+    progress has journaled its own team by now), the team whose config names it
+    as lead, and the two folders named for its id. Certain are the last three,
+    unless the session moved away from that team: its tasks can then have been
+    re-created, and finished, under the team it moved to."""
     session_id = Path(session_dir).name
+    named_for_it = [generate_team_name({"session_id": session_id}), session_id]
     folders = [recorded_team]
+    moved_from = set()
     for event in read_events_from(session_dir):
         if event.get("type") == "session_start":
             folders.append(event.get("team"))
         elif event.get("type") == "team_realigned":
             folders += [event.get("from"), event.get("to")]
-    folders += [
-        identity_matched_team(session_id),
-        generate_team_name({"session_id": session_id}),
-        session_id,
-    ]
-    return list(dict.fromkeys(f for f in folders if is_safe_path_component(f)))
+            moved_from.add(event.get("from"))
+    folders += [identity_matched_team(session_id), *named_for_it]
+    return {
+        folder: folder not in moved_from
+        and (folder in named_for_it or _read_lead_session_id(folder) == session_id)
+        for folder in folders if is_safe_path_component(folder)
+    }
 
 
 def _in_flight_prompt(
@@ -1906,10 +1914,8 @@ def _in_flight_prompt(
     value the caller read first. Another session's dir counts only once that
     session has ended, so a live parallel session is never read as this
     one's predecessor. Each folder of _task_folders_of that holds in-progress
-    tasks is named. A team whose config names another lead can be this
-    session's own (after a resume into a new team, or a /clear) or that lead's,
-    and the config looks the same in both cases: it is named with a clause that
-    says so. A folder named for the session's id is never in doubt.
+    tasks is named; one that is not certain is named with a clause that asks
+    the lead to check its tasks first.
     """
     own = _same_dir(claim_dir, own_session_dir)
     if not own and not _session_ended(claim_dir):
@@ -1918,11 +1924,8 @@ def _in_flight_prompt(
     if not is_safe_path_component(team):
         team = ""
     phases = open_workflow_phases(claim_dir)
-    # The claim dir is named for its session.
-    session_id = Path(claim_dir).name
-    named_for_it = (session_id, generate_team_name({"session_id": session_id}))
     held = []
-    for folder in _task_folders_of(claim_dir, team):
+    for folder, certain in _task_folders_of(claim_dir, team).items():
         ids = in_progress_task_ids(folder)
         if not ids:
             continue
@@ -1930,11 +1933,10 @@ def _in_flight_prompt(
             f"{', '.join(_sanitize_prompt_field(i) for i in ids)} "
             f"in `tasks/{_sanitize_prompt_field(folder)}/`"
         )
-        if (folder not in named_for_it
-                and _read_lead_session_id(folder) not in ("", session_id)):
+        if not certain:
             text += (
-                " (the config of that team names another session as lead: check "
-                "that these tasks are this session's before you resume them)"
+                " (check these first: they can belong to another session, or can "
+                "already have been re-created and finished under another team)"
             )
         held.append(text)
     if not phases and not held:
