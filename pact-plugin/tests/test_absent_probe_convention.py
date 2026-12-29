@@ -21,10 +21,11 @@ the text hooks send to the model, docstrings excluded:
 * Arm B, per-site pins: every edited site names Glob (or Grep count) with the
   path/pattern split it needs, and both convention copies are the same rule,
   the whole section compared. No other text says what a missing Glob or Grep
-  means, in the wordings MISSING_TOOL knows; other wordings are left to review.
-  The find and awk commands that stand in for a missing Glob or Grep, and the
-  escapes the rule gives for them, are taken from the shipped text and run on
-  real files.
+  means, in the wordings MISSING_TOOL knows. Any other wording passes this
+  module: only review can catch it. The find and awk commands that stand in for
+  a missing Glob or Grep, and the escapes, options and example the rule gives as
+  code, are taken from the shipped text and run on real files. What the rule says
+  only in prose is held by the word-for-word comparison alone.
 * Arm C, paragraph arm: a paragraph naming a known optional path together with
   an existence phrase must also name Glob, or Grep with count. This catches a
   NEW probe site written in prose, which Arm B cannot know about. A probe phrased
@@ -35,7 +36,8 @@ Headings are stripped before any token search, and backticks are stripped on
 both sides of every substring comparison.
 
 PROOFS (each predicted, then observed on a scratch copy of pact-plugin/, never
-the worktree; "observed" names every test that went red):
+the worktree; "observed" names every test of this module that went red, and the
+counts are for this module only: other modules may fail too):
   Arm / proof                     planted change (scratch copy)                         failing test(s), observed
   A  delete guard                 telegram-setup: drop ' && echo "EXISTS" || echo "MISSING"'
                                                                                          test_no_instruction_file_carries_a_bare_probe (1 failed)
@@ -80,33 +82,40 @@ the worktree; "observed" names every test that went red):
   B  paragraph after the bullets  one copy: "When the session does not offer Glob, stop"
                                                                                          test_the_copy_is_the_rule_whole[the copy] + test_only_the_rule_and_the_two_harvest_steps_say_what_a_missing_tool_means (2 failed)
   B  contradict it elsewhere      a new bootstrap paragraph: the same sentence, or
-                                  "If Glob isn't available, stop and report"             test_only_the_rule_and_the_two_harvest_steps_say_what_a_missing_tool_means (1 failed)
+                                  "If Glob isn't available, stop and report", or
+                                  "In place of Glob, use ls"                             test_only_the_rule_and_the_two_harvest_steps_say_what_a_missing_tool_means (1 failed)
   B  find without the slash       both copies: '<folder>' -maxdepth 1                    test_the_copy_is_the_rule_whole + test_a_linked_folder_is_searched (4 failed)
   B  find without ! -type d       both copies                                            test_the_copy_is_the_rule_whole + test_a_folder_with_the_files_name_is_not_listed
-                                                                                         (4 failed)
+                                                                                         + test_a_wildcard_folder_is_searched_at_its_own_depth (6 failed)
   B  find without -maxdepth 1     both copies                                            test_the_copy_is_the_rule_whole + test_a_file_in_a_subfolder_is_not_listed
-                                                                                         + the three rows that replace -maxdepth 1 themselves (10 failed)
+                                                                                         + the three rows that take -maxdepth 1 out or replace it (10 failed)
   B  find with -iname             both copies                                            test_the_copy_is_the_rule_whole + test_a_name_that_differs_only_in_case_is_not_listed
                                                                                          (4 failed)
   B  second find, no slash        both copies: '<path>' -maxdepth 0                      test_the_copy_is_the_rule_whole + test_the_second_find_tells_a_missing_path_from_an_existing_one
                                                                                          (4 failed)
   B  test -e for find             both copies: test -e '<folder>/<file name>'            test_the_copy_is_the_rule_whole + test_no_instruction_file_carries_a_bare_probe + every
                                                                                          TestFindStandIn row except the folder with the file's name, the ./ name
-                                                                                         and the second find (37 failed)
+                                                                                         and the second find (39 failed)
   B  grep -c for awk              both copies: grep -c '<pattern>' '<file>'              test_the_copy_is_the_rule_whole + test_no_instruction_file_carries_a_bare_probe
                                                                                          + the two zero-count rows, on exit 1, + the row with a + in its pattern (9 failed)
   B  awk without +0               both copies                                            test_the_copy_is_the_rule_whole + the two zero-count rows, on empty output (6 failed)
   B  wrong or no quote escape     both copies: '\\'' becomes \\', or its sentence goes     test_the_copy_is_the_rule_whole + every row with a quote in a value (14 failed each)
   B  no name escape               both copies: drop the backslash sentence               test_the_copy_is_the_rule_whole + test_a_literal_name_is_matched_when_escaped_as_the_rule_says
-                                                                                         (8 failed)
+                                                                                         (10 failed; with only the backslash left out of the list, 4)
   B  wrong slash escape           both copies: `/` as `/`                                test_the_copy_is_the_rule_whole + the docs/plans/ row (4 failed)
-  B  wildcard folder depth        both copies: drop -maxdepth <n>                        test_the_copy_is_the_rule_whole + test_a_wildcard_folder_is_searched_at_its_own_depth
-                                                                                         (4 failed)
+  B  wrong option for **          both copies: leave out `! -type d`                     test_the_copy_is_the_rule_whole + test_without_maxdepth_it_searches_subfolders
+                                                                                         + the unreadable subfolder (6 failed)
+  B  wrong folder-wildcard form  both copies: no -maxdepth <n>, or for ! -type d        test_the_copy_is_the_rule_whole + test_a_wildcard_folder_is_searched_at_its_own_depth
+                                                                                         (4 failed each)
+  B  wrong brace example          both copies: `*.md` or `*.[md,txt]`                    test_the_copy_is_the_rule_whole + test_braces_need_one_find_for_each_alternative
+                                                                                         (4 failed each)
   B  edit a harvest stand-in      reverse a clause, or reword the sentence after it      test_harvest_names_its_own_stand_in[prune] (1 failed each)
   B  wrong harvest depth          -mindepth 1, -maxdepth 3 or -maxdepth 1                test_harvest_names_its_own_stand_in[orphan-recovery]
                                                                                          + test_only_journals_directly_in_a_session_folder_are_listed (2 failed each;
                                                                                          -maxdepth 1 also reds the unreadable session folder: 3 failed)
   B  harvest find, other parts    no ! -type d, or no trailing slash                     the same two (2 failed; without the slash, 3 as above)
+  B  call, check, search nouns   MISSING_TOOL: always a result word, or never one       test_missing_tool_wordings_are_seen, or
+                                                                                         test_wordings_about_a_result_are_not_taken_for_a_missing_tool (3 failed each)
   C  plant new prose probe        wrap-up: new paragraph "Read docs/plans/x.md if it exists."
                                                                                          test_no_paragraph_checks_an_optional_path_without_glob (1 failed)
   C  delete pin-memory Glob       pin-memory: drop both "Check the ... with Glob" sentences
@@ -117,7 +126,7 @@ the worktree; "observed" names every test that went red):
   Population rename               skills/pact-handoff-harvest -> renamed dir              population test + 5 harvest rows + every other test that reads
                                                                                          the harvest skill (17 failed)
   Revert to the merge base        every instruction .md at the merge base with main        test_the_copy_is_the_rule_whole + both harvest sentences + test_only_the_rule_and_the_two_harvest_steps_say_what_a_missing_tool_means
-                                                                                         + every test that runs a stand-in command (67 failed)
+                                                                                         + every test that runs a stand-in command (69 failed)
 """
 
 from __future__ import annotations
@@ -1071,7 +1080,7 @@ CONVENTION_BULLETS = (
     "- In place of `Glob`, run one standalone `find '<folder>/' -maxdepth 1 ! -type d -name '<file"
     " name>'`, with `<folder>` the folder the file sits in, whether or not it is under the config root,"
     " and `<file name>` the last part of `pattern`, without `./`. In `<file name>`, put a backslash"
-    " before each `[`, `*` or `?` that is part of a literal name. For braces in `pattern`, such as"
+    " before each `[`, `*`, `?` or `\\` that is part of a literal name. For braces in `pattern`, such as"
     " `*.{md,txt}`, run one `find` for each alternative. For a pattern with `**`, start at the last"
     " folder before the first wildcard and leave out `-maxdepth 1`. For a wildcard in a folder name"
     " without `**`, start at the last folder before the first wildcard and use `-mindepth <n> -maxdepth"
@@ -1088,7 +1097,7 @@ CONVENTION_BULLETS = (
     "- In place of `Grep` with `output_mode` `count`, run one standalone `awk '/<pattern>/{n++} END{print"
     " n+0}' '<file>'` on a file the check above has shown exists. Write `<pattern>` in `awk` syntax: `/`"
     " as `\\/`, and no `(?i)`, `{n}` or backslash before a letter, such as `\\b`, `\\d`, `\\s` or `\\w`."
-    " The printed number is the count. An `awk` error is a `Grep` error.",
+    " The printed number is the count. An `awk` error or warning is a `Grep` error.",
     "- Do not probe with `ls`, `stat`, `test`, `cat`, `head`, `wc -l`, `grep -q`, `grep -c` or `Read`. A"
     " shell check guarded so it cannot fail, by an `||` fallback or inside an `if`, is not a probe; keep"
     " it. A read of the form `cat <task file> | jq ...` is not a probe; keep it.",
@@ -1173,15 +1182,27 @@ def test_harvest_names_its_own_stand_in(passage):
         f" HARVEST_FALLBACKS too:\nexpected: {passage}\nfound:    {found}")
 
 
-# Text that says what to do when a session lacks one of the two tools. "no Glob match",
-# "without a Glob error" and the like speak of a result, not of a missing tool.
+# Text that says what to do when a session lacks one of the two tools, read with backticks
+# stripped. The words come before the tool's name, or after it.
+_BE = r"(?:is|are|was|were|remains?)"
+_BEFORE_TOOL = (
+    r"(?:not|\w+n['’]t) (?:offer|have|include|list|provide|contain|load|see)"
+    r"|(?:cannot|can['’]t|unable to) (?:use|call|find|run)"
+    r"|lack(?:s|ing)?|without|no|neither|in place of")
+_AFTER_TOOL = (
+    rf"(?:{_BE} )?(?:absent|missing|unavailable|left out|disabled|gone)"
+    rf"|(?:(?:{_BE} )?not|{_BE}n['’]t) (?:offered|available|among|listed(?! as)|loaded|registered|provided"
+    r"|present|there|one of|in (?:your|the|its))"
+    r"|(?:cannot|can['’]t) be (?:used|called|loaded|found|run)|does(?: not|n['’]t) (?:exist|load)")
+# "no Glob match" and "no Glob call returned it" speak of a result. "no Glob call ls instead"
+# does not: call, check and search are nouns only before a past tense, "is" or "has", or a stop.
+_RESULT = (
+    r"(?:match|hit|result|error|output|pattern"
+    r"|(?:call|check|search)(?:e?s)?(?:[.,;:)]|$| (?:\w+ed|found|is|was|has|had)\b))")
 MISSING_TOOL = re.compile(
-    r"\b(?:(?:not|\w+n['’]t) (?:offer|have|include|list|provide|contain|load)|(?:cannot|can['’]t|unable to) (?:use|call|find|run)"
-    r"|lack(?:s|ing)?|without|no|neither)\s+(?:(?:the|a|an|any|both|either|access to) )*(?:Glob|Grep)\b"
-    r"(?!(?: (?:and|or|nor) (?:Glob|Grep))? (?:tool )?(?:match|hit|result|error|output|call|check|pattern|search))"
-    r"|\b(?:Glob|Grep)(?: tool)? (?:(?:(?:is|are|was|were|remains?) )?(?:absent|missing|unavailable|left out)"
-    r"|(?:is|are|was|were)(?: not|n['’]t) (?:offered|available|among|listed(?! as)|loaded|registered|provided|present|there|one of|in (?:your|the|its))"
-    r"|(?:cannot|can['’]t) be (?:used|called|loaded|found|run)|does(?: not|n['’]t) (?:exist|load))\b",
+    rf"\b(?:{_BEFORE_TOOL})\s+(?:(?:the|a|an|any|both|either|access to) )*(?:Glob|Grep)\b"
+    rf"(?!(?: (?:and|or|nor) (?:Glob|Grep))? (?:tool )?{_RESULT})"
+    rf"|\b(?:Glob|Grep)(?: tool)? (?:{_AFTER_TOOL})\b",
     re.IGNORECASE)
 
 
@@ -1197,7 +1218,11 @@ def missing_tool_phrases(text: str) -> list[str]:
     "If neither `Glob` nor `Grep` is available", "`Glob` is not one of your tools",
     "a session where `Glob` was left out", "the `Glob` tool cannot be called",
     "`Glob` does not exist in this session", "If `Glob` and `Grep` remain absent",
-    "when `Grep` is not loaded", "without `Glob`, use `ls`"])
+    "when `Grep` is not loaded", "without `Glob`, use `ls`",
+    "Without `Glob` search with `ls`.", "When you lack `Glob` check with `ls`.",
+    "sessions with no `Glob` call `ls` instead", "`Glob` is disabled, stop", "`Glob` not offered: stop",
+    "If the `Glob` tool is gone, use `test -e`", "If you do not see `Glob`, stop",
+    "In place of `Glob`, use `ls`"])
 def test_missing_tool_wordings_are_seen(text):
     assert missing_tool_phrases(text)
 
@@ -1205,17 +1230,19 @@ def test_missing_tool_wordings_are_seen(text):
 @pytest.mark.parametrize("text", [
     "no `Glob` match means absent", "with no `Grep` hits, continue", "without a `Glob` error",
     "do not include `Grep` output", "there is no `Glob` result to act on", "no `Glob` or `Grep` errors",
-    "If no `Glob` call returned the file", "`Glob` is not listed as an error above",
+    "If no `Glob` call returned the file", "without a `Glob` check.", "no `Grep` search has run",
+    "`Glob` is not listed as an error above",
     "`Glob` matches files, never directories", "never use `Glob` for this"])
 def test_wordings_about_a_result_are_not_taken_for_a_missing_tool(text):
     assert not missing_tool_phrases(text)
 
 
 def test_only_the_rule_and_the_two_harvest_steps_say_what_a_missing_tool_means():
-    # A second instruction for the same case, anywhere, could contradict these four.
+    # A second instruction for the same case, anywhere, could contradict these.
     found = collections.Counter((rel, phrase) for rel, text in instruction_texts()
                                 for phrase in missing_tool_phrases(text))
-    want = collections.Counter([*((rel, "not offer Glob") for rel in CONVENTION_COPIES),
+    want = collections.Counter([*((rel, phrase) for rel in CONVENTION_COPIES
+                                  for phrase in ("not offer Glob", "In place of Glob", "In place of Grep")),
                                 (HARVEST, "not offer Glob"), (HARVEST, "not offer Grep")])
     assert found == want, (
         f"Only the '{CONVENTION_HEADING}' rule and the two harvest steps say what a missing Glob or Grep means."
@@ -1274,12 +1301,15 @@ class TestFindStandIn:
     """The `find` commands of the shipped bullets, run on real files."""
 
     @staticmethod
-    def find(rel, folder, name, depth=None):
+    def find(rel, folder, name, option="", instead=""):
         command = shipped_command(convention_bullets(rel)[6], "'<folder>")
-        if depth is not None:
-            assert "-maxdepth 1" in command
-            command = command.replace("-maxdepth 1", depth)
-        return run_command(command, {"<folder>": folder, "<file name>": name})
+        assert option in command, f"{option!r} is not in {command!r}"
+        return run_command(command.replace(option, instead), {"<folder>": folder, "<file name>": name})
+
+    @staticmethod
+    def left_out(rel):
+        """The option the rule says to leave out for a pattern with `**`."""
+        return shipped_escape(convention_bullets(rel)[6], "before the first wildcard and leave out ")
 
     @staticmethod
     def listed(result):
@@ -1338,7 +1368,7 @@ class TestFindStandIn:
         (tmp_path / "f.md").mkdir()
         assert self.listed(self.find(rel, tmp_path, "f.md")) == []
 
-    @pytest.mark.parametrize("name", ["f[1].md", "f*1.md", "f?1.md"])
+    @pytest.mark.parametrize("name", ["f[1].md", "f*1.md", "f?1.md", "f\\1.md"])
     def test_a_literal_name_is_matched_when_escaped_as_the_rule_says(self, rel, tmp_path, name):
         for other in (name, "f1.md", "fx1.md"):
             (tmp_path / other).write_text("x\n", encoding="utf-8")
@@ -1348,19 +1378,27 @@ class TestFindStandIn:
         assert self.listed(self.find(rel, tmp_path, escaped)) == [tmp_path / name]
 
     def test_braces_need_one_find_for_each_alternative(self, rel, tmp_path):
-        for name in ("f.md", "f.txt", "f.py"):
-            (tmp_path / name).write_text("x\n", encoding="utf-8")
-        assert self.listed(self.find(rel, tmp_path, "f.{md,txt}")) == []
-        for name in ("f.md", "f.txt"):
-            assert self.listed(self.find(rel, tmp_path, name)) == [tmp_path / name]
+        pattern = shipped_escape(convention_bullets(rel)[6], "For braces in `pattern`, such as ")
+        start, alternatives, end = re.fullmatch(r"(.*)\{(.+,.+)\}(.*)", pattern).groups()
+        names = [start + alternative + end for alternative in alternatives.split(",")]
+        folder = tmp_path / "d"
+        folder.mkdir()
+        for name in (*names, "*.py"):
+            (folder / name.replace("*", "f")).write_text("x\n", encoding="utf-8")
+        assert self.listed(self.find(rel, folder, pattern)) == []
+        for name in names:
+            assert self.listed(self.find(rel, folder, name)) == [folder / name.replace("*", "f")]
 
     def test_a_wildcard_folder_is_searched_at_its_own_depth(self, rel, tmp_path):
         # The pattern ./*/f.md: two parts from the wildcard on.
         for folder in (tmp_path, tmp_path / "a", tmp_path / "b", tmp_path / "a" / "deeper"):
             folder.mkdir(exist_ok=True)
             (folder / "f.md").write_text("x\n", encoding="utf-8")
-        depth = shipped_command(convention_bullets(rel)[6], "-mindepth").replace("<n>", "2")
-        assert sorted(self.listed(self.find(rel, tmp_path, "f.md", depth))) == [
+        (tmp_path / "c" / "f.md").mkdir(parents=True)
+        bullet = convention_bullets(rel)[6]
+        depth = shipped_command(bullet, "-mindepth")
+        option = shipped_escape(bullet, f"`{depth}` in place of ")
+        assert sorted(self.listed(self.find(rel, tmp_path, "f.md", option, depth.replace("<n>", "2")))) == [
             tmp_path / "a" / "f.md", tmp_path / "b" / "f.md"]
 
     def test_a_name_written_with_dot_slash_finds_nothing(self, rel, tmp_path):
@@ -1373,11 +1411,11 @@ class TestFindStandIn:
         paths = [tmp_path / "x.txt", tmp_path / "a" / "y.txt", tmp_path / "a" / "b" / "z.txt"]
         for path in paths:
             path.write_text("x\n", encoding="utf-8")
-        assert sorted(self.listed(self.find(rel, tmp_path, "*.txt", depth=""))) == sorted(paths)
+        assert sorted(self.listed(self.find(rel, tmp_path, "*.txt", self.left_out(rel)))) == sorted(paths)
 
     def test_an_unreadable_subfolder_is_an_error_even_with_files_listed(self, rel, tmp_path, unreadable):
         (tmp_path / "x.txt").write_text("x\n", encoding="utf-8")
-        result = self.find(rel, tmp_path, "*.txt", depth="")
+        result = self.find(rel, tmp_path, "*.txt", self.left_out(rel))
         assert_failed_with(result, "Permission denied")
         assert [Path(line) for line in result.stdout.splitlines()] == [tmp_path / "x.txt"]
 
