@@ -6252,3 +6252,170 @@ class TestRound57RemediationCli:
                 )
         finally:
             os.umask(old_umask)
+
+
+class TestRound58BaseCli:
+    def _commands(self, token):
+        return (
+            ("end", "--token", token, "--why", "done"),
+            ("heartbeat", "--token", token),
+            (
+                "job", "--token", token, "--item", "issue:1",
+                "--motion", "bugs", "--title", "T",
+            ),
+            ("job-end", "--token", token, "--job", "j1", "--outcome", "parked"),
+            ("check", "--token", token, "--main"),
+            (
+                "review", "--token", token, "--pr", "1", "--verdict",
+                "merge-ready", "--review-doc", "/tmp/review.md",
+                "--head", "a" * 40, "--base", "b" * 40,
+            ),
+            ("gate", "--token", token, "--pr", "1"),
+            (
+                "park", "--token", token, "--item", "issue:1",
+                "--needs", "owner", "--tried", "t", "--recommendation", "r",
+            ),
+        )
+
+    def test_round58_empty_token_is_usage_on_all_token_commands(self, tmp_path):
+        policy = _policy_text(motions='["bugs"]')
+        repo, main_sha = _setup_repo(tmp_path, policy)
+        h = Harness(tmp_path, repo, _state(main_sha))
+        for blank in ("", " "):
+            for argv in self._commands(blank):
+                proc, payload = h.run(*argv)
+                assert proc.returncode == 2, (argv, proc.stdout, proc.stderr)
+                assert payload and payload.get("error") == "usage", (
+                    argv,
+                    payload,
+                )
+                assert payload.get("detail") == "--token must be non-empty", (
+                    argv,
+                    payload,
+                )
+        assert not (h.state_dir / "ledger.jsonl").exists()
+
+    def test_round58_wrong_token_still_lease_lost(self, tmp_path):
+        policy = _policy_text(motions='["bugs"]')
+        repo, main_sha = _setup_repo(tmp_path, policy)
+        h = Harness(tmp_path, repo, _state(main_sha))
+        token, _ = _begin(h)
+        for argv in self._commands("wrong-token"):
+            proc, payload = h.run(*argv)
+            assert proc.returncode == 1, (argv, proc.stdout, proc.stderr)
+            assert "lease_lost" in (payload or {}).get("reasons", []), (
+                argv,
+                payload,
+            )
+        proc, _ = h.run("heartbeat", "--token", token)
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        proc, _ = h.run(
+            "job", "--token", token, "--item", "issue:1",
+            "--motion", "bugs", "--title", "T",
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+
+
+class TestRound58Remediation:
+    def _token_calls(self, job_id):
+        head = "a" * 40
+        base = "b" * 40
+        return (
+            ("check", ("check", "--pr", "1")),
+            (
+                "review",
+                (
+                    "review",
+                    "--pr",
+                    "1",
+                    "--verdict",
+                    "merge-ready",
+                    "--review-doc",
+                    "/tmp/review.md",
+                    "--head",
+                    head,
+                    "--base",
+                    base,
+                ),
+            ),
+            ("gate", ("gate", "--pr", "1")),
+            ("heartbeat", ("heartbeat",)),
+            (
+                "job",
+                ("job", "--item", "issue:2", "--motion", "bugs", "--title", "T"),
+            ),
+            (
+                "park",
+                (
+                    "park",
+                    "--item",
+                    "issue:2",
+                    "--needs",
+                    "owner",
+                    "--tried",
+                    "t",
+                    "--recommendation",
+                    "r",
+                ),
+            ),
+            (
+                "job-end",
+                ("job-end", "--job", job_id, "--outcome", "abandoned"),
+            ),
+            ("end", ("end",)),
+        )
+
+    def _fixture(self, tmp_path):
+        repo, main_sha = _setup_repo(
+            tmp_path, _policy_text(motions='["bugs"]')
+        )
+        h = Harness(tmp_path, repo, _state(main_sha))
+        token, _ = _begin(h)
+        proc, payload = h.run(
+            "job", "--token", token, "--item", "issue:1", "--motion",
+            "bugs", "--title", "T",
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        return h, payload["job_id"]
+
+    def test_round58_empty_token_usage_errors(self, tmp_path):
+        h, job_id = self._fixture(tmp_path)
+        before = h.ledger_rows()
+        for name, args in self._token_calls(job_id):
+            proc, payload = h.run(*args, "--token", "")
+            assert proc.returncode == 2, (name, proc.stdout, proc.stderr)
+            assert payload["error"] == "usage", (name, payload)
+            assert "--token" in payload["detail"], (name, payload)
+        assert h.ledger_rows() == before
+
+
+class TestRound58RemediationCli:
+    def _token_calls(self, job_id):
+        return TestRound58Remediation()._token_calls(job_id)
+
+    def _fixture(self, tmp_path):
+        return TestRound58Remediation()._fixture(tmp_path)
+
+    def test_round58_wrong_token_still_lease_lost(self, tmp_path):
+        h, job_id = self._fixture(tmp_path)
+        for name, args in self._token_calls(job_id):
+            proc, payload = h.run(*args, "--token", "wrong-token")
+            assert proc.returncode == 1, (name, proc.stdout, proc.stderr)
+            assert payload["reasons"] == ["lease_lost"], (name, payload)
+
+    def test_round58_empty_token_does_not_touch_state(self, tmp_path):
+        h, job_id = self._fixture(tmp_path)
+        state_before = {
+            p.name: p.read_bytes()
+            for p in sorted(h.state_dir.iterdir())
+            if p.is_file()
+        }
+        for name, args in self._token_calls(job_id):
+            proc, payload = h.run(*args, "--token", "")
+            assert proc.returncode == 2, (name, proc.stdout, proc.stderr)
+        state_after = {
+            p.name: p.read_bytes()
+            for p in sorted(h.state_dir.iterdir())
+            if p.is_file()
+        }
+        assert state_after == state_before

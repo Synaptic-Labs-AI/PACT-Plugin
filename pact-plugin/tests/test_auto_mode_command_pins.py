@@ -2770,3 +2770,55 @@ class TestRound57CommandPins:
                 old_literal in problem
                 for problem in _round57_changelog_violations(mutated)
             )
+
+
+ROUND58_CHANGELOG_CLAIMS = (
+    "and a stale merge-ready `pr:<n>` whose latest gate `allow` was invalidated by a moved head, moved base or policy change is re-admitted as `pr:<n>` for re-gate even when its non-issue origin item was park-answered while eligible (a stale `gate_denied` row keeps the `origin_answered` skip).",
+    "A non-blank, non-comment pnpm lockfile line whose leading whitespace contains a tab fails closed as `unclassified`, matching the workspace and yarn.lock parsers, while space-indented lines, tabs inside scalar content and comment lines stay clean.",
+    'and a quoted key followed by a separator and a balanced flow or quoted value with trailing content (for example `\'a\': {b: 1} x`, `\'a\': [x] y`, `\'a\': {b: 1} {c: 2}`, `\'a\': "x" y` or `"a": [x] x`) fails closed as `unclassified` while quoted-key separator forms such as `\'a\': [x]` or `"a": {b: 1}` stay clean',
+    "An empty or whitespace-only `--token` is a usage error (exit 2, detail `--token must be non-empty`) on every token-taking subcommand (`check`, `review`, `gate`, `job`, `park`, `job-end`, `heartbeat`, `end`) before policy loading, lease and state checks, while a wrong or expired non-empty token stays exit 1 `lease_lost`.",
+    "while `job` fetches open PRs before taking the state lock only when a cap check needs them (a create with `--opens-pr` or `--pr`, or an update changing the recorded `pr` or turning `opens_pr` on; an unchanged update skips the fetch)",
+)
+ROUND58_OLD_CHANGELOG_LITERALS = (
+    "while `job` fetches open PRs before taking the state lock when `--opens-pr` or `--pr` is supplied",
+)
+
+
+def _round58_changelog_violations(text: str) -> list[str]:
+    problems = [
+        f"R58 CHANGELOG claim missing or repeated: {literal}"
+        for literal in ROUND58_CHANGELOG_CLAIMS
+        if text.count(literal) != 1
+    ]
+    problems.extend(
+        f"old R58 CHANGELOG literal present: {literal}"
+        for literal in ROUND58_OLD_CHANGELOG_LITERALS
+        if literal in text
+    )
+    return problems
+
+
+class TestRound58CommandPins:
+    def test_round58_changelog_claim_literals_are_pinned(self):
+        changelog = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+        assert _round58_changelog_violations(changelog) == []
+
+    @pytest.mark.parametrize("literal", ROUND58_CHANGELOG_CLAIMS)
+    def test_deleting_round58_changelog_claim_reds(self, literal):
+        changelog = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+        mutated = changelog.replace(literal, "", 1)
+        assert mutated != changelog
+        assert any(
+            literal in problem
+            for problem in _round58_changelog_violations(mutated)
+        )
+
+    def test_restoring_old_round58_changelog_literal_reds(self):
+        changelog = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+        for old_literal in ROUND58_OLD_CHANGELOG_LITERALS:
+            mutated = changelog + "\n" + old_literal + "\n"
+            assert any(
+                old_literal in problem
+                for problem in _round58_changelog_violations(mutated)
+            )
+

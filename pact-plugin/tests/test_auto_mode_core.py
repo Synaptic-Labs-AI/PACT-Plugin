@@ -35590,3 +35590,780 @@ class TestRound57RemediationB:
             thread.join()
         assert not errors, errors
         assert len(auto_mode.read_ledger(tmp_path)) == len(rows) + 1
+
+
+class TestRound58Base:
+    def _classify(self, path, old, new):
+        return auto_mode.classify_boundary(
+            _content_facts(path, old, new), _policy()
+        )
+
+    def _lock9(self, body):
+        return "lockfileVersion: '9.0'\n" + body
+
+    def test_round58_f58_1_quoted_key_trailing_content(self):
+        for text in (
+            "'a': {b: 1} x",
+            "'a': [x] y",
+            "'a': {b: 1} {c: 2}",
+            "'a': \"x\" y",
+            "'a', y",
+            '"a": [x] x',
+            "a: [x] y",
+        ):
+            assert auto_mode._pnpm_resolution_balance_ok(text) is False, text
+        for text in (
+            "'a': 1",
+            '"a": 1',
+            "'a': # c",
+            "'a': [x]",
+            '"a": {b: 1}',
+            '"a:b": 1, "a:c": 2',
+            "'a:b': 1, 'a:c': 2",
+            "a: [x], b: {c: 1}",
+            "'a', 'b'",
+            "'a': {b: 1} # c",
+        ):
+            assert auto_mode._pnpm_resolution_balance_ok(text) is True, text
+
+        def field_header(value):
+            return self._lock9(
+                "packages:\n  foo@1.0.0:\n"
+                f"    dependenciesMeta: {value}\n"
+            )
+
+        def block_child(value, section="packages"):
+            return self._lock9(
+                f"{section}:\n  foo@1.0.0:\n    dependenciesMeta:\n"
+                "      bar:\n"
+                f"        injected: {value}\n"
+            )
+
+        def importer_entry(value):
+            return self._lock9(
+                "importers:\n  .:\n    dependencies:\n      foo:\n"
+                "        specifier: ^1.0.0\n        version: 1.0.0\n"
+                "    dependenciesMeta:\n"
+                f"      foo: {{injected: {value}}}\n"
+                "packages:\n  foo@1.0.0: {}\n"
+            )
+
+        def importer_block(value):
+            return self._lock9(
+                "importers:\n  .:\n    dependencies:\n      foo:\n"
+                "        specifier: ^1.0.0\n        version: 1.0.0\n"
+                "    dependenciesMeta:\n      foo:\n"
+                f"        injected: {value}\n"
+                "packages:\n  foo@1.0.0: {}\n"
+            )
+
+        def flow_value(value):
+            return self._lock9(
+                "packages:\n  foo@1.0.0:\n    dependenciesMeta: "
+                f"{{bar: {{injected: {value}}}}}\n"
+            )
+
+        for value in (
+            "'a': {b: 1} x",
+            "'a': [x] y",
+            "'a': {b: 1} {c: 2}",
+            "'a': \"x\" y",
+            "'a', y",
+            '"a": [x] x',
+        ):
+            for doc in (
+                field_header(value),
+                block_child(value),
+                block_child(value, "snapshots"),
+                importer_entry(value),
+                importer_block(value),
+                flow_value(value),
+            ):
+                assert auto_mode._parse_pnpm_content(doc)[1] is True, (
+                    value,
+                    doc,
+                )
+                assert self._classify("pnpm-lock.yaml", doc, doc) == [
+                    "unclassified"
+                ], (value, doc)
+        for value in (
+            "'a': 1",
+            "'a': [x]",
+            "'a': {b: 1}",
+            '"a": {b: 1}',
+            "'a': # c",
+        ):
+            doc = field_header(value)
+            assert auto_mode._parse_pnpm_content(doc)[1] is False, value
+            assert self._classify("pnpm-lock.yaml", doc, doc) == [], value
+
+    def test_round58_f58_2_read_ledger_lock_absent_first_writer(
+        self, tmp_path, monkeypatch
+    ):
+        root = tmp_path / "state"
+        root.mkdir()
+        ledger = root / "ledger.jsonl"
+        base = _row("run")
+        ledger.write_text(
+            json.dumps(base, separators=(",", ":")) + "\n",
+            encoding="utf-8",
+        )
+        real_read = auto_mode._read_ledger_unlocked
+        calls = []
+
+        def racing_read(path):
+            if path != root:
+                return real_read(path)
+            calls.append(path)
+            if len(calls) == 1:
+                (path / "lock").write_text("", encoding="utf-8")
+                with open(ledger, "a", encoding="utf-8") as handle:
+                    handle.write('{"v":1,"event":"answer"')
+                return real_read(path)
+            with open(ledger, "a", encoding="utf-8") as handle:
+                handle.write(
+                    ',"at":"'
+                    + T0
+                    + '","item_key":"issue:1","text":"ok"}\n'
+                )
+            return real_read(path)
+
+        monkeypatch.setattr(auto_mode, "_read_ledger_unlocked", racing_read)
+        rows = auto_mode.read_ledger(root)
+        assert len(calls) == 2
+        assert rows == [
+            base,
+            {
+                "v": 1,
+                "event": "answer",
+                "at": T0,
+                "item_key": "issue:1",
+                "text": "ok",
+            },
+        ]
+
+        missing = tmp_path / "missing"
+        assert auto_mode.read_ledger(missing) == []
+        assert not missing.exists()
+        benign = tmp_path / "benign"
+        benign.mkdir()
+        (benign / "ledger.jsonl").write_text(
+            json.dumps(base, separators=(",", ":")) + "\n",
+            encoding="utf-8",
+        )
+        assert auto_mode.read_ledger(benign) == [base]
+        corrupt = tmp_path / "corrupt"
+        corrupt.mkdir()
+        (corrupt / "ledger.jsonl").write_text("not-json\n", encoding="utf-8")
+        with pytest.raises(auto_mode.FactError) as excinfo:
+            auto_mode.read_ledger(corrupt)
+        assert excinfo.value.code == "ledger_corrupt"
+
+    def test_round58_s1_stale_allow_regates_with_answered_origin(self):
+        pr = {
+            "number": 9,
+            "title": "PR 9",
+            "author": "michael-wojcik",
+            "headRefOid": "h" * 40,
+            "baseRefName": "main",
+        }
+        alert = {"id": "1", "source": "dependabot", "title": "D"}
+        origin = "security:alert:dependabot:1"
+        tip, policy_sha = "b" * 40, "p" * 40
+
+        def ledger(decision="allow", base="o" * 40, answer=True):
+            rows = [
+                _job(job_id="j1", item_key=origin, motion="security", pr=9),
+                _row("job-end", job_id="j1", outcome="merge-ready"),
+                _row(
+                    "gate",
+                    pr=9,
+                    decision=decision,
+                    head_sha="h" * 40,
+                    base_sha=base,
+                    policy_sha=policy_sha,
+                ),
+                _row(
+                    "park",
+                    item_key=origin,
+                    needs="owner",
+                    tried="t",
+                    recommendation="r",
+                    at="2026-12-26T12:05:00Z",
+                ),
+            ]
+            if answer:
+                rows.append(
+                    _row(
+                        "answer",
+                        item_key=origin,
+                        text="proceed",
+                        at="2026-12-26T12:10:00Z",
+                    )
+                )
+            return rows
+
+        def select(rows, policy=None):
+            return auto_mode.select_next(
+                policy
+                or _policy(
+                    motions=["security", "backlog", "stack"],
+                    security_source="alerts",
+                ),
+                _main_health(),
+                tip,
+                [],
+                [pr],
+                [alert],
+                {9: ["src/a.py"]},
+                rows,
+                policy_sha=policy_sha,
+                default_branch="main",
+            )
+
+        stale = select(ledger(decision="allow", base="o" * 40))
+        assert stale["action"] == "start"
+        assert stale["item"]["item_key"] == "pr:9"
+        assert not any(
+            entry["item_key"] == "pr:9"
+            and entry["reason"] == "origin_answered"
+            for entry in stale["skipped"]
+        )
+        denied = select(ledger(decision="deny", base=tip))
+        assert denied["action"] == "none"
+        assert denied["reason"] == "nothing_actionable"
+        unanswered = select(
+            ledger(decision="allow", base="o" * 40, answer=False)
+        )
+        assert unanswered["action"] == "none"
+        assert unanswered["reason"] == "parked_skip"
+        capped = select(
+            ledger(decision="allow", base="o" * 40),
+            policy=_policy(
+                motions=["security", "backlog", "stack"],
+                security_source="alerts",
+                open_pr_cap=1,
+            ),
+        )
+        assert capped["action"] == "start"
+        assert capped["item"]["item_key"] == "pr:9"
+
+    def test_round58_n2_token_option_validation(self):
+        class Args:
+            def __init__(self, token):
+                self.token = token
+
+        for bad in ("", " ", "\t", None, 5):
+            with pytest.raises(auto_mode.UsageError) as excinfo:
+                auto_mode._require_token_option(Args(bad))
+            assert "--token must be non-empty" in str(excinfo.value)
+        assert auto_mode._require_token_option(Args("abc")) == "abc"
+
+    def test_round58_oq1_pnpm_tab_indentation_fails_closed(self):
+        base = (
+            "lockfileVersion: '9.0'\n"
+            "packages:\n"
+            "  foo@1.0.0:\n"
+            "    dependenciesMeta:\n"
+            "      bar:\n"
+            "        injected: true\n"
+        )
+
+        def with_indent(indent):
+            out = []
+            for line in base.splitlines():
+                stripped = line.lstrip(" ")
+                depth = (len(line) - len(stripped)) // 2
+                out.append(indent * depth + stripped)
+            return "\n".join(out) + "\n"
+
+        assert auto_mode._parse_pnpm_content(with_indent("  "))[1] is False
+        for indent in ("\t", "\t ", " \t", "\t\t"):
+            doc = with_indent(indent)
+            assert auto_mode._parse_pnpm_content(doc)[1] is True, repr(
+                indent
+            )
+            assert self._classify("pnpm-lock.yaml", doc, doc) == [
+                "unclassified"
+            ], repr(indent)
+        tab_content = base.replace(
+            "        injected: true", "        injected:\ttrue"
+        )
+        assert auto_mode._parse_pnpm_content(tab_content)[1] is False
+        assert auto_mode._parse_pnpm_content(base + "\t# comment\n")[1] is False
+
+
+class TestRound58Remediation:
+    def _classify(self, path, old, new):
+        return auto_mode.classify_boundary(
+            _content_facts(path, old, new), _policy()
+        )
+
+    def _lock9(self, body):
+        return "lockfileVersion: '9.0'\n" + body
+
+    def test_round58_quoted_key_trailing_content_balance(self):
+        bad_values = (
+            "'a': {b: 1} x",
+            "'a': [x] y",
+            "'a': {b: 1} {c: 2}",
+            '\'a\': "x" y',
+            "'a', y",
+            '"a": [x] x',
+            "'a': 1, y",
+            '\'a\': 1 "x"',
+            "'a': {b: 1}, y",
+        )
+        for value in bad_values:
+            assert auto_mode._pnpm_resolution_balance_ok(value) is False, value
+        good_values = (
+            "'a': {b: 1}",
+            "'a': [x]",
+            "[x] # c",
+            "[x]",
+            '"a": 1',
+            "'a': 1",
+            "'a': [x], 'b': 1",
+        )
+        for value in good_values:
+            assert auto_mode._pnpm_resolution_balance_ok(value) is True, value
+        for value in (
+            "'a': # c",
+            '"a": {b: 1}',
+            '"a:b": 1, "a:c": 2',
+            "'a:b': 1, 'a:c': 2",
+            "a: [x], b: {c: 1}",
+            "'a', 'b'",
+            "'a': {b: 1} # c",
+        ):
+            assert auto_mode._pnpm_resolution_balance_ok(value) is True, value
+
+        def field_header(section, value):
+            return self._lock9(
+                f"{section}:\n  foo@1.0.0:\n    dependenciesMeta: {value}\n"
+            )
+
+        def block_child(section, value):
+            return self._lock9(
+                f"{section}:\n  foo@1.0.0:\n    dependenciesMeta:\n"
+                "      bar:\n"
+                f"        injected: {value}\n"
+            )
+
+        def flow_value(section, value):
+            return self._lock9(
+                f"{section}:\n  foo@1.0.0:\n    dependenciesMeta: {{bar: {value}}}\n"
+            )
+
+        def importer_entry(value):
+            return self._lock9(
+                "importers:\n  .:\n    dependencies:\n      foo:\n"
+                "        specifier: ^1.0.0\n        version: 1.0.0\n"
+                "    dependenciesMeta:\n"
+                f"      foo: {{injected: {value}}}\n"
+                "packages:\n  foo@1.0.0: {}\n"
+            )
+
+        def importer_block(value):
+            return self._lock9(
+                "importers:\n  .:\n    dependencies:\n      foo:\n"
+                "        specifier: ^1.0.0\n        version: 1.0.0\n"
+                "    dependenciesMeta:\n      foo:\n"
+                f"        injected: {value}\n"
+                "packages:\n  foo@1.0.0: {}\n"
+            )
+
+        builders = []
+        for section in ("packages", "snapshots"):
+            builders.append((f"{section}-field-header", lambda v, s=section: field_header(s, v)))
+            builders.append((f"{section}-block-child", lambda v, s=section: block_child(s, v)))
+            builders.append((f"{section}-flow-value", lambda v, s=section: flow_value(s, v)))
+        builders.append(("importer-entry", importer_entry))
+        builders.append(("importer-block", importer_block))
+
+        for label, build in builders:
+            for value in bad_values:
+                doc = build(value)
+                assert auto_mode._parse_pnpm_content(doc)[1] is True, (label, value)
+                assert self._classify(
+                    "pnpm-lock.yaml", doc, doc
+                ) == ["unclassified"], (label, value)
+            for value in good_values:
+                doc = build(value)
+                assert auto_mode._parse_pnpm_content(doc)[1] is False, (label, value)
+                assert self._classify(
+                    "pnpm-lock.yaml", doc, doc
+                ) == [], (label, value)
+
+        # Round42/43 flow-map controls stay clean.
+        for resolution in (
+            "{integrity: a}",
+            '{"a:b": 1, "a:c": 2}',
+            '{"a:": 1}',
+        ):
+            doc = self._lock9(
+                "packages:\n  foo@1.0.0:\n    resolution: " + resolution + "\n"
+            )
+            assert auto_mode._parse_pnpm_content(doc)[1] is False, resolution
+            assert self._classify(
+                "pnpm-lock.yaml", doc, doc
+            ) == [], resolution
+        for flow_map in (
+            "{foo: [{a: 1, b: 2}]}",
+            "[a, b]",
+            "{foo: [[{a: 1, b: 2}]]}",
+        ):
+            assert (
+                auto_mode._pnpm_flow_map_duplicate_keys(flow_map) is False
+            ), flow_map
+
+    def test_round58_read_ledger_lock_absent_first_writer(self, tmp_path):
+        root = tmp_path / "state"
+        root.mkdir()
+        base = _row("run")
+        with auto_mode._locked(root):
+            auto_mode._append_ledger_unlocked(root, base)
+        lock_path = root / "lock"
+        ledger = root / "ledger.jsonl"
+        assert lock_path.exists()
+        lock_path.unlink()
+
+        partial_written = threading.Event()
+        release_writer = threading.Event()
+        writer_errors = []
+
+        def writer():
+            try:
+                with auto_mode._locked(root):
+                    with open(ledger, "a", encoding="utf-8") as handle:
+                        handle.write('{"v":1,"event":"answer"')
+                        handle.flush()
+                        partial_written.set()
+                        release_writer.wait(5)
+                        handle.write(
+                            ',"at":"' + T0 + '","item_key":"issue:1",'
+                            '"text":"ok"}\n'
+                        )
+                        handle.flush()
+            except Exception as exc:  # pragma: no cover - failure capture
+                writer_errors.append(exc)
+
+        writer_thread = threading.Thread(target=writer, daemon=True)
+        original_open = auto_mode.os.open
+        state = {"fired": False}
+
+        def fake_open(path, flags, *args, **kwargs):
+            if not state["fired"] and Path(path) == lock_path:
+                state["fired"] = True
+                writer_thread.start()
+                assert partial_written.wait(5)
+                raise FileNotFoundError(
+                    2, "No such file or directory", str(path)
+                )
+            return original_open(path, flags, *args, **kwargs)
+
+        auto_mode.os.open = fake_open
+        timer = None
+        try:
+            timer = threading.Timer(0.2, release_writer.set)
+            timer.start()
+            rows = auto_mode.read_ledger(root)
+        finally:
+            release_writer.set()
+            if timer is not None:
+                timer.cancel()
+            auto_mode.os.open = original_open
+            if state["fired"]:
+                writer_thread.join(5)
+        assert state["fired"] is True
+        assert writer_errors == []
+        assert rows == [
+            base,
+            {
+                "v": 1,
+                "event": "answer",
+                "at": T0,
+                "item_key": "issue:1",
+                "text": "ok",
+            },
+        ]
+
+        corrupt = tmp_path / "corrupt"
+        corrupt.mkdir()
+        (corrupt / "ledger.jsonl").write_text(
+            json.dumps(base, separators=(",", ":")) + "\nnot-json\n",
+            encoding="utf-8",
+        )
+        with pytest.raises(auto_mode.FactError) as excinfo:
+            auto_mode.read_ledger(corrupt)
+        assert excinfo.value.code == "ledger_corrupt"
+
+        missing = tmp_path / "missing"
+        assert auto_mode.read_ledger(missing) == []
+        assert not missing.exists()
+
+        results = []
+        worker_errors = []
+
+        def same_thread_reader():
+            try:
+                with auto_mode._locked(root):
+                    auto_mode._append_ledger_unlocked(
+                        root, _row("park", item_key="issue:2")
+                    )
+                    results.append(auto_mode.read_ledger(root))
+            except Exception as exc:  # pragma: no cover - failure capture
+                worker_errors.append(exc)
+
+        worker = threading.Thread(target=same_thread_reader, daemon=True)
+        worker.start()
+        worker.join(5)
+        assert not worker.is_alive(), "read_ledger deadlocked under _locked"
+        assert worker_errors == []
+        assert results and results[0][-1]["event"] == "park"
+
+    def test_round58_read_ledger_partial_line_retry_under_lock(self, tmp_path):
+        root = tmp_path / "state"
+        root.mkdir()
+        base = _row("run")
+        ledger = root / "ledger.jsonl"
+        ledger.write_text(
+            json.dumps(base, separators=(",", ":")) + "\n",
+            encoding="utf-8",
+        )
+        real_read = auto_mode._read_ledger_unlocked
+        calls = []
+
+        def racing_read(path):
+            if path != root:
+                return real_read(path)
+            calls.append(path)
+            if len(calls) == 1:
+                (path / "lock").write_text("", encoding="utf-8")
+                with open(ledger, "a", encoding="utf-8") as handle:
+                    handle.write('{"v":1,"event":"answer"')
+                return real_read(path)
+            with open(ledger, "a", encoding="utf-8") as handle:
+                handle.write(
+                    ',"at":"' + T0 + '","item_key":"issue:1","text":"ok"}\n'
+                )
+            return real_read(path)
+
+        monkeypatch = pytest.MonkeyPatch()
+        try:
+            monkeypatch.setattr(
+                auto_mode, "_read_ledger_unlocked", racing_read
+            )
+            rows = auto_mode.read_ledger(root)
+        finally:
+            monkeypatch.undo()
+        assert len(calls) == 2
+        assert rows == [
+            base,
+            {
+                "v": 1,
+                "event": "answer",
+                "at": T0,
+                "item_key": "issue:1",
+                "text": "ok",
+            },
+        ]
+
+    def test_round58_stale_pr_regate_with_answered_origin(self):
+        policy = _policy(
+            climb_targets=[{"id": "perf", "title": "Speed"}],
+        )
+        head, base, policy_sha = "h" * 40, "b" * 40, "p" * 40
+        prs = [
+            {
+                "number": 9,
+                "title": "PR 9",
+                "author": "michael-wojcik",
+                "headRefOid": head,
+                "baseRefName": "main",
+            }
+        ]
+        job = _job(
+            job_id="j1",
+            item_key="climb:perf",
+            motion="climb",
+            title="Speed",
+            opens_pr=True,
+            stage="reviewed",
+            pr=9,
+            head_sha=head,
+            base_sha=base,
+            branch="b",
+            worktree="w",
+            review_doc="r",
+        )
+        rows = [
+            job,
+            _row("park", item_key="climb:perf", needs="owner", tried="t", recommendation="r"),
+            _row("answer", item_key="climb:perf", text="go"),
+            _row("job-end", job_id="j1", outcome="merge-ready"),
+            _row(
+                "gate",
+                pr=9,
+                decision="allow",
+                head_sha=head,
+                base_sha="a" * 40,
+                policy_sha=policy_sha,
+            ),
+        ]
+        for label, ledger in (
+            ("park-answered", rows),
+            ("no-park-answer", [rows[0], rows[3], rows[4]]),
+        ):
+            result = auto_mode.select_next(
+                policy,
+                _main_health(),
+                base,
+                [],
+                prs,
+                [],
+                {9: ["src/a.py"]},
+                ledger,
+                policy_sha=policy_sha,
+                default_branch="main",
+            )
+            assert result["action"] == "start", (label, result)
+            assert result["item"]["item_key"] == "pr:9", (label, result)
+
+        capped = _policy(
+            climb_targets=[{"id": "perf", "title": "Speed"}],
+            open_pr_cap=0,
+        )
+        result = auto_mode.select_next(
+            capped,
+            _main_health(),
+            base,
+            [],
+            prs,
+            [],
+            {9: ["src/a.py"]},
+            rows,
+            policy_sha=policy_sha,
+            default_branch="main",
+        )
+        assert result["action"] == "start", result
+        assert result["item"]["item_key"] == "pr:9", result
+
+        # Pinned adjacent non-stale shape stays none.
+        adjacent_policy = _policy(
+            motions=["security", "backlog", "stack"],
+            security_source="alerts",
+        )
+        alert = {"id": "1", "source": "dependabot", "title": "D"}
+        adjacent_ledger = [
+            _job(job_id="j1", item_key="security:alert:dependabot:1", motion="security", pr=9),
+            _row("job-end", job_id="j1", outcome="merge-ready"),
+            _row(
+                "gate",
+                pr=9,
+                decision="deny",
+                head_sha=head,
+                base_sha=base,
+                policy_sha=policy_sha,
+            ),
+            _row(
+                "park",
+                item_key="security:alert:dependabot:1",
+                needs="owner",
+                tried="t",
+                recommendation="r",
+                at=T1,
+            ),
+            _row(
+                "answer",
+                item_key="security:alert:dependabot:1",
+                text="proceed",
+                at=T1,
+            ),
+        ]
+        adjacent = auto_mode.select_next(
+            adjacent_policy,
+            _main_health(),
+            base,
+            [],
+            prs,
+            [alert],
+            {9: ["src/a.py"]},
+            adjacent_ledger,
+            policy_sha=policy_sha,
+            default_branch="main",
+        )
+        assert adjacent["action"] == "none", adjacent
+        assert adjacent["reason"] == "nothing_actionable", adjacent
+
+    def test_round58_pnpm_tab_indentation_fail_closed(self):
+        valid = (
+            "lockfileVersion: '9.0'\n"
+            "\n"
+            "settings:\n"
+            "  autoInstallPeers: true\n"
+            "\n"
+            "importers:\n"
+            "  .:\n"
+            "    dependencies:\n"
+            "      foo:\n"
+            "        specifier: ^1.0.0\n"
+            "        version: 1.0.0\n"
+            "\n"
+            "packages:\n"
+            "  foo@1.0.0:\n"
+            "    resolution: {integrity: sha512-abc}\n"
+            "\n"
+            "snapshots:\n"
+            "  foo@1.0.0: {}\n"
+        )
+
+        def tabify(text, repl):
+            out = []
+            for line in text.splitlines():
+                n = len(line) - len(line.lstrip(" "))
+                if n:
+                    levels = n // 2
+                    out.append(repl * levels + line[n:])
+                else:
+                    out.append(line)
+            return "\n".join(out) + "\n"
+
+        for label, text in (
+            ("tab_space", tabify(valid, "\t ")),
+            ("two_tabs", tabify(valid, "\t\t")),
+            ("one_tab", tabify(valid, "\t")),
+            ("space_tab", tabify(valid, " \t")),
+        ):
+            assert auto_mode._parse_pnpm_content(text)[1] is True, label
+            assert self._classify(
+                "pnpm-lock.yaml", text, text
+            ) == ["unclassified"], label
+            classes = self._classify("pnpm-lock.yaml", valid, text)
+            assert "unclassified" in classes, (label, classes)
+
+        for label, text in (
+            ("spaces", valid),
+            (
+                "trailing-tab-in-content",
+                valid.replace("specifier: ^1.0.0\n", "specifier: ^1.0.0\t\n"),
+            ),
+            (
+                "tab-in-quoted-value",
+                valid.replace(
+                    "specifier: ^1.0.0\n", 'specifier: "^1.0.0\t"\n'
+                ),
+            ),
+            (
+                "tab-in-quoted-integrity",
+                valid.replace(
+                    "resolution: {integrity: sha512-abc}",
+                    'resolution: {integrity: "sha512-a\tb"}',
+                ),
+            ),
+            ("tab-indented-comment", "\t# tab comment\n" + valid),
+        ):
+            assert auto_mode._parse_pnpm_content(text)[1] is False, label
+            assert self._classify(
+                "pnpm-lock.yaml", text, text
+            ) == [], label

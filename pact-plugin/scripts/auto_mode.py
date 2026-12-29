@@ -1505,7 +1505,14 @@ def read_ledger(root: Path) -> list[dict]:
         try:
             fd = os.open(lock_path, os.O_RDONLY)
         except FileNotFoundError:
-            rows = _read_ledger_unlocked(root)
+            if lock_path.exists():
+                continue
+            try:
+                rows = _read_ledger_unlocked(root)
+            except FactError as exc:
+                if exc.code == "ledger_corrupt" and lock_path.exists():
+                    continue
+                raise
             if not lock_path.exists():
                 return rows
             continue
@@ -2617,6 +2624,11 @@ def select_next(
     )
     merge_ready_prs = {entry["pr"] for entry in gate_state["fresh"]}
     stale_prs = {entry["pr"] for entry in gate_state["stale"]}
+    stale_allow_prs = {
+        entry["pr"]
+        for entry in gate_state["stale"]
+        if "gate_denied" not in (entry.get("reasons") or ())
+    }
 
     def pr_origin_item_keys(number: int) -> set[str]:
         return _pr_origin_item_keys(ledger, number)
@@ -2704,8 +2716,11 @@ def select_next(
     stale_regate_available = any(
         not parked_unanswered(f"pr:{number}", ledger)
         and not pr_origin_parked_unanswered(number)
-        and not pr_origin_parked_answered(number)
         and not is_non_default_base(number)
+        and (
+            number in stale_allow_prs
+            or not pr_origin_parked_answered(number)
+        )
         for number in retryable_prs
     )
     if cap_blocked and not stale_regate_available:
@@ -2745,12 +2760,16 @@ def select_next(
                 return None
             if pr_origin_parked_unanswered(number):
                 return "parked_skip"
-            if pr_origin_parked_answered(number):
-                return "origin_answered"
             if is_non_default_base(number):
                 return "non_default_base"
+            if number in stale_allow_prs:
+                # A stale gate allow re-gates as pr:<n>, even when a
+                # non-issue origin item was park-answered while eligible.
+                return None
+            if pr_origin_parked_answered(number):
+                return "origin_answered"
             if number in stale_prs:
-                # A stale gate allow is re-gateable as pr:<n>, not settled.
+                # A stale gate row is re-gateable as pr:<n>, not settled.
                 return None
             if item_key in merge_ready_keys:
                 return "settled"
@@ -9822,21 +9841,50 @@ def _pnpm_trailing_comment_ok(rest: str) -> bool:
     return stripped != rest and stripped.startswith("#")
 
 
+def _pnpm_balanced_gap_ok(gap: str, *, is_last: bool) -> bool:
+    """Validate depth-0 text after a balanced token (separators, bare runs)."""
+    if not gap:
+        return is_last
+    if gap[0] == " " and gap.lstrip(" ").startswith("#"):
+        return is_last
+    if not gap.strip():
+        return is_last
+    stripped = gap.lstrip()
+    if stripped[0] not in ":,":
+        return False
+    separator = stripped[0]
+    rest = stripped[1:]
+    while True:
+        lead = rest.lstrip()
+        if lead.startswith("#"):
+            return rest != lead and is_last
+        if not lead:
+            if separator == ",":
+                return not is_last
+            return True
+        if separator == ":":
+            comma = lead.find(",")
+            if comma == -1:
+                return is_last
+            rest = lead[comma + 1 :]
+            separator = ","
+        else:
+            colon = lead.find(":")
+            comma = lead.find(",")
+            if colon == -1 or (comma != -1 and comma < colon):
+                return False
+            rest = lead[colon + 1 :]
+            separator = ":"
+
+
 def _pnpm_resolution_balance_ok(inner: str) -> bool:
     text = inner.strip()
     if not text:
         return True
     length = len(text)
-    if text[0] in ("'", '"'):
-        end = _pnpm_quoted_end(text, 0)
-        if end == -1:
-            return False
-        if _pnpm_trailing_comment_ok(text[end:]):
-            return True
-        if not text[end:].lstrip().startswith((":", ",")):
-            return False
-    starts_flow = text[0] in "{["
     stack: list[str] = []
+    balanced: list[tuple[int, int]] = []
+    flow_start: int | None = None
     index = 0
     while index < length:
         char = text[index]
@@ -9844,22 +9892,54 @@ def _pnpm_resolution_balance_ok(inner: str) -> bool:
             end = _pnpm_quoted_end(text, index)
             if end == -1:
                 return False
+            if not stack:
+                balanced.append((index, end))
             index = end
             continue
+        if (
+            char == "#"
+            and not stack
+            and index > 0
+            and text[index - 1] == " "
+        ):
+            break
         if char in "{[":
+            if not stack:
+                flow_start = index
             stack.append(char)
         elif char == "}":
             if not stack or stack[-1] != "{":
                 return False
             stack.pop()
+            if not stack and flow_start is not None:
+                balanced.append((flow_start, index + 1))
+                flow_start = None
         elif char == "]":
             if not stack or stack[-1] != "[":
                 return False
             stack.pop()
+            if not stack and flow_start is not None:
+                balanced.append((flow_start, index + 1))
+                flow_start = None
         index += 1
-        if starts_flow and not stack:
-            return _pnpm_trailing_comment_ok(text[index:])
-    return not stack
+    if stack:
+        return False
+    if not balanced:
+        return True
+    if text[0] in "{[":
+        return _pnpm_trailing_comment_ok(text[balanced[0][1] :])
+    for position, (_start, end) in enumerate(balanced):
+        next_start = (
+            balanced[position + 1][0]
+            if position + 1 < len(balanced)
+            else length
+        )
+        if not _pnpm_balanced_gap_ok(
+            text[end:next_start],
+            is_last=position + 1 == len(balanced),
+        ):
+            return False
+    return True
 
 
 def _pnpm_resolution_source(value: str) -> str | None:
@@ -10088,7 +10168,11 @@ def _parse_pnpm_content(text: str):
         stripped = raw_line.strip()
         if not stripped or stripped.startswith("#"):
             continue
-        indent = len(raw_line) - len(raw_line.lstrip(" \t"))
+        leading = raw_line[: len(raw_line) - len(raw_line.lstrip(" \t"))]
+        if "\t" in leading:
+            bad = True
+            continue
+        indent = len(leading)
         is_top = indent == 0
         if "{" in stripped or "[" in stripped:
             if _yaml_flow_prefixed_collection(stripped):
@@ -13910,6 +13994,7 @@ def cmd_begin(ctx: Context, args):
 
 
 def cmd_end(ctx: Context, args):
+    _require_token_option(args)
     root = ctx.state_root()
     now = utcnow()
     with _locked(root):
@@ -13932,6 +14017,7 @@ def cmd_end(ctx: Context, args):
 
 
 def cmd_heartbeat(ctx: Context, args):
+    _require_token_option(args)
     root = ctx.state_root()
     now = utcnow()
     with _locked(root):
@@ -14020,6 +14106,7 @@ def _reject_opens_pr_update(args, existing):
 
 
 def cmd_job(ctx: Context, args):
+    _require_token_option(args)
     if args.pr is not None:
         _require_positive_pr(args.pr)
     if args.stage == "reviewed" and args.opens_pr is True:
@@ -14277,6 +14364,7 @@ def cmd_job(ctx: Context, args):
 
 
 def cmd_job_end(ctx: Context, args):
+    _require_token_option(args)
     root = ctx.state_root()
     now = utcnow()
     with _locked(root):
@@ -14304,6 +14392,13 @@ def cmd_job_end(ctx: Context, args):
 def _require_positive_pr(value) -> None:
     if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
         raise UsageError("--pr must be a positive integer")
+
+
+def _require_token_option(args) -> str:
+    token = getattr(args, "token", None)
+    if not isinstance(token, str) or not token.strip():
+        raise UsageError("--token must be non-empty")
+    return token
 
 
 def _cmd_check_main(ctx: Context, policy: dict, root: Path, token: str):
@@ -14350,8 +14445,7 @@ def cmd_check(ctx: Context, args):
         raise UsageError("check requires exactly one of --pr, --head/--base, or --main")
     if (args.head is None) != (args.base is None):
         raise UsageError("--head and --base must be supplied together")
-    if not args.token:
-        raise UsageError("--token is required")
+    _require_token_option(args)
     if args.pr is not None:
         _require_positive_pr(args.pr)
     if has_pair and (
@@ -14476,6 +14570,7 @@ def cmd_check(ctx: Context, args):
 
 
 def cmd_review(ctx: Context, args):
+    _require_token_option(args)
     _require_positive_pr(args.pr)
     reviewed_head = str(args.head).lower() if isinstance(args.head, str) else ""
     if not _is_sha(reviewed_head):
@@ -14549,6 +14644,7 @@ def cmd_review(ctx: Context, args):
 
 
 def cmd_gate(ctx: Context, args):
+    _require_token_option(args)
     pr = args.pr
     _require_positive_pr(pr)
     policy = ctx.policy()
@@ -14623,6 +14719,7 @@ def cmd_gate(ctx: Context, args):
 
 
 def cmd_park(ctx: Context, args):
+    _require_token_option(args)
     if not isinstance(args.item, str) or not args.item.strip():
         raise UsageError("--item must be non-empty")
     root = ctx.state_root()
