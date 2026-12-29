@@ -162,7 +162,7 @@ class TestM3TeachbackExempt:
 
 
 # =============================================================================
-# M4 — secretary task (exempt Surface 1, signal-type proxy) → no warn
+# M4 — secretary task (exempt Surface 1) → no warn
 # M5 — signal-task (blocker or algedonic) → no warn
 # =============================================================================
 class TestM4M5Exempt:
@@ -182,6 +182,31 @@ class TestM4M5Exempt:
             metadata={**completion, "type": signal_type},
         )
         assert gate._evaluate(_complete_update("S")) is None
+
+    @pytest.mark.parametrize("signal_type", ["blocker", "algedonic"])
+    def test_no_warn_when_the_completing_write_sets_the_type(
+        self, tmp_path, monkeypatch, pact_context, signal_type,
+    ):
+        _ctx(pact_context, monkeypatch, tmp_path)
+        _seed_task(tmp_path, TEAM, "S", subject="devops: raise blocker",
+                   owner="devops", metadata={})
+        assert gate._evaluate(
+            _complete_update("S", metadata={"type": signal_type})) is None
+
+    @pytest.mark.parametrize("prefix", ["", "PACT:"], ids=["bare", "prefixed"])
+    def test_no_warn_on_a_secretary_task(
+        self, tmp_path, monkeypatch, pact_context, prefix,
+    ):
+        """M4: the type in the team config exempts, not the name."""
+        _ctx(pact_context, monkeypatch, tmp_path)
+        _seed_team_config(tmp_path, monkeypatch, TEAM, members=[
+            {"name": "scribe", "agentType": prefix + "pact-secretary"},
+            {"name": "secretary", "agentType": prefix + "pact-backend-coder"},
+        ])
+        _seed_task(tmp_path, TEAM, "42", subject="save the notes", owner="scribe")
+        _seed_task(tmp_path, TEAM, "43", subject="save the notes", owner="secretary")
+        assert gate._evaluate(_complete_update("42")) is None
+        assert gate._evaluate(_complete_update("43")) is not None
 
     @pytest.mark.parametrize("metadata", [{}, {"completion_type": "signal"}],
                              ids=["work", "auditor"])

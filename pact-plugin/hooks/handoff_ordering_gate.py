@@ -140,6 +140,16 @@ except BaseException:  # noqa: BLE001 — fail-OPEN catch-all (warn gate never d
     _IMPORTS_OK = False
 
 
+def _metadata_as_of_write(task: dict, tool_input: dict) -> dict:
+    """The task's metadata on disk overlaid with this write's: PreToolUse runs
+    before the write lands."""
+    merged: dict = {}
+    for source in (task.get("metadata"), tool_input.get("metadata")):
+        if isinstance(source, dict):
+            merged.update(source)
+    return merged
+
+
 def _evaluate(input_data: dict) -> str | None:
     """Return an actionable advisory string when the completing TaskUpdate is
     the #956 ordering mistake, else None.
@@ -203,7 +213,7 @@ def _evaluate(input_data: dict) -> str | None:
         return None
 
     # HANDOFF-expecting predicate (the SSOT-reuse composition):
-    #   exempt(task)            = is_signal_task(metadata)                   # blocker, algedonic
+    #   exempt(task)            = is_signal_task(metadata as of this write)  # blocker, algedonic
     #                             OR is_self_complete_exempt(task, team_name)   # secretary
     #                             OR is_teachback_subject(subject)            # Task-A
     #   handoff_expecting(task) = owner is a non-empty string (teammate, bare
@@ -219,7 +229,7 @@ def _evaluate(input_data: dict) -> str | None:
     # is_self_complete_exempt docstring (shared/intentional_wait.py) for the
     # canonical exempt-surface definition.
     if (
-        is_signal_task(metadata)
+        is_signal_task(_metadata_as_of_write(task, tool_input))
         or is_self_complete_exempt(task, team_name)
         or is_teachback_subject(subject)
     ):
@@ -541,13 +551,9 @@ def _evaluate_dispatch_variety(input_data: dict) -> str | None:
     # owner it is asking about; the predicate owns what exemption means.
     subject = task.get("subject") or ""
     task_as_of_this_write = {**task, "owner": owner}
-    # Disk overlaid with this write, so a type sent in the same call counts.
     disk_metadata = task.get("metadata")
     incoming_metadata = tool_input.get("metadata")
-    metadata: dict = {}
-    for source in (disk_metadata, incoming_metadata):
-        if isinstance(source, dict):
-            metadata.update(source)
+    metadata = _metadata_as_of_write(task, tool_input)
     if (
         is_signal_task(metadata)
         or is_self_complete_exempt(task_as_of_this_write, team_name)

@@ -1003,12 +1003,8 @@ def _emit_dispatch_site(
         if not spawned and is_teachback_exempt(owner, member_team):
             return ""
         #     A blocker or algedonic task is no work at all, with or without
-        #     completion_type, which is_self_complete_exempt also needs. Both
-        #     are the ordering gate's exemptions, asked with the owner of this
-        #     write. The auditor's task has no such type and stays in.
-        if is_signal_task(task.get("metadata")) or is_self_complete_exempt(
-            {**task, "owner": owner}, member_team
-        ):
+        #     completion_type. The auditor's task has no such type and stays in.
+        if is_signal_task(task.get("metadata")):
             return ""
         # (7) O_EXCL dedup claim on (team, task_id).
         claim = _claim_dispatch_site(team_name, task_id)
