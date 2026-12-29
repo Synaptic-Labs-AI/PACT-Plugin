@@ -35,10 +35,10 @@ Exit codes:
   3  unreadable/unwritable fact or state; JSON {"error": <code>, "detail": ...}
 
 Decision reasons (exit 1): moved_head, moved_base, missing_recorded_base,
-missing_recorded_pr, non_default_base, pr_not_open, boundary:<class>,
-check_failed, review_not_merge_ready, receipt_missing, policy_malformed,
-policy_changed, untrusted_author, motion_disabled, cap_reached, parked_skip,
-lease_held, lease_lost.
+missing_recorded_pr, missing_gate_allow, non_default_base, pr_not_open,
+boundary:<class>, check_failed, review_not_merge_ready, receipt_missing,
+policy_malformed, policy_changed, untrusted_author, motion_disabled,
+cap_reached, parked_skip, lease_held, lease_lost.
 
 Select outcomes (exit 0): action none carries reason nothing_actionable,
 parked_skip, or cap_reached (parked_skip and cap_reached are also exit-1
@@ -1948,9 +1948,14 @@ def latest_plan_path(item_key: str, ledger: list[dict]):
 def alert_item_key(alert: dict) -> str | None:
     """Stable alert item key: `security:alert:<source>:<number>` (id fallback)."""
     number = alert.get("number")
-    ident = str(number) if number is not None else alert.get("id")
-    if ident is None:
-        return None
+    if number is not None:
+        if not (_is_int(number) and number > 0):
+            return None
+        ident = number
+    else:
+        ident = alert.get("id")
+        if not (_is_int(ident) and ident > 0):
+            return None
     return f"security:alert:{alert.get('source') or ''}:{ident}"
 
 
@@ -2321,10 +2326,22 @@ def _fetch_alert_endpoint(
     for raw in items:
         if not isinstance(raw, dict):
             raise FactError("security_source_unreadable", f"{endpoint} entry is not an object")
-        ident = raw.get("id", raw.get("number"))
-        if ident is None:
-            raise FactError("security_source_unreadable", f"{endpoint} entry has no id")
         number = raw.get("number")
+        ident = raw.get("id")
+        if number is None and ident is None:
+            raise FactError("security_source_unreadable", f"{endpoint} entry has no id")
+        if number is not None and not (_is_int(number) and number > 0):
+            raise FactError(
+                "security_source_unreadable",
+                f"{endpoint} entry has a non-integer id/number",
+            )
+        if ident is not None and not (_is_int(ident) and ident > 0):
+            raise FactError(
+                "security_source_unreadable",
+                f"{endpoint} entry has a non-integer id/number",
+            )
+        if ident is None:
+            ident = number
         title = ""
         if source == "dependabot":
             advisory = raw.get("security_advisory")
@@ -15265,6 +15282,46 @@ def cmd_job_end(ctx: Context, args):
                     {
                         "job_id": args.job,
                         "detail": "merge-ready requires a recorded PR on the job",
+                    },
+                )
+            # Stale allows after pin drift are handled by gate_allow_open_prs;
+            # this ledger check closes the no-allow/mismatched-PR gap without I/O.
+            latest_gate = None
+            for row in ledger:
+                if row.get("event") != "gate":
+                    continue
+                row_pr = row.get("pr")
+                if (
+                    isinstance(row_pr, int)
+                    and not isinstance(row_pr, bool)
+                    and row_pr == pr
+                ):
+                    latest_gate = row
+            head_sha = job.get("head_sha")
+            base_sha = job.get("base_sha")
+            gate_head = latest_gate.get("head_sha") if latest_gate else None
+            gate_base = latest_gate.get("base_sha") if latest_gate else None
+            if not (
+                isinstance(head_sha, str)
+                and head_sha.strip()
+                and isinstance(base_sha, str)
+                and base_sha.strip()
+                and latest_gate is not None
+                and latest_gate.get("decision") == "allow"
+                and isinstance(gate_head, str)
+                and isinstance(gate_base, str)
+                and gate_head.lower() == head_sha.lower()
+                and gate_base.lower() == base_sha.lower()
+            ):
+                raise DenyError(
+                    ["missing_gate_allow"],
+                    {
+                        "job_id": args.job,
+                        "pr": pr,
+                        "detail": (
+                            "merge-ready requires a latest allow gate row for the "
+                            "job's recorded PR at its recorded head and base"
+                        ),
                     },
                 )
         _append_ledger_unlocked(

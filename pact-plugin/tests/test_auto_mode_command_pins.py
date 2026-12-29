@@ -379,13 +379,13 @@ class TestArgumentModesAndScriptSurface:
         for invocation in (
             'python3 "{plugin_root}/scripts/auto_mode.py" begin',
             'python3 "{plugin_root}/scripts/auto_mode.py" select',
-            'python3 "{plugin_root}/scripts/auto_mode.py" job --token <t> --item "<item_key>"',
+            'python3 "{plugin_root}/scripts/auto_mode.py" job --token <t> --item=\'<item_key>\'',
             'python3 "{plugin_root}/scripts/auto_mode.py" check --token <t> --pr <n>',
             'python3 "{plugin_root}/scripts/auto_mode.py" review --token <t> --pr <n>',
             'python3 "{plugin_root}/scripts/auto_mode.py" gate --token <t> --pr <n>',
-            'python3 "{plugin_root}/scripts/auto_mode.py" park --token <t> --item "<key>"',
-            'python3 "{plugin_root}/scripts/auto_mode.py" park --token <t> --item "<key>" --needs boundary --reason="<reasons>"',
-            'python3 "{plugin_root}/scripts/auto_mode.py" park --token <t> --item "<key>" --needs <boundary|owner|access>',
+            'python3 "{plugin_root}/scripts/auto_mode.py" park --token <t> --item=\'<key>\'',
+            'python3 "{plugin_root}/scripts/auto_mode.py" park --token <t> --item=\'<key>\' --needs boundary --reason="<reasons>"',
+            'python3 "{plugin_root}/scripts/auto_mode.py" park --token <t> --item=\'<key>\' --needs <boundary|owner|access>',
             'python3 "{plugin_root}/scripts/auto_mode.py" job-end --token <t> --job <job_id>',
             'python3 "{plugin_root}/scripts/auto_mode.py" digest',
             'python3 "{plugin_root}/scripts/auto_mode.py" end --token <t>',
@@ -752,7 +752,7 @@ class TestRound2CommandPins:
             "`ref_unreadable` while the head commit is absent (only `gate` "
             "fetches a locally absent live PR head itself)"
         ) in block
-        assert 'reuse it — `git -C "<path>" checkout --detach <head_sha>`' in block
+        assert "reuse it — `git -C '<path>' checkout --detach <head_sha>`" in block
 
     def test_step6_pins_plan_path_reuse(self):
         block = _numbered_step(COMMAND.read_text(encoding="utf-8"), 6)
@@ -811,7 +811,7 @@ ANSWER_MODE_LITERALS = (
     "never write it inside double quotes or an unquoted expansion",
     "start from `PACT_AUTO_MODE_ANSWER_EOF` and while any answer line equals it, append a suffix until none does",
     "write the text to a file with a file tool",
-    '`--text="$(cat "<path>")"` so the shell never parses it',
+    '`--text="$(cat \'<path>\')"` so the shell never parses it',
     ANSWER_HEREDOC_BLOCK,
 )
 STEP8_PUBLISH_LITERALS = (
@@ -826,9 +826,9 @@ STEP8_PUBLISH_LITERALS = (
     "A local-only commit is not a reviewed head until it is published.",
 )
 STEP8_RECOVERY_LITERALS = (
-    'when the worktree HEAD is a local commit not yet pushed (it differs from the live PR head), publish it as in step 8, re-run peer-review at the new head, and re-run `check` and `review`; when the live PR head is a commit the worktree lacks, fetch the live PR head as in step 4 (`git fetch origin refs/pull/<n>/head` or the PR\'s head ref); read the live PR head (`live_head=$(gh pr view <n> --json headRefOid --jq .headRefOid)`) and check `git merge-base --is-ancestor HEAD "$live_head"`: when it succeeds (the worktree HEAD is behind the live head; a fast-forward), for a new-PR item keep the job branch checked out and move it to the live head (`git -C "<worktree>" checkout auto-mode/<motion>-<item-slug>`, then `git -C "<worktree>" reset --hard <live_head>`), while for a PR-sourced item check out the detached worktree at the live head (`git -C "<worktree>" checkout --detach <live_head>`), then re-run peer-review\'s review at the live PR head and `check` and `review` again; when it fails (the histories diverged), do not reset --hard or discard local commits — park the item with `--needs owner`, or rebase/cherry-pick the local commits onto the fetched live head and re-run peer-review\'s review at the live PR head and `check` and `review` again',
-    'When the worktree HEAD is a local commit the PR head lacks, publish it as above, re-run peer-review at the new head, and re-run `check` and `review`; when the live PR head is a commit the worktree lacks, fetch the live PR head as in step 4 (`git fetch origin refs/pull/<n>/head` or the PR\'s head ref); read the live PR head (`live_head=$(gh pr view <n> --json headRefOid --jq .headRefOid)`) and check `git merge-base --is-ancestor HEAD "$live_head"`: when it succeeds (the worktree HEAD is behind the live head; a fast-forward), for a new-PR item keep the job branch checked out and move it to the live head (`git -C "<worktree>" checkout auto-mode/<motion>-<item-slug>`, then `git -C "<worktree>" reset --hard <live_head>`), while for a PR-sourced item check out the detached worktree at the live head (`git -C "<worktree>" checkout --detach <live_head>`), then re-run peer-review at the live PR head and `check` and `review` again with the new reviewed head; when it fails (the histories diverged), do not reset --hard or discard local commits — park the item with `--needs owner`, or rebase/cherry-pick the local commits onto the fetched live head and re-run peer-review at the live PR head and `check` and `review` again with the new reviewed head',
-    'publishing first as above: when the worktree HEAD is a local commit not yet on the PR head, push it and re-run peer-review at the new head; when the live PR head is a commit the worktree lacks, fetch the live PR head as in step 4 (`git fetch origin refs/pull/<n>/head` or the PR\'s head ref); read the live PR head (`live_head=$(gh pr view <n> --json headRefOid --jq .headRefOid)`) and check `git merge-base --is-ancestor HEAD "$live_head"`: when it succeeds (the worktree HEAD is behind the live head; a fast-forward), for a new-PR item keep the job branch checked out and move it to the live head (`git -C "<worktree>" checkout auto-mode/<motion>-<item-slug>`, then `git -C "<worktree>" reset --hard <live_head>`), while for a PR-sourced item check out the detached worktree at the live head (`git -C "<worktree>" checkout --detach <live_head>`), then re-run peer-review at the live PR head and publish any commits it makes; when it fails (the histories diverged), do not reset --hard or discard local commits — park the item with `--needs owner`, or rebase/cherry-pick the local commits onto the fetched live head and re-run peer-review at the live PR head and `check` and `review` again',
+    'when the worktree HEAD is a local commit not yet pushed (it differs from the live PR head), publish it as in step 8, re-run peer-review at the new head, and re-run `check` and `review`; when the live PR head is a commit the worktree lacks, fetch the live PR head as in step 4 (`git fetch origin refs/pull/<n>/head` or the PR\'s head ref); read the live PR head (`live_head=$(gh pr view <n> --json headRefOid --jq .headRefOid)`) and check `git merge-base --is-ancestor HEAD "$live_head"`: when it succeeds (the worktree HEAD is behind the live head; a fast-forward), for a new-PR item keep the job branch checked out and move it to the live head (`git -C \'<worktree>\' checkout auto-mode/<motion>-<item-slug>`, then `git -C \'<worktree>\' reset --hard <live_head>`), while for a PR-sourced item check out the detached worktree at the live head (`git -C \'<worktree>\' checkout --detach <live_head>`), then re-run peer-review\'s review at the live PR head and `check` and `review` again; when it fails (the histories diverged), do not reset --hard or discard local commits — park the item with `--needs owner`, or rebase/cherry-pick the local commits onto the fetched live head and re-run peer-review\'s review at the live PR head and `check` and `review` again',
+    'When the worktree HEAD is a local commit the PR head lacks, publish it as above, re-run peer-review at the new head, and re-run `check` and `review`; when the live PR head is a commit the worktree lacks, fetch the live PR head as in step 4 (`git fetch origin refs/pull/<n>/head` or the PR\'s head ref); read the live PR head (`live_head=$(gh pr view <n> --json headRefOid --jq .headRefOid)`) and check `git merge-base --is-ancestor HEAD "$live_head"`: when it succeeds (the worktree HEAD is behind the live head; a fast-forward), for a new-PR item keep the job branch checked out and move it to the live head (`git -C \'<worktree>\' checkout auto-mode/<motion>-<item-slug>`, then `git -C \'<worktree>\' reset --hard <live_head>`), while for a PR-sourced item check out the detached worktree at the live head (`git -C \'<worktree>\' checkout --detach <live_head>`), then re-run peer-review at the live PR head and `check` and `review` again with the new reviewed head; when it fails (the histories diverged), do not reset --hard or discard local commits — park the item with `--needs owner`, or rebase/cherry-pick the local commits onto the fetched live head and re-run peer-review at the live PR head and `check` and `review` again with the new reviewed head',
+    'publishing first as above: when the worktree HEAD is a local commit not yet on the PR head, push it and re-run peer-review at the new head; when the live PR head is a commit the worktree lacks, fetch the live PR head as in step 4 (`git fetch origin refs/pull/<n>/head` or the PR\'s head ref); read the live PR head (`live_head=$(gh pr view <n> --json headRefOid --jq .headRefOid)`) and check `git merge-base --is-ancestor HEAD "$live_head"`: when it succeeds (the worktree HEAD is behind the live head; a fast-forward), for a new-PR item keep the job branch checked out and move it to the live head (`git -C \'<worktree>\' checkout auto-mode/<motion>-<item-slug>`, then `git -C \'<worktree>\' reset --hard <live_head>`), while for a PR-sourced item check out the detached worktree at the live head (`git -C \'<worktree>\' checkout --detach <live_head>`), then re-run peer-review at the live PR head and publish any commits it makes; when it fails (the histories diverged), do not reset --hard or discard local commits — park the item with `--needs owner`, or rebase/cherry-pick the local commits onto the fetched live head and re-run peer-review at the live PR head and `check` and `review` again',
     'If the worktree HEAD is ahead of the live PR head (a local unpublished commit), publish it as in step 8, re-run peer-review at the new head, then `check` and `review`',
 )
 
@@ -981,7 +981,7 @@ ITEM_SLUG_LITERALS = (
     "lowercase, replace every run of characters outside `[a-z0-9]` with `-`, trim leading and trailing `-` (falling back to `item` when that leaves no characters)",
     "then append `-` and the first 8 lowercase hex characters of the SHA-256 of the raw `item_key` bytes (`printf '%s' \"$item_key\" | shasum -a 256 | cut -c1-8`, or `sha256sum` where `shasum` is unavailable) so distinct item keys get different slugs except on a low-probability 8-hex (32-bit) prefix collision (`issue:123` → `issue-123-<8hex>`, `pr:9` → `pr-9-<8hex>`, and `climb:perf_1` versus `climb:perf-1` get different 8-hex suffixes)",
     "— the branch name is never derived from the title.",
-    '--branch auto-mode/<motion>-<item-slug> --worktree "<abs path>"',
+    "--branch auto-mode/<motion>-<item-slug> --worktree='<abs path>'",
     "`--opens-pr --stage planned --branch auto-mode/<motion>-<item-slug>`",
 )
 STEP4_BRANCH_EXISTS_LITERAL = (
@@ -1188,8 +1188,8 @@ class TestRound4CommandPins:
             for problem in _item_slug_violations(deleted_branch)
         )
         mutated = text.replace(
-            '--branch auto-mode/<motion>-<item-slug> --worktree "<abs path>"',
-            '--branch <branch> --worktree "<abs path>"',
+            "--branch auto-mode/<motion>-<item-slug> --worktree='<abs path>'",
+            "--branch <branch> --worktree='<abs path>'",
             1,
         )
         problems = _item_slug_violations(mutated)
@@ -1228,7 +1228,7 @@ class TestRound4CommandPins:
 
 
 ORCHESTRATOR_TEXT_HEREDOC_BLOCK = (
-    'python3 "{plugin_root}/scripts/auto_mode.py" park --token <t> --item "<key>" '
+    'python3 "{plugin_root}/scripts/auto_mode.py" park --token <t> --item=\'<key>\' '
     '--needs owner --tried="$(cat <<\'PACT_AUTO_MODE_TEXT_EOF\'\n'
     "<what was done, literally>\n"
     "PACT_AUTO_MODE_TEXT_EOF\n"
@@ -1241,16 +1241,16 @@ EQUALS_FORM_LITERALS = (
     'pass it in the equals form (`--flag="<text>"`) so text beginning with `-` is not parsed as an option',
     'Pass it in the equals form (`--text="$(...)"`), which is required so answer text beginning with `-` is not parsed as an option',
     'Pass `--title` in the equals form (`--title="$(...)"`), which is required so title text beginning with `-` is not parsed as an option',
-    'pass that file through a quoted command substitution in the equals form (`--title="$(cat "<path>")"`) so the shell never parses the title',
+    'pass that file through a quoted command substitution in the equals form (`--title="$(cat \'<path>\')"`) so the shell never parses the title',
     'answer --item=\'<item>\' --text="$(cat <<\'PACT_AUTO_MODE_ANSWER_EOF\'',
-    'job --token <t> --item "<item_key>" --motion <motion> --stage planned --title="$(cat <<\'PACT_AUTO_MODE_TITLE_EOF\'',
+    'job --token <t> --item=\'<item_key>\' --motion <motion> --stage planned --title="$(cat <<\'PACT_AUTO_MODE_TITLE_EOF\'',
     'never as a plain double-quoted string — double quotes still expand backticks and `$(...)` and break on a literal quote; pass that text through a quoted heredoc or a file read (see step 3): pick a quoted delimiter line that does not occur in it (start from `PACT_AUTO_MODE_TEXT_EOF` and while any line equals it, append a suffix until none does)',
-    'Orchestrator-authored option text — the `--proposal`, `--tried` and `--recommendation` values — is passed in the equals form as a quoted-heredoc or file-read substitution, never as a plain double-quoted string: choose a quoted delimiter line that does not occur in the text (start from `PACT_AUTO_MODE_TEXT_EOF` and while any line equals it, append a suffix until none does), or write the text to a file with a file tool and pass `--flag="$(cat "<path>")"`.',
+    'Orchestrator-authored option text — the `--proposal`, `--tried` and `--recommendation` values — is passed in the equals form as a quoted-heredoc or file-read substitution, never as a plain double-quoted string: choose a quoted delimiter line that does not occur in the text (start from `PACT_AUTO_MODE_TEXT_EOF` and while any line equals it, append a suffix until none does), or write the text to a file with a file tool and pass `--flag="$(cat \'<path>\')"`.',
     ORCHESTRATOR_TEXT_HEREDOC_BLOCK,
     'with `--tried` and `--recommendation` passed in the shell-safe equals form of the orchestrator-authored option-text rule (quoted heredoc or file read; use `--needs owner` when no `boundary:` reason is present)',
     'with `--tried` and `--recommendation` in the shell-safe equals form of the orchestrator-authored option-text rule (use `boundary` for a boundary refusal or boundary judgment, `access` for a fetch, fork or write-access failure, `owner` otherwise)',
-    '--text="$(cat "<path>")"',
-    '--title="$(cat "<path>")"',
+    '--text="$(cat \'<path>\')"',
+    '--title="$(cat \'<path>\')"',
 )
 FORBIDDEN_SEPARATE_TOKEN_FLAGS = (
     '--text "$(',
@@ -1290,15 +1290,15 @@ OLD_LEASE_ATTRIBUTION = "step 1's `heartbeat`"
 QUOTED_PATH_LITERALS = (
     '--stage planned --plan-path=\'<path>\'',
     '--review-doc=\'<path>\'',
-    '--worktree "<abs path>"',
-    '--pr <n> --stage implemented --worktree "<abs path>"',
-    'git -C "<path>" checkout --detach <head_sha>',
-    'git worktree remove --force "<path>"',
-    'git worktree add --detach "<path>" <head_sha>',
-    'git worktree add --detach "<main-checkout>/.worktrees/auto-mode-pr-<n>" <head_sha>',
+    "--worktree='<abs path>'",
+    "--pr <n> --stage implemented --worktree='<abs path>'",
+    "git -C '<path>' checkout --detach <head_sha>",
+    "git worktree remove --force '<path>'",
+    "git worktree add --detach '<path>' <head_sha>",
+    "git worktree add --detach '<main-checkout>/.worktrees/auto-mode-pr-<n>' <head_sha>",
     "under the main checkout's `.worktrees/` directory as an absolute path",
-    '--text="$(cat "<path>")"',
-    '--title="$(cat "<path>")"',
+    '--text="$(cat \'<path>\')"',
+    '--title="$(cat \'<path>\')"',
 )
 UNQUOTED_PATH_FORMS = (
     "--stage planned --plan-path <path>",
@@ -1377,7 +1377,7 @@ def _quoted_path_violations(text: str) -> list[str]:
             problems.append(f"unquoted path placeholder present: {token!r}")
     if text.count("--review-doc='<path>'") != 12:
         problems.append("--review-doc equals-form placeholder count is not 12")
-    if text.count('--worktree "<abs path>"') != 2:
+    if text.count("--worktree='<abs path>'") != 3:
         problems.append("--worktree quoted placeholder count is not 2")
     if text.count("--stage planned --plan-path='<path>'") != 3:
         problems.append("--stage planned --plan-path equals-form count is not 3")
@@ -1521,30 +1521,30 @@ class TestRound5CommandPins:
 
     def test_unquoting_path_placeholders_reds(self):
         text = COMMAND.read_text(encoding="utf-8")
-        unquoted_worktree = text.replace('--worktree "<abs path>"', "--worktree <abs path>")
+        unquoted_worktree = text.replace("--worktree='<abs path>'", "--worktree <abs path>")
         assert unquoted_worktree != text
         problems = _quoted_path_violations(unquoted_worktree)
-        assert '--worktree "<abs path>"' in problems
+        assert "--worktree='<abs path>'" in problems
         assert any("unquoted path placeholder present" in p for p in problems)
         relative_worktree = text.replace(
-            'git worktree add --detach "<main-checkout>/.worktrees/auto-mode-pr-<n>" <head_sha>',
+            "git worktree add --detach '<main-checkout>/.worktrees/auto-mode-pr-<n>' <head_sha>",
             "git -C .worktrees/auto-mode-pr-<n> checkout --detach <head_sha>",
             1,
         )
         problems = _quoted_path_violations(relative_worktree)
         assert (
-            'git worktree add --detach "<main-checkout>/.worktrees/auto-mode-pr-<n>" <head_sha>'
+            "git worktree add --detach '<main-checkout>/.worktrees/auto-mode-pr-<n>' <head_sha>"
             in problems
         )
         assert any("git -C .worktrees/auto-mode-pr-<n>" in p for p in problems)
         unquoted_cat = text.replace(
-            '--title="$(cat "<path>")"',
+            '--title="$(cat \'<path>\')"',
             '--title="$(cat <path>)"',
             1,
         )
         assert unquoted_cat != text
         problems = _quoted_path_violations(unquoted_cat)
-        assert '--title="$(cat "<path>")"' in problems
+        assert '--title="$(cat \'<path>\')"' in problems
         assert any("cat <path>" in p for p in problems)
         unquoted_review_doc = text.replace('--review-doc=\'<path>\'', "--review-doc <path>")
         problems = _quoted_path_violations(unquoted_review_doc)
@@ -1957,7 +1957,7 @@ class TestRound17CommandPins:
 ROUND18_EQUAL_HEAD_LITERAL = (
     "When the worktree HEAD equals the live PR head (`gh pr view <n> --json headRefOid`), there is nothing to push: skip the fork and write-access check and continue read-only to record `stage: reviewed`, then run `check`, `review` and `gate`."
 )
-ROUND18_DIFFERS_HEAD_LITERAL = 'When the worktree HEAD differs from the live PR head, establish the ancestry direction before pushing: read the live PR head (`live_head=$(gh pr view <n> --json headRefOid --jq .headRefOid)`) and run `git merge-base --is-ancestor "$live_head" HEAD`. When that check fails (non-zero: the worktree lacks the live PR head, or the histories diverged), do not push; fetch the live PR head as in step 4 (`git fetch origin refs/pull/<n>/head` or the PR\'s head ref); run `git merge-base --is-ancestor HEAD "$live_head"`: when it succeeds (the worktree HEAD is behind the live head; a fast-forward), for a new-PR item keep the job branch checked out and move it to the live head (`git -C "<worktree>" checkout auto-mode/<motion>-<item-slug>`, then `git -C "<worktree>" reset --hard <live_head>`), while for a PR-sourced item check out the detached worktree at the live head (`git -C "<worktree>" checkout --detach <live_head>`), then re-run peer-review at the live PR head and `check` and `review` again with the new reviewed head; when it fails (the histories diverged), do not reset --hard or discard local commits — park the item with `--needs owner`, or rebase/cherry-pick the local commits onto the fetched live head and re-run peer-review at the live PR head and `check` and `review` again with the new reviewed head. Only when `git merge-base --is-ancestor "$live_head" HEAD` succeeds — the worktree HEAD is ahead of the live PR head, from local commits made during review — does the publish apply: for a new-PR item, push the job branch from the job worktree (the job-branch push command above) and create the PR if peer-review has not (peer-review Step 2); if that push fails, park the item with `--needs access` (see the park branch below) and end the job; for a PR-sourced item, read the PR head branch into a shell variable (`head_ref=$(gh pr view <n> --json headRefName --jq .headRefName)`) and validate it (`git check-ref-format --branch "$head_ref"`; when it fails, park the item with `--needs access` and end the job); reject before pushing a `head_ref` that equals the default branch name (`default_branch=$(gh repo view --json defaultBranchRef --jq .defaultBranchRef.name)`), is literally `HEAD`, or begins with `refs/` (a full ref such as `refs/heads/main` would make the refspec address the default branch), parking the item with `--needs access` and ending the job in each case; read the PR\'s head repository (`head_repo=$(gh pr view <n> --json headRepositoryOwner,headRepository --jq \'"\\(.headRepositoryOwner.login)/\\(.headRepository.name)"\')`) and compare it with the current repository\'s slug (`repo_slug=$(gh repo view --json nameWithOwner --jq .nameWithOwner)`): when `$head_repo` equals `$repo_slug`, the PR is from this repository — push the new commit to that branch with a quoted refspec, for example `git push origin "HEAD:$head_ref"`; if the push fails, or the PR comes from a fork or you lack write access, park the item with `--needs access` (see the park branch below) and end the job. Then read the live PR head (`gh pr view <n> --json headRefOid`) and confirm it equals the worktree HEAD; when it still differs (someone else pushed), fetch the live PR head as in step 4 (`git fetch origin refs/pull/<n>/head` or the PR\'s head ref); check `git merge-base --is-ancestor HEAD "$live_head"`: when it succeeds (the worktree HEAD is behind the live head; a fast-forward), for a new-PR item keep the job branch checked out and move it to the live head (`git -C "<worktree>" checkout auto-mode/<motion>-<item-slug>`, then `git -C "<worktree>" reset --hard <live_head>`), while for a PR-sourced item check out the detached worktree at the live head (`git -C "<worktree>" checkout --detach <live_head>`), then re-run peer-review at the live PR head; when it fails (the histories diverged), do not reset --hard or discard local commits — park the item with `--needs owner`, or rebase/cherry-pick the local commits onto the fetched live head and re-run peer-review at the live PR head.'
+ROUND18_DIFFERS_HEAD_LITERAL = 'When the worktree HEAD differs from the live PR head, establish the ancestry direction before pushing: read the live PR head (`live_head=$(gh pr view <n> --json headRefOid --jq .headRefOid)`) and run `git merge-base --is-ancestor "$live_head" HEAD`. When that check fails (non-zero: the worktree lacks the live PR head, or the histories diverged), do not push; fetch the live PR head as in step 4 (`git fetch origin refs/pull/<n>/head` or the PR\'s head ref); run `git merge-base --is-ancestor HEAD "$live_head"`: when it succeeds (the worktree HEAD is behind the live head; a fast-forward), for a new-PR item keep the job branch checked out and move it to the live head (`git -C \'<worktree>\' checkout auto-mode/<motion>-<item-slug>`, then `git -C \'<worktree>\' reset --hard <live_head>`), while for a PR-sourced item check out the detached worktree at the live head (`git -C \'<worktree>\' checkout --detach <live_head>`), then re-run peer-review at the live PR head and `check` and `review` again with the new reviewed head; when it fails (the histories diverged), do not reset --hard or discard local commits — park the item with `--needs owner`, or rebase/cherry-pick the local commits onto the fetched live head and re-run peer-review at the live PR head and `check` and `review` again with the new reviewed head. Only when `git merge-base --is-ancestor "$live_head" HEAD` succeeds — the worktree HEAD is ahead of the live PR head, from local commits made during review — does the publish apply: for a new-PR item, push the job branch from the job worktree (the job-branch push command above) and create the PR if peer-review has not (peer-review Step 2); if that push fails, park the item with `--needs access` (see the park branch below) and end the job; for a PR-sourced item, read the PR head branch into a shell variable (`head_ref=$(gh pr view <n> --json headRefName --jq .headRefName)`) and validate it (`git check-ref-format --branch "$head_ref"`; when it fails, park the item with `--needs access` and end the job); reject before pushing a `head_ref` that equals the default branch name (`default_branch=$(gh repo view --json defaultBranchRef --jq .defaultBranchRef.name)`), is literally `HEAD`, or begins with `refs/` (a full ref such as `refs/heads/main` would make the refspec address the default branch), parking the item with `--needs access` and ending the job in each case; read the PR\'s head repository (`head_repo=$(gh pr view <n> --json headRepositoryOwner,headRepository --jq \'"\\(.headRepositoryOwner.login)/\\(.headRepository.name)"\')`) and compare it with the current repository\'s slug (`repo_slug=$(gh repo view --json nameWithOwner --jq .nameWithOwner)`): when `$head_repo` equals `$repo_slug`, the PR is from this repository — push the new commit to that branch with a quoted refspec, for example `git push origin "HEAD:$head_ref"`; if the push fails, or the PR comes from a fork or you lack write access, park the item with `--needs access` (see the park branch below) and end the job. Then read the live PR head (`gh pr view <n> --json headRefOid`) and confirm it equals the worktree HEAD; when it still differs (someone else pushed), fetch the live PR head as in step 4 (`git fetch origin refs/pull/<n>/head` or the PR\'s head ref); check `git merge-base --is-ancestor HEAD "$live_head"`: when it succeeds (the worktree HEAD is behind the live head; a fast-forward), for a new-PR item keep the job branch checked out and move it to the live head (`git -C \'<worktree>\' checkout auto-mode/<motion>-<item-slug>`, then `git -C \'<worktree>\' reset --hard <live_head>`), while for a PR-sourced item check out the detached worktree at the live head (`git -C \'<worktree>\' checkout --detach <live_head>`), then re-run peer-review at the live PR head; when it fails (the histories diverged), do not reset --hard or discard local commits — park the item with `--needs owner`, or rebase/cherry-pick the local commits onto the fetched live head and re-run peer-review at the live PR head.'
 ROUND18_FORK_GATE_LITERALS = (
     ROUND18_EQUAL_HEAD_LITERAL,
     ROUND18_DIFFERS_HEAD_LITERAL,
@@ -1986,7 +1986,7 @@ class TestRound18CommandPins:
 
 ROUND19_ANCESTRY_LITERALS = (
     'When the worktree HEAD differs from the live PR head, establish the ancestry direction before pushing: read the live PR head (`live_head=$(gh pr view <n> --json headRefOid --jq .headRefOid)`) and run `git merge-base --is-ancestor "$live_head" HEAD`.',
-    'When that check fails (non-zero: the worktree lacks the live PR head, or the histories diverged), do not push; fetch the live PR head as in step 4 (`git fetch origin refs/pull/<n>/head` or the PR\'s head ref); run `git merge-base --is-ancestor HEAD "$live_head"`: when it succeeds (the worktree HEAD is behind the live head; a fast-forward), for a new-PR item keep the job branch checked out and move it to the live head (`git -C "<worktree>" checkout auto-mode/<motion>-<item-slug>`, then `git -C "<worktree>" reset --hard <live_head>`), while for a PR-sourced item check out the detached worktree at the live head (`git -C "<worktree>" checkout --detach <live_head>`), then re-run peer-review at the live PR head and `check` and `review` again with the new reviewed head; when it fails (the histories diverged), do not reset --hard or discard local commits — park the item with `--needs owner`, or rebase/cherry-pick the local commits onto the fetched live head and re-run peer-review at the live PR head and `check` and `review` again with the new reviewed head.',
+    'When that check fails (non-zero: the worktree lacks the live PR head, or the histories diverged), do not push; fetch the live PR head as in step 4 (`git fetch origin refs/pull/<n>/head` or the PR\'s head ref); run `git merge-base --is-ancestor HEAD "$live_head"`: when it succeeds (the worktree HEAD is behind the live head; a fast-forward), for a new-PR item keep the job branch checked out and move it to the live head (`git -C \'<worktree>\' checkout auto-mode/<motion>-<item-slug>`, then `git -C \'<worktree>\' reset --hard <live_head>`), while for a PR-sourced item check out the detached worktree at the live head (`git -C \'<worktree>\' checkout --detach <live_head>`), then re-run peer-review at the live PR head and `check` and `review` again with the new reviewed head; when it fails (the histories diverged), do not reset --hard or discard local commits — park the item with `--needs owner`, or rebase/cherry-pick the local commits onto the fetched live head and re-run peer-review at the live PR head and `check` and `review` again with the new reviewed head.',
     'Only when `git merge-base --is-ancestor "$live_head" HEAD` succeeds — the worktree HEAD is ahead of the live PR head, from local commits made during review — does the publish apply:',
 )
 ROUND19_REFSPEC_LITERALS = (
@@ -2116,7 +2116,7 @@ ROUND22_EXIT1_LITERALS = (
 ROUND22_OLD_EXIT1_LITERAL = "Any policy-reading subcommand can exit 1 with `reasons` containing `lease_lost` or `policy_malformed` (for example `select`, which then carries no `action`, `check --pr`, `review`, or `gate`): a `lease_lost` exit 1 stops the run (a stopping limit: report the detail and stop), and a `policy_malformed` exit 1 reports the detail and stops."
 ROUND22_JOB_WEDGE_LITERALS = (
     "`job` exit 1 whose `reasons` include `motion_disabled` or `cap_reached` while updating an already-open job (a resumed job, or a recorded job getting a stage update) means a policy edit disabled the job's motion or lowered `open_pr_cap`: `select` would resume that job on every run.",
-    "Run `park --token <t> --item \"<item_key>\" --needs owner --reason=\"<reasons>\"` with `--tried` and `--recommendation` in the shell-safe equals form, then `job-end --token <t> --job <job_id> --outcome parked --why \"<reasons>\"`, and loop back to step 3 to re-select instead of stopping — neither command reads policy.",
+    'Run `park --token <t> --item=\'<item_key>\' --needs owner --reason="<reasons>"` with `--tried` and `--recommendation` in the shell-safe equals form, then `job-end --token <t> --job <job_id> --outcome parked --why "<reasons>"`, and loop back to step 3 to re-select instead of stopping — neither command reads policy.',
     "A new job refused with those reasons is reported and ends the run at step 9.",
 )
 ROUND22_STEP2_LITERALS = (
@@ -2188,13 +2188,13 @@ ROUND29_LEASE_RELEASE_LITERALS = (
     "- Any other argument, or a usage error (exit 2) — report the `detail`, release the lease with `end --token <t>` when one is held, and stop.",
     "- exit 2 — command-line misuse; `error: \"usage\"` and `detail`: report them, release the lease with `end --token <t>` when one is held, and stop.",
 )
-ROUND29_RESUME_FETCH_CHECKOUT_LITERAL = '- `reviewed` — continue at step 8 from the publish step, then `check`; the recorded `head_sha` is the reviewed head (the live PR head recorded at the last review) and `<reviewed-base>` is the job\'s recorded `base_sha` (not a fresh read of the live base tip). If the worktree HEAD is ahead of the live PR head (a local unpublished commit), publish it as in step 8, re-run peer-review at the new head, then `check` and `review`, then record the new reviewed head and base with `job --stage reviewed --pr <n> --head <reviewed-head> --base <reviewed-base> --review-doc=\'<path>\'`. When `review` must be re-run after a moved head or base: push a local unpublished worktree HEAD first, re-run peer-review at the new head, and re-run `check` and `review`; when the live PR head is a commit the worktree lacks, fetch the live PR head as in step 4 (`git fetch origin refs/pull/<n>/head` or the PR\'s head ref); read the live PR head (`live_head=$(gh pr view <n> --json headRefOid --jq .headRefOid)`) and check `git merge-base --is-ancestor HEAD "$live_head"`: when it succeeds (the worktree HEAD is behind the live head; a fast-forward), for a new-PR item keep the job branch checked out and move it to the live head (`git -C "<worktree>" checkout auto-mode/<motion>-<item-slug>`, then `git -C "<worktree>" reset --hard <live_head>`), while for a PR-sourced item check out the detached worktree at the live head (`git -C "<worktree>" checkout --detach <live_head>`), then re-run peer-review at the live PR head (publishing any commits it makes); when it fails (the histories diverged), do not reset --hard or discard local commits — park the item with `--needs owner`, or rebase/cherry-pick the local commits onto the fetched live head and re-run peer-review at the live PR head and `check` and `review` again; when the base moved — including when the job\'s recorded `base_sha` differs from the live base tip — treat it as `moved_base`: capture the new base tip as `<reviewed-base>`, re-run peer-review against the new base tip, record the job again with `--stage reviewed --pr <n> --head <reviewed-head> --base <reviewed-base> --review-doc=\'<path>\'`, then re-run `check` and `review` passing `--base <reviewed-base>`; reuse the review-doc path from the job\'s `review_doc` field unless peer-review writes a new document, and record the review again with `job --stage reviewed --pr <n> --head <reviewed-head> --base <reviewed-base> --review-doc=\'<path>\'`. Every reviewed-stage `job` record in this bullet omits `--opens-pr` and `--branch` (it updates the existing job and keeps its recorded `opens_pr`: true for a new-PR job, false for a PR-sourced job).'
+ROUND29_RESUME_FETCH_CHECKOUT_LITERAL = '- `reviewed` — continue at step 8 from the publish step, then `check`; the recorded `head_sha` is the reviewed head (the live PR head recorded at the last review) and `<reviewed-base>` is the job\'s recorded `base_sha` (not a fresh read of the live base tip). If the worktree HEAD is ahead of the live PR head (a local unpublished commit), publish it as in step 8, re-run peer-review at the new head, then `check` and `review`, then record the new reviewed head and base with `job --stage reviewed --pr <n> --head <reviewed-head> --base <reviewed-base> --review-doc=\'<path>\'`. When `review` must be re-run after a moved head or base: push a local unpublished worktree HEAD first, re-run peer-review at the new head, and re-run `check` and `review`; when the live PR head is a commit the worktree lacks, fetch the live PR head as in step 4 (`git fetch origin refs/pull/<n>/head` or the PR\'s head ref); read the live PR head (`live_head=$(gh pr view <n> --json headRefOid --jq .headRefOid)`) and check `git merge-base --is-ancestor HEAD "$live_head"`: when it succeeds (the worktree HEAD is behind the live head; a fast-forward), for a new-PR item keep the job branch checked out and move it to the live head (`git -C \'<worktree>\' checkout auto-mode/<motion>-<item-slug>`, then `git -C \'<worktree>\' reset --hard <live_head>`), while for a PR-sourced item check out the detached worktree at the live head (`git -C \'<worktree>\' checkout --detach <live_head>`), then re-run peer-review at the live PR head (publishing any commits it makes); when it fails (the histories diverged), do not reset --hard or discard local commits — park the item with `--needs owner`, or rebase/cherry-pick the local commits onto the fetched live head and re-run peer-review at the live PR head and `check` and `review` again; when the base moved — including when the job\'s recorded `base_sha` differs from the live base tip — treat it as `moved_base`: capture the new base tip as `<reviewed-base>`, re-run peer-review against the new base tip, record the job again with `--stage reviewed --pr <n> --head <reviewed-head> --base <reviewed-base> --review-doc=\'<path>\'`, then re-run `check` and `review` passing `--base <reviewed-base>`; reuse the review-doc path from the job\'s `review_doc` field unless peer-review writes a new document, and record the review again with `job --stage reviewed --pr <n> --head <reviewed-head> --base <reviewed-base> --review-doc=\'<path>\'`. Every reviewed-stage `job` record in this bullet omits `--opens-pr` and `--branch` (it updates the existing job and keeps its recorded `opens_pr`: true for a new-PR job, false for a PR-sourced job).'
 ROUND29_LEASE_RELEASE_CLAUSE = "release the lease with `end --token <t>` when one is held"
-ROUND29_FETCH_CHECKOUT_CLAUSE = 'fetch the live PR head as in step 4 (`git fetch origin refs/pull/<n>/head` or the PR\'s head ref); read the live PR head (`live_head=$(gh pr view <n> --json headRefOid --jq .headRefOid)`) and check `git merge-base --is-ancestor HEAD "$live_head"`: when it succeeds (the worktree HEAD is behind the live head; a fast-forward), for a new-PR item keep the job branch checked out and move it to the live head (`git -C "<worktree>" checkout auto-mode/<motion>-<item-slug>`, then `git -C "<worktree>" reset --hard <live_head>`), while for a PR-sourced item check out the detached worktree at the live head (`git -C "<worktree>" checkout --detach <live_head>`)'
-ROUND29_FETCH_CHECKOUT_CLAUSE_RUN = 'fetch the live PR head as in step 4 (`git fetch origin refs/pull/<n>/head` or the PR\'s head ref); run `git merge-base --is-ancestor HEAD "$live_head"`: when it succeeds (the worktree HEAD is behind the live head; a fast-forward), for a new-PR item keep the job branch checked out and move it to the live head (`git -C "<worktree>" checkout auto-mode/<motion>-<item-slug>`, then `git -C "<worktree>" reset --hard <live_head>`), while for a PR-sourced item check out the detached worktree at the live head (`git -C "<worktree>" checkout --detach <live_head>`)'
+ROUND29_FETCH_CHECKOUT_CLAUSE = 'fetch the live PR head as in step 4 (`git fetch origin refs/pull/<n>/head` or the PR\'s head ref); read the live PR head (`live_head=$(gh pr view <n> --json headRefOid --jq .headRefOid)`) and check `git merge-base --is-ancestor HEAD "$live_head"`: when it succeeds (the worktree HEAD is behind the live head; a fast-forward), for a new-PR item keep the job branch checked out and move it to the live head (`git -C \'<worktree>\' checkout auto-mode/<motion>-<item-slug>`, then `git -C \'<worktree>\' reset --hard <live_head>`), while for a PR-sourced item check out the detached worktree at the live head (`git -C \'<worktree>\' checkout --detach <live_head>`)'
+ROUND29_FETCH_CHECKOUT_CLAUSE_RUN = 'fetch the live PR head as in step 4 (`git fetch origin refs/pull/<n>/head` or the PR\'s head ref); run `git merge-base --is-ancestor HEAD "$live_head"`: when it succeeds (the worktree HEAD is behind the live head; a fast-forward), for a new-PR item keep the job branch checked out and move it to the live head (`git -C \'<worktree>\' checkout auto-mode/<motion>-<item-slug>`, then `git -C \'<worktree>\' reset --hard <live_head>`), while for a PR-sourced item check out the detached worktree at the live head (`git -C \'<worktree>\' checkout --detach <live_head>`)'
 ROUND29_FETCH_CLAUSE = "fetch the live PR head as in step 4 (`git fetch origin refs/pull/<n>/head` or the PR's head ref)"
-ROUND29_NEW_PR_RECOVERY_CLAUSE = "for a new-PR item keep the job branch checked out and move it to the live head (`git -C \"<worktree>\" checkout auto-mode/<motion>-<item-slug>`, then `git -C \"<worktree>\" reset --hard <live_head>`)"
-ROUND29_PR_SOURCED_RECOVERY_CLAUSE = "while for a PR-sourced item check out the detached worktree at the live head (`git -C \"<worktree>\" checkout --detach <live_head>`)"
+ROUND29_NEW_PR_RECOVERY_CLAUSE = "for a new-PR item keep the job branch checked out and move it to the live head (`git -C '<worktree>' checkout auto-mode/<motion>-<item-slug>`, then `git -C '<worktree>' reset --hard <live_head>`)"
+ROUND29_PR_SOURCED_RECOVERY_CLAUSE = "while for a PR-sourced item check out the detached worktree at the live head (`git -C '<worktree>' checkout --detach <live_head>`)"
 ROUND29_LEASE_RELEASE_LINE_MARKERS = (
     "- Any other argument, or a usage error (exit 2)",
     "Any policy-reading subcommand can exit 1",
@@ -3014,7 +3014,7 @@ def _round60_command_violations(text: str) -> list[str]:
             problems.append(
                 f"round60 separated path-option placeholder present: {old!r}"
             )
-    if text.count('--worktree "<abs path>"') != 2:
+    if text.count("--worktree='<abs path>'") != 3:
         problems.append("round60 --worktree quoted placeholder count is not 2")
     for old in ROUND60_OLD_DOUBLE_QUOTED_PATH_LITERALS:
         if old in text:
@@ -3518,7 +3518,7 @@ ROUND66_CHANGELOG_CLAIMS = (
     "The shipped `lint-gate` check needs `ruff` on `PATH`: the main checkout's `.venv` is symlinked into the fresh detached check worktree when present, and the shipped `lint-gate` check's own run command prepends `.venv/bin` to `PATH`, so it works without a global `ruff`; with no `.venv` and no other `ruff` on `PATH`, `verify-local-lint-gate.sh` exits 2 (recorded as `check_failed`; round 66 C; round 68 C).",
 )
 ROUND66_COMMAND_CLAIMS = (
-    "When that path already exists (a stale re-gate), first check whether it is a registered worktree of this repository and whether it is this item's own `auto-mode-pr-<n>` path: for a registered worktree, reuse it \u2014 `git -C \"<path>\" checkout --detach <head_sha>` (or remove and re-add it: `git worktree remove --force \"<path>\"` then `git worktree add --detach \"<path>\" <head_sha>`); for an unregistered leftover at this item's own `auto-mode-pr-<n>` path (for example a leftover directory with a missing or stale `.git` link), run `git worktree prune`, remove the leftover directory, then create the worktree with `git worktree add --detach \"<path>\" <head_sha>`; if the leftover cannot be removed, park the item with `--needs owner` (or `--needs access` when a permission or access error prevents removing it), and never clobber a path that is not this item's own worktree directory.",
+    "When that path already exists (a stale re-gate), first check whether it is a registered worktree of this repository and whether it is this item's own `auto-mode-pr-<n>` path: for a registered worktree, reuse it — `git -C '<path>' checkout --detach <head_sha>` (or remove and re-add it: `git worktree remove --force '<path>'` then `git worktree add --detach '<path>' <head_sha>`); for an unregistered leftover at this item's own `auto-mode-pr-<n>` path (for example a leftover directory with a missing or stale `.git` link), run `git worktree prune`, remove the leftover directory, then create the worktree with `git worktree add --detach '<path>' <head_sha>`; if the leftover cannot be removed, park the item with `--needs owner` (or `--needs access` when a permission or access error prevents removing it), and never clobber a path that is not this item's own worktree directory.",
 )
 ROUND66_README_RUFF_LITERAL = (
     "The shipped `lint-gate` check needs `ruff` on `PATH`: the fresh detached check worktree symlinks the main checkout's `.venv` in when present, and the shipped `lint-gate` check's own run command prepends `.venv/bin` to `PATH`, so it works without a global `ruff`; with no `.venv` and no other `ruff` on `PATH`, `verify-local-lint-gate.sh` exits 2 (recorded as `check_failed`)."
@@ -3911,7 +3911,7 @@ class TestRound69ChangelogPins:
 
 
 ROUND70_COMMAND_CLAIMS = (
-    'with the `.venv` symlink: create the symlink directly with `ln -s "<main-checkout>/.venv" "<worktree>/.venv"` when `<main-checkout>/.venv` exists (worktree-setup Step 4\'s venv link skips a detached HEAD), and write the `/.venv` ignore entry in the worktree\'s `info/exclude` (`git -C "<worktree>" rev-parse --git-path info/exclude`; append `/.venv` only when `grep -qxF \'/.venv\'` does not already match the file, first terminating the file with a newline when it is non-empty and lacks a trailing newline) so `git add -A` cannot commit it.',
+    "with the `.venv` symlink: create the symlink directly with `ln -s '<main-checkout>/.venv' '<worktree>/.venv'` when `<main-checkout>/.venv` exists (worktree-setup Step 4's venv link skips a detached HEAD), and write the `/.venv` ignore entry in the worktree's `info/exclude` (`git -C '<worktree>' rev-parse --git-path info/exclude`; append `/.venv` only when `grep -qxF '/.venv'` does not already match the file, first terminating the file with a newline when it is non-empty and lacks a trailing newline) so `git add -A` cannot commit it.",
 )
 ROUND70_CHANGELOG_CLAIMS = (
     "The script's git calls, its `gh` subprocess and its policy-check environment all run location-free: they pass the environment from `git_env_without_location()` (removing inherited `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR` and `GIT_OBJECT_DIRECTORY`; the policy-check environment also carries `PACT_AUTO_MODE_BASE_SHA` and `PACT_AUTO_MODE_HEAD_SHA`), so an exported git location override cannot retarget repository reads, `gh` observation or policy checks, and `scripts/auto_mode.py` is listed with a reason in the resolver-git-env module census (its four direct git calls, `gh` subprocess and policy-check environment all run with that stripped environment).",
@@ -4026,7 +4026,7 @@ class TestRound71ChangelogPins:
         )
 
 ROUND72_FETCH_LITERAL = (
-    'first fetch the live default-branch tip that `select` returns (`main_health.tip`) so it is local: run `git -C "<main-checkout>" fetch origin HEAD` and confirm `git -C "<main-checkout>" rev-parse FETCH_HEAD` equals `main_health.tip`; if the fetch fails, park the item with `--needs access`; if `FETCH_HEAD` differs (a commit landed after `select`), re-run `select` to refresh the item and follow the refreshed action.'
+    "first fetch the live default-branch tip that `select` returns (`main_health.tip`) so it is local: run `git -C '<main-checkout>' fetch origin HEAD` and confirm `git -C '<main-checkout>' rev-parse FETCH_HEAD` equals `main_health.tip`; if the fetch fails, park the item with `--needs access`; if `FETCH_HEAD` differs (a commit landed after `select`), re-run `select` to refresh the item and follow the refreshed action."
 )
 
 ROUND72_SLUG_RULE_LITERAL = (
@@ -4198,8 +4198,8 @@ class TestRound72ReadmePins:
 
 
 ROUND73_STEP4_REVPARSE_LITERAL = (
-    'run `git -C "<main-checkout>" fetch origin HEAD` and confirm '
-    '`git -C "<main-checkout>" rev-parse FETCH_HEAD` equals `main_health.tip`'
+    "run `git -C '<main-checkout>' fetch origin HEAD` and confirm "
+    "`git -C '<main-checkout>' rev-parse FETCH_HEAD` equals `main_health.tip`"
 )
 ROUND73_PATH_FORMS_LITERAL = (
     "pass their paths single-quoted in the equals form "
@@ -4894,4 +4894,325 @@ class TestRound77ChangelogPins:
         assert any(
             "old R77 CHANGELOG literal present" in problem
             for problem in _round77_changelog_violations(mutated)
+        )
+
+
+ROUND78_QUOTING_RULE_SENTENCE = "Pass every user-derived path or item key single-quoted in the equals form when it is an option value (`--worktree='<abs path>'`, `--item='<key>'`) and single-quoted as a command operand (`git -C '<main-checkout>'`, `cat '<path>'`)."
+ROUND78_SINGLE_QUOTED_FORMS = (
+    ("--item='<key>'", 4),
+    ("--item='<item_key>'", 2),
+    ("--item='<item>'", 2),
+    ("--worktree='<abs path>'", 3),
+    ("git -C '<worktree>'", 19),
+    ("git -C '<main-checkout>'", 3),
+    ("git -C '<path>'", 1),
+    ("cat '<path>'", 5),
+    ("ln -s '<main-checkout>/.venv' '<worktree>/.venv'", 1),
+    ("git worktree remove --force '<path>'", 1),
+    ("git worktree add --detach '<path>' <head_sha>", 2),
+    ("git worktree add --detach '<main-checkout>/.worktrees/auto-mode-pr-<n>' <head_sha>", 1),
+    ('--text="$(cat \'<path>\')"', 1),
+    ('--title="$(cat \'<path>\')"', 1),
+    ('--flag="$(cat \'<path>\')"', 2),
+)
+ROUND78_AFFECTED_LINE_FORMS = (
+    (
+        'Name plan and review files using only',
+        (
+            ("--worktree='<abs path>'", 1),
+            ("--item='<key>'", 1),
+            ("git -C '<main-checkout>'", 1),
+            ("cat '<path>'", 2),
+            ('--flag="$(cat \'<path>\')"', 1),
+        ),
+    ),
+    (
+        'the answer text is untrusted',
+        (
+            ("--item='<item>'", 1),
+            ('--text="$(cat \'<path>\')"', 1),
+        ),
+    ),
+    (
+        '`job` exit 1 whose `reasons` include `motion_disabled`',
+        (
+            ("--item='<item_key>'", 1),
+        ),
+    ),
+    (
+        '`review --head` exit 1 with `moved_head`',
+        (
+            ("git -C '<worktree>'", 3),
+        ),
+    ),
+    (
+        'Orchestrator-authored option text',
+        (
+            ('--flag="$(cat \'<path>\')"', 1),
+        ),
+    ),
+    (
+        "park --token <t> --item='<key>' --needs owner --tried",
+        (
+            ("--item='<key>'", 1),
+        ),
+    ),
+    (
+        'When `item` has no `pr_number`',
+        (
+            ("git -C '<main-checkout>'", 2),
+        ),
+    ),
+    (
+        'When `item` has a `pr_number`',
+        (
+            ("git -C '<worktree>'", 1),
+            ("git -C '<path>'", 1),
+            ("git worktree add --detach '<main-checkout>/.worktrees/auto-mode-pr-<n>' <head_sha>", 1),
+            ("ln -s '<main-checkout>/.venv' '<worktree>/.venv'", 1),
+            ("git worktree remove --force '<path>'", 1),
+            ("git worktree add --detach '<path>' <head_sha>", 2),
+        ),
+    ),
+    (
+        '**Record the job.**',
+        (
+            ('--title="$(cat \'<path>\')"', 1),
+        ),
+    ),
+    (
+        "job --token <t> --item='<item_key>' --motion <motion> --stage planned",
+        (
+            ("--item='<item_key>'", 1),
+        ),
+    ),
+    (
+        '--opens-pr --branch auto-mode/<motion>-<item-slug>',
+        (
+            ("--worktree='<abs path>'", 1),
+        ),
+    ),
+    (
+        'For a PR-sourced item (`pr_number` present)',
+        (
+            ("--worktree='<abs path>'", 1),
+        ),
+    ),
+    (
+        '**Publish first.**',
+        (
+            ("git -C '<worktree>'", 6),
+        ),
+    ),
+    (
+        'review --token <t> --pr <n> --head <reviewed-head> --base <reviewed-base> --verdict',
+        (
+            ("git -C '<worktree>'", 3),
+        ),
+    ),
+    (
+        '`deny` whose `reasons` include `moved_head` or `moved_base`',
+        (
+            ("git -C '<worktree>'", 3),
+        ),
+    ),
+    (
+        '- Any other `deny`',
+        (
+            ("--item='<key>'", 1),
+        ),
+    ),
+    (
+        '- A `check --pr` boundary refusal',
+        (
+            ("--item='<key>'", 1),
+        ),
+    ),
+    (
+        '- `reviewed` — continue at step 8',
+        (
+            ("git -C '<worktree>'", 3),
+        ),
+    ),
+)
+ROUND78_OLD_DOUBLE_QUOTED_FORMS = (
+    '--item "<item_key>"',
+    '--item "<key>"',
+    '--item "<item>"',
+    '--item="<item_key>"',
+    '--item="<key>"',
+    '--item="<item>"',
+    '--worktree "<abs path>"',
+    '--worktree="<abs path>"',
+    'git -C "<worktree>"',
+    'git -C "<main-checkout>"',
+    'git -C "<path>"',
+    'cat "<path>"',
+    'ln -s "<main-checkout>/.venv" "<worktree>/.venv"',
+    'git worktree remove --force "<path>"',
+    'git worktree add --detach "<path>"',
+    'git worktree add --detach "<main-checkout>/.worktrees/auto-mode-pr-<n>"',
+    '--text="$(cat "<path>")"',
+    '--title="$(cat "<path>")"',
+    '--flag="$(cat "<path>")"',
+)
+ROUND78_OLD_NEW_PAIRS = (
+    ('--item "<item_key>"', "--item='<item_key>'"),
+    ('--item "<key>"', "--item='<key>'"),
+    ('--worktree "<abs path>"', "--worktree='<abs path>'"),
+    ('git -C "<worktree>"', "git -C '<worktree>'"),
+    ('git -C "<main-checkout>"', "git -C '<main-checkout>'"),
+    ('git -C "<path>"', "git -C '<path>'"),
+    ('git worktree add --detach "<main-checkout>/.worktrees/auto-mode-pr-<n>"', "git worktree add --detach '<main-checkout>/.worktrees/auto-mode-pr-<n>'"),
+    ('ln -s "<main-checkout>/.venv" "<worktree>/.venv"', "ln -s '<main-checkout>/.venv' '<worktree>/.venv'"),
+    ('git worktree remove --force "<path>"', "git worktree remove --force '<path>'"),
+    ('git worktree add --detach "<path>"', "git worktree add --detach '<path>'"),
+    ('cat "<path>"', "cat '<path>'"),
+    ('--item="<item_key>"', "--item='<item_key>'"),
+    ('--item="<key>"', "--item='<key>'"),
+    ('--item="<item>"', "--item='<item>'"),
+    ('--worktree="<abs path>"', "--worktree='<abs path>'"),
+)
+ROUND78_EXIT1_GATE_ALLOW_CLAIM = "Exit 1 with `reasons` containing `missing_gate_allow` means the ledger's latest `gate` row for the job's recorded PR is missing, is not `allow`, or does not match the job's recorded `head_sha` and `base_sha` (a job with no recorded head or base fails this check too), so no `job-end` row is appended: report the detail, release the lease with `end --token <t>` when one is held, and stop (the job remains unfinished for a later `select`)."
+ROUND78_MERGE_READY_GATE_ALLOW_CLAIM = "A `merge-ready` exit 1 with `reasons` containing `missing_gate_allow` means the latest `gate` row for the recorded PR is missing, not `allow`, or does not match the job's recorded `head_sha` and `base_sha`; no row is appended: report the detail, release the lease with `end --token <t>` when one is held, and stop."
+ROUND78_REMEDIATION_LINES = (
+    (
+        '`job-end --outcome merge-ready` exit 1 with `reasons` containing `missing_recorded_pr`',
+        "Exit 1 with `reasons` containing `missing_gate_allow` means the ledger's latest `gate` row for the job's recorded PR is missing, is not `allow`, or does not match the job's recorded `head_sha` and `base_sha` (a job with no recorded head or base fails this check too), so no `job-end` row is appended: report the detail, release the lease with `end --token <t>` when one is held, and stop (the job remains unfinished for a later `select`).",
+    ),
+    (
+        '`allow` — run `python3 "{plugin_root}/scripts/auto_mode.py" job-end',
+        "A `merge-ready` exit 1 with `reasons` containing `missing_gate_allow` means the latest `gate` row for the recorded PR is missing, not `allow`, or does not match the job's recorded `head_sha` and `base_sha`; no row is appended: report the detail, release the lease with `end --token <t>` when one is held, and stop.",
+    ),
+)
+ROUND78_GATE_ALLOW_CHANGELOG_CLAIM = 'Round 78 A requires `job-end --outcome merge-ready` to see a latest `gate` row for the job\'s recorded PR whose decision is `allow` and whose `head_sha` and `base_sha` equal (case-insensitively after lowering) the job\'s recorded head and base (both non-empty strings); otherwise it exits 1 with `reasons: ["missing_gate_allow"]`, payload `job_id`, `pr` and `detail` `merge-ready requires a latest allow gate row for the job\'s recorded PR at its recorded head and base`, appending no row.'
+ROUND78_ALERT_CHANGELOG_CLAIM = 'Alert entries whose `number` or `id` is present but not a positive non-bool integer fail closed as exit 3 `security_source_unreadable`, and `alert_item_key` returns no key for malformed alert numbers or ids.'
+ROUND78_CHANGELOG_CLAIMS = (
+    ROUND78_GATE_ALLOW_CHANGELOG_CLAIM,
+    ROUND78_ALERT_CHANGELOG_CLAIM,
+)
+
+
+def _round78_quoting_violations(text: str) -> list[str]:
+    problems: list[str] = []
+    if text.count(ROUND78_QUOTING_RULE_SENTENCE) != 1:
+        problems.append("R78 single-quote rule sentence missing or repeated")
+    rule_line = _line_containing(text, "Name plan and review files using only")
+    if ROUND78_QUOTING_RULE_SENTENCE not in rule_line:
+        problems.append("R78 single-quote rule missing from line 10")
+    for form, expected in ROUND78_SINGLE_QUOTED_FORMS:
+        count = text.count(form)
+        if count != expected:
+            problems.append(
+                f"R78 single-quoted form count is not {expected}: {form!r} ({count})"
+            )
+    for marker, requirements in ROUND78_AFFECTED_LINE_FORMS:
+        line = _line_containing(text, marker)
+        for form, expected in requirements:
+            count = line.count(form)
+            if count != expected:
+                problems.append(
+                    f"R78 affected line {marker!r} form count is not {expected}: "
+                    f"{form!r} ({count})"
+                )
+    for old in ROUND78_OLD_DOUBLE_QUOTED_FORMS:
+        if old in text:
+            problems.append(
+                f"R78 old double-quoted path/key form present: {old!r}"
+            )
+    return problems
+
+
+def _round78_remediation_command_violations(text: str) -> list[str]:
+    problems: list[str] = []
+    for marker, claim in ROUND78_REMEDIATION_LINES:
+        if text.count(claim) != 1:
+            problems.append(
+                f"R78 gate-allow command claim missing or repeated: {claim!r}"
+            )
+        if claim not in _line_containing(text, marker):
+            problems.append(
+                f"R78 gate-allow command claim missing on line: {marker!r}"
+            )
+    return problems
+
+
+def _round78_changelog_violations(text: str) -> list[str]:
+    return [
+        f"R78 CHANGELOG claim missing or repeated: {literal}"
+        for literal in ROUND78_CHANGELOG_CLAIMS
+        if text.count(literal) != 1
+    ]
+
+
+class TestRound78CommandPins:
+    def test_round78_single_quoted_path_and_item_forms_are_pinned(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        assert _round78_quoting_violations(text) == []
+
+    def test_deleting_round78_quoting_rule_reds(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace(ROUND78_QUOTING_RULE_SENTENCE, "", 1)
+        assert mutated != text
+        assert "R78 single-quote rule sentence missing or repeated" in (
+            _round78_quoting_violations(mutated)
+        )
+
+    @pytest.mark.parametrize("form, expected", ROUND78_SINGLE_QUOTED_FORMS)
+    def test_deleting_round78_single_quoted_form_reds(self, form, expected):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace(form, "", 1)
+        assert mutated != text
+        assert any(
+            "R78" in problem
+            for problem in _round78_quoting_violations(mutated)
+        ), form
+
+    @pytest.mark.parametrize("old, new", ROUND78_OLD_NEW_PAIRS)
+    def test_restoring_round78_double_quoted_form_reds(self, old, new):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace(new, old, 1)
+        assert mutated != text
+        assert any(
+            "R78 old double-quoted path/key form present" in problem
+            for problem in _round78_quoting_violations(mutated)
+        ), old
+
+    def test_appending_double_quoted_equals_form_reds(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        for old in ('--item="<key>"', '--worktree="<abs path>"'):
+            mutated = text + "\n" + old + "\n"
+            assert any(
+                "R78 old double-quoted path/key form present" in problem
+                for problem in _round78_quoting_violations(mutated)
+            ), old
+
+    def test_round78_missing_gate_allow_command_prose_is_pinned(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        assert _round78_remediation_command_violations(text) == []
+
+    @pytest.mark.parametrize("marker, claim", ROUND78_REMEDIATION_LINES)
+    def test_deleting_round78_gate_allow_command_claim_reds(self, marker, claim):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace(claim, "", 1)
+        assert mutated != text
+        assert any(
+            "R78 gate-allow command claim" in problem
+            for problem in _round78_remediation_command_violations(mutated)
+        ), marker
+
+
+class TestRound78ChangelogPins:
+    def test_round78_changelog_claims_are_pinned(self):
+        text = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+        assert _round78_changelog_violations(text) == []
+
+    @pytest.mark.parametrize("literal", ROUND78_CHANGELOG_CLAIMS)
+    def test_deleting_round78_changelog_claim_reds(self, literal):
+        text = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+        mutated = text.replace(literal, "", 1)
+        assert mutated != text
+        assert any(
+            literal in problem
+            for problem in _round78_changelog_violations(mutated)
         )

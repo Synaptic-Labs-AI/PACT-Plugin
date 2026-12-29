@@ -709,7 +709,7 @@ class TestSelectNext:
 
     def test_alert_issue_keys_and_resolution_skip(self):
         policy = _policy(motions=["security"], security_source="alerts")
-        alerts = [{"id": "11", "source": "dependabot", "number": 4, "title": "bump"}]
+        alerts = [{"id": 11, "source": "dependabot", "number": 4, "title": "bump"}]
         result = auto_mode.select_next(policy, _main_health(), "tip1", [], [], alerts, {}, [])
         assert result["action"] == "start"
         assert result["item"]["item_key"] == "security:alert:dependabot:4"
@@ -1849,7 +1849,7 @@ class TestSelectNext:
             "headRefOid": "h" * 40,
             "baseRefName": "main",
         }
-        alert = {"id": "1", "source": "dependabot", "title": "D"}
+        alert = {"id": 1, "source": "dependabot", "title": "D"}
         item_key = "security:alert:dependabot:1"
         ledger = [
             _job(job_id="j1", item_key=item_key, motion="security", pr=9),
@@ -5856,8 +5856,8 @@ class TestSelectNextSkippedSurfaces:
     def test_alerts_sort_by_source_then_id_and_skip_missing_ids(self):
         policy = _policy(motions=["security"], security_source="alerts")
         alerts = [
-            {"id": "11", "source": "dependabot", "title": "D"},
-            {"id": "12", "source": "code-scanning", "title": "C"},
+            {"id": 11, "source": "dependabot", "title": "D"},
+            {"id": 12, "source": "code-scanning", "title": "C"},
             {"source": "dependabot", "title": "no id"},
         ]
         result = auto_mode.select_next(
@@ -5872,8 +5872,8 @@ class TestSelectNextSkippedSurfaces:
     def test_same_number_alerts_from_two_sources_have_distinct_keys(self):
         policy = _policy(motions=["security"], security_source="alerts")
         alerts = [
-            {"id": "1", "source": "dependabot", "number": 1, "title": "D"},
-            {"id": "1", "source": "code-scanning", "number": 1, "title": "C"},
+            {"id": 1, "source": "dependabot", "number": 1, "title": "D"},
+            {"id": 1, "source": "code-scanning", "number": 1, "title": "C"},
         ]
         first = auto_mode.select_next(
             policy, _main_health(), "tip1", [], [], alerts, {}, []
@@ -5892,7 +5892,7 @@ class TestSelectNextSkippedSurfaces:
 
     def test_parked_alert_is_reported_in_skipped(self):
         policy = _policy(motions=["security"], security_source="alerts")
-        alerts = [{"id": "11", "source": "dependabot", "title": "D"}]
+        alerts = [{"id": 11, "source": "dependabot", "title": "D"}]
         ledger = [
             _row(
                 "park",
@@ -20013,7 +20013,7 @@ class TestRound35FMutationGaps:
             "headRefOid": "h" * 40,
             "baseRefName": "main",
         }
-        alert = {"id": "1", "source": "dependabot", "title": "D"}
+        alert = {"id": 1, "source": "dependabot", "title": "D"}
         item_key = "security:alert:dependabot:1"
         ledger = [
             _job(job_id="j1", item_key=item_key, motion="security", pr=9),
@@ -30026,7 +30026,7 @@ class TestRound50RemediationB:
             "baseRefName": "main",
         }
         tip = "b" * 40
-        alert = {"id": "1", "source": "dependabot", "title": "D"}
+        alert = {"id": 1, "source": "dependabot", "title": "D"}
         alert_key = "security:alert:dependabot:1"
 
         def ledger(key, motion, gate):
@@ -30432,7 +30432,7 @@ class TestRound51RemediationB:
         assert selection["item"]["motion"] == "create", selection
         assert selection["item"]["pr_number"] == 9, selection
 
-        alert = {"id": "1", "source": "dependabot", "title": "D"}
+        alert = {"id": 1, "source": "dependabot", "title": "D"}
         alert_key = auto_mode.alert_item_key(alert)
         assert alert_key is not None
         alert_ledger = self._origin_ledger(alert_key, "security")
@@ -35836,7 +35836,7 @@ class TestRound58Base:
             "headRefOid": "h" * 40,
             "baseRefName": "main",
         }
-        alert = {"id": "1", "source": "dependabot", "title": "D"}
+        alert = {"id": 1, "source": "dependabot", "title": "D"}
         origin = "security:alert:dependabot:1"
         tip, policy_sha = "b" * 40, "p" * 40
 
@@ -36341,7 +36341,7 @@ class TestRound58Remediation:
             motions=["security", "backlog", "stack"],
             security_source="alerts",
         )
-        alert = {"id": "1", "source": "dependabot", "title": "D"}
+        alert = {"id": 1, "source": "dependabot", "title": "D"}
         adjacent_ledger = [
             _job(job_id="j1", item_key="security:alert:dependabot:1", motion="security", pr=9),
             _row("job-end", job_id="j1", outcome="merge-ready"),
@@ -38516,7 +38516,7 @@ class TestRound62Base:
     def test_round62_cold62_s1_non_default_base_skips_all_item_kinds(self):
         proposal = "Add widget now"
         create_key = auto_mode.create_item_key(proposal)
-        alert = {"id": "11", "source": "dependabot", "title": "D"}
+        alert = {"id": 11, "source": "dependabot", "title": "D"}
         cases = (
             (
                 "main-red:tip1",
@@ -39215,7 +39215,7 @@ class TestRound62IndependentRemediation:
                 _main_health(),
                 "security:alert:dependabot:1",
                 "security",
-                [{"id": "1", "source": "dependabot", "title": "D"}],
+                [{"id": 1, "source": "dependabot", "title": "D"}],
                 None,
             ),
         )
@@ -39823,7 +39823,7 @@ class TestRound63IndependentBase:
         pr = self._pr()
         proposal = "Add widget"
         create_key = auto_mode.create_item_key(proposal)
-        alert = {"id": "11", "source": "dependabot", "title": "D"}
+        alert = {"id": 11, "source": "dependabot", "title": "D"}
         cases = (
             (
                 "main-red",
@@ -44346,7 +44346,7 @@ class TestRound72Remediation:
     def test_round72_alerts_fetched_with_security_motion(
         self, tmp_path, monkeypatch
     ):
-        alert = {"id": "1", "source": "dependabot", "title": "D"}
+        alert = {"id": 1, "source": "dependabot", "title": "D"}
         calls = []
         self._patch_fetchers(monkeypatch, alerts=[alert], calls=calls)
         ctx = self._fake_ctx(tmp_path, motions=["bugs", "security"])
@@ -44519,7 +44519,7 @@ class TestRound72Independent:
         self, monkeypatch, tmp_path
     ):
         motions = ["main-red", "security"]
-        alert = {"id": "1", "source": "dependabot", "title": "Alert"}
+        alert = {"id": 1, "source": "dependabot", "title": "Alert"}
         policy = self._observation_policy(motions)
         ctx, calls, _ = self._install_observation_stubs(
             monkeypatch, tmp_path, policy, lambda: [alert]
@@ -45090,9 +45090,13 @@ class TestRound73Independent:
             / "auto-mode.md"
         ).read_text(encoding="utf-8")
         assert (
-            'confirm `git -C "<main-checkout>" rev-parse FETCH_HEAD` '
+            "confirm `git -C '<main-checkout>' rev-parse FETCH_HEAD` "
             "equals `main_health.tip`"
         ) in command
+        assert (
+            'confirm `git -C "<main-checkout>" rev-parse FETCH_HEAD` '
+            "equals `main_health.tip`"
+        ) not in command
         assert (
             "confirm `git rev-parse FETCH_HEAD` equals `main_health.tip`"
         ) not in command
@@ -48562,3 +48566,1006 @@ class TestRound77Independent:
         assert self._motion(weird, policy) == []
         assert self._motion([None, "COGBOX-BUG"], policy) == ["bugs"]
         assert self._motion("cogbox-bug", policy) == []
+
+
+class TestRound78Remediation:
+    HEAD = "a" * 40
+    BASE = "b" * 40
+    TOKEN = "r78tok"
+    GATE_DETAIL = (
+        "merge-ready requires a latest allow gate row for the "
+        "job's recorded PR at its recorded head and base"
+    )
+
+    class _Ctx:
+        def __init__(self, root):
+            self.repo = Path(".")
+            self.state_dir_override = None
+            self._root = root
+
+        def policy(self):
+            return {"effective": _policy(), "policy_sha": "r" * 40}
+
+        def state_root(self):
+            return self._root
+
+        def repo_info(self):
+            return {
+                "owner": "owner",
+                "repo": "repo",
+                "default_branch": "main",
+            }
+
+    def _state(self, base):
+        root = base / "r78-state"
+        now = auto_mode.utcnow()
+        with auto_mode._locked(root):
+            auto_mode._write_state_unlocked(
+                root,
+                {
+                    "schema_version": 1,
+                    "lease": {
+                        "token": self.TOKEN,
+                        "run_id": "r78run",
+                        "holder": "r78-holder",
+                        "started_at": auto_mode.iso_z(now),
+                        "updated_at": auto_mode.iso_z(now),
+                        "expires_at": auto_mode.iso_z(
+                            now
+                            + timedelta(
+                                seconds=auto_mode.LEASE_TTL_SECONDS
+                            )
+                        ),
+                    },
+                },
+            )
+        return root, self._Ctx(root)
+
+    def _append(self, root, *rows):
+        with auto_mode._locked(root):
+            for row in rows:
+                auto_mode._append_ledger_unlocked(root, row)
+
+    def _job_row(self, job_id="j1", **overrides):
+        row = _job(
+            job_id=job_id,
+            item_key="issue:1",
+            motion="bugs",
+            pr=5,
+            head_sha=self.HEAD,
+            base_sha=self.BASE,
+            stage="reviewed",
+        )
+        row.update(overrides)
+        return row
+
+    def _gate_row(self, pr=5, decision="allow", **overrides):
+        row = _row(
+            "gate",
+            pr=pr,
+            decision=decision,
+            head_sha=self.HEAD,
+            base_sha=self.BASE,
+            policy_sha="p" * 40,
+            reasons=[],
+        )
+        row.update(overrides)
+        return row
+
+    def _run_end(self, ctx, job_id, outcome="merge-ready"):
+        args = auto_mode.build_parser().parse_args(
+            [
+                "job-end",
+                "--token",
+                self.TOKEN,
+                "--job",
+                job_id,
+                "--outcome",
+                outcome,
+            ]
+        )
+        return auto_mode.cmd_job_end(ctx, args)
+
+    def _expect_missing_gate_allow(
+        self, ctx, root, job_id, pr, monkeypatch
+    ):
+        writes = []
+        real_write = auto_mode._write_state_unlocked
+
+        def counting_write(root_arg, state_arg):
+            writes.append(root_arg)
+            return real_write(root_arg, state_arg)
+
+        monkeypatch.setattr(
+            auto_mode, "_write_state_unlocked", counting_write
+        )
+        rows_before = auto_mode.read_ledger(root)
+        state_before = (root / "state.json").read_bytes()
+        with pytest.raises(auto_mode.DenyError) as excinfo:
+            self._run_end(ctx, job_id)
+        assert excinfo.value.reasons == ["missing_gate_allow"]
+        assert excinfo.value.payload == {
+            "job_id": job_id,
+            "pr": pr,
+            "detail": self.GATE_DETAIL,
+        }
+        assert writes == []
+        assert auto_mode.read_ledger(root) == rows_before
+        assert (root / "state.json").read_bytes() == state_before
+        monkeypatch.setattr(
+            auto_mode, "_write_state_unlocked", real_write
+        )
+
+    def test_round78_job_end_merge_ready_missing_gate_row_denied(
+        self, tmp_path, monkeypatch
+    ):
+        root, ctx = self._state(tmp_path)
+        self._append(root, self._job_row())
+        self._expect_missing_gate_allow(
+            ctx, root, "j1", 5, monkeypatch
+        )
+
+    def test_round78_job_end_merge_ready_latest_gate_deny_denied(
+        self, tmp_path, monkeypatch
+    ):
+        root, ctx = self._state(tmp_path)
+        self._append(
+            root,
+            self._job_row(),
+            self._gate_row(),
+            self._gate_row(decision="deny"),
+        )
+        self._expect_missing_gate_allow(
+            ctx, root, "j1", 5, monkeypatch
+        )
+
+    def test_round78_job_end_merge_ready_gate_for_other_pr_denied(
+        self, tmp_path, monkeypatch
+    ):
+        root, ctx = self._state(tmp_path)
+        self._append(root, self._job_row(), self._gate_row(pr=6))
+        self._expect_missing_gate_allow(
+            ctx, root, "j1", 5, monkeypatch
+        )
+
+    def test_round78_job_end_merge_ready_mismatched_head_or_base_denied(
+        self, tmp_path, monkeypatch
+    ):
+        cases = [
+            {"head_sha": "c" * 40},
+            {"base_sha": "d" * 40},
+            {"head_sha": None},
+            {"base_sha": None},
+            {"head_sha": 123},
+            {"base_sha": ["b" * 40]},
+            {},
+        ]
+        for index, override in enumerate(cases):
+            root, ctx = self._state(tmp_path / f"case{index}")
+            gate = self._gate_row()
+            if index == len(cases) - 1:
+                gate.pop("head_sha")
+            else:
+                gate.update(override)
+            self._append(root, self._job_row(), gate)
+            self._expect_missing_gate_allow(
+                ctx, root, "j1", 5, monkeypatch
+            )
+
+    def test_round78_job_end_merge_ready_requires_recorded_head_and_base(
+        self, tmp_path, monkeypatch
+    ):
+        cases = [
+            {"head_sha": None},
+            {"base_sha": None},
+            {"head_sha": ""},
+            {"base_sha": ""},
+            {"head_sha": "   "},
+            {"base_sha": 123},
+            {"head_sha": ["a" * 40]},
+        ]
+        for index, override in enumerate(cases):
+            root, ctx = self._state(tmp_path / f"case{index}")
+            self._append(
+                root,
+                self._job_row(**override),
+                self._gate_row(),
+            )
+            self._expect_missing_gate_allow(
+                ctx, root, "j1", 5, monkeypatch
+            )
+
+    def test_round78_job_end_merge_ready_accepts_matching_allow(
+        self, tmp_path, monkeypatch
+    ):
+        root, ctx = self._state(tmp_path)
+        self._append(
+            root,
+            self._job_row(head_sha=self.HEAD, base_sha=self.BASE.upper()),
+            self._gate_row(
+                head_sha=self.HEAD.upper(), base_sha=self.BASE
+            ),
+        )
+        writes = []
+        real_write = auto_mode._write_state_unlocked
+
+        def counting_write(root_arg, state_arg):
+            writes.append(root_arg)
+            return real_write(root_arg, state_arg)
+
+        monkeypatch.setattr(
+            auto_mode, "_write_state_unlocked", counting_write
+        )
+        payload, rc = self._run_end(ctx, "j1")
+        assert rc == 0, payload
+        assert payload == {"job_id": "j1", "outcome": "merge-ready"}
+        assert len(writes) == 1
+        rows = auto_mode.read_ledger(root)
+        assert rows[-1]["event"] == "job-end"
+        assert rows[-1]["job_id"] == "j1"
+        assert rows[-1]["outcome"] == "merge-ready"
+
+    def test_round78_job_end_merge_ready_latest_allow_after_deny(
+        self, tmp_path
+    ):
+        root, ctx = self._state(tmp_path)
+        self._append(
+            root,
+            self._job_row(),
+            self._gate_row(decision="deny"),
+            self._gate_row(),
+        )
+        payload, rc = self._run_end(ctx, "j1")
+        assert rc == 0, payload
+        rows = auto_mode.read_ledger(root)
+        assert rows[-1]["event"] == "job-end"
+        assert rows[-1]["outcome"] == "merge-ready"
+
+    def test_round78_job_end_merge_ready_job_pr_change_after_old_allow(
+        self, tmp_path, monkeypatch
+    ):
+        root, ctx = self._state(tmp_path)
+        monkeypatch.setattr(
+            auto_mode, "_fetch_open_prs", lambda repo: []
+        )
+        parser = auto_mode.build_parser()
+
+        def run_job(args):
+            return auto_mode.cmd_job(ctx, parser.parse_args(args))
+
+        payload, rc = run_job(
+            [
+                "job",
+                "--token",
+                self.TOKEN,
+                "--item",
+                "issue:1",
+                "--motion",
+                "bugs",
+                "--title",
+                "T",
+                "--stage",
+                "reviewed",
+                "--pr",
+                "5",
+                "--head",
+                self.HEAD,
+                "--base",
+                self.BASE,
+                "--review-doc",
+                "/tmp/r78-review.md",
+            ]
+        )
+        assert rc == 0, payload
+        job_id = payload["job_id"]
+        self._append(root, self._gate_row(pr=5))
+        payload, rc = run_job(
+            [
+                "job",
+                "--token",
+                self.TOKEN,
+                "--item",
+                "issue:1",
+                "--pr",
+                "6",
+            ]
+        )
+        assert rc == 0, payload
+        latest = auto_mode.latest_jobs(auto_mode.read_ledger(root))[
+            job_id
+        ]
+        assert latest["pr"] == 6
+        self._expect_missing_gate_allow(
+            ctx, root, job_id, 6, monkeypatch
+        )
+
+    def test_round78_job_end_non_merge_ready_outcomes_unaffected(
+        self, tmp_path
+    ):
+        for outcome in ("parked", "denied", "abandoned"):
+            root, ctx = self._state(tmp_path / outcome)
+            self._append(root, self._job_row())
+            payload, rc = self._run_end(ctx, "j1", outcome)
+            assert rc == 0, payload
+            assert payload == {"job_id": "j1", "outcome": outcome}
+            rows = auto_mode.read_ledger(root)
+            assert rows[-1]["event"] == "job-end"
+            assert rows[-1]["outcome"] == outcome
+
+    def test_round78_job_end_missing_recorded_pr_precedes_gate_check(
+        self, tmp_path, monkeypatch
+    ):
+        root, ctx = self._state(tmp_path)
+        self._append(root, self._job_row(pr=None))
+        writes = []
+        real_write = auto_mode._write_state_unlocked
+
+        def counting_write(root_arg, state_arg):
+            writes.append(root_arg)
+            return real_write(root_arg, state_arg)
+
+        monkeypatch.setattr(
+            auto_mode, "_write_state_unlocked", counting_write
+        )
+        rows_before = auto_mode.read_ledger(root)
+        with pytest.raises(auto_mode.DenyError) as excinfo:
+            self._run_end(ctx, "j1")
+        assert excinfo.value.reasons == ["missing_recorded_pr"]
+        assert excinfo.value.payload == {
+            "job_id": "j1",
+            "detail": "merge-ready requires a recorded PR on the job",
+        }
+        assert writes == []
+        assert auto_mode.read_ledger(root) == rows_before
+
+    def test_round78_job_end_reviewed_gate_allow_merge_ready_control(
+        self, tmp_path, monkeypatch
+    ):
+        root, ctx = self._state(tmp_path)
+        monkeypatch.setattr(
+            auto_mode, "_fetch_open_prs", lambda repo: []
+        )
+        parser = auto_mode.build_parser()
+        payload, rc = auto_mode.cmd_job(
+            ctx,
+            parser.parse_args(
+                [
+                    "job",
+                    "--token",
+                    self.TOKEN,
+                    "--item",
+                    "issue:1",
+                    "--motion",
+                    "bugs",
+                    "--title",
+                    "T",
+                    "--stage",
+                    "reviewed",
+                    "--pr",
+                    "5",
+                    "--head",
+                    self.HEAD,
+                    "--base",
+                    self.BASE,
+                    "--review-doc",
+                    "/tmp/r78-review.md",
+                ]
+            ),
+        )
+        assert rc == 0, payload
+        job_id = payload["job_id"]
+        self._append(root, self._gate_row(pr=5))
+        payload, rc = self._run_end(ctx, job_id)
+        assert rc == 0, payload
+        rows = auto_mode.read_ledger(root)
+        assert rows[-1]["event"] == "job-end"
+        assert rows[-1]["job_id"] == job_id
+        assert rows[-1]["outcome"] == "merge-ready"
+
+    def test_round78_fetch_alert_endpoint_rejects_malformed_identifiers(
+        self, monkeypatch
+    ):
+        invalid = [
+            {"number": "5"},
+            {"number": 5.0},
+            {"number": True},
+            {"number": False},
+            {"number": 0},
+            {"number": -1},
+            {"id": "5"},
+            {"id": 5.0},
+            {"id": True},
+            {"id": False},
+            {"id": 0},
+            {"id": -3},
+            {"number": 5, "id": "5"},
+            {"number": "5", "id": 5},
+            {"number": 5, "id": True},
+            {"number": True, "id": 5},
+            {"number": 5, "id": 0},
+            {"number": 0, "id": 5},
+        ]
+        for entry in invalid:
+            monkeypatch.setattr(
+                auto_mode,
+                "_gh_json",
+                lambda *a, _entry=entry, **k: [_entry],
+            )
+            with pytest.raises(auto_mode.FactError) as excinfo:
+                auto_mode._fetch_alert_endpoint(
+                    Path("."),
+                    "owner",
+                    "repo",
+                    "dependabot/alerts",
+                    "dependabot",
+                )
+            assert excinfo.value.code == "security_source_unreadable"
+            assert excinfo.value.detail == (
+                "dependabot/alerts entry has a non-integer id/number"
+            )
+
+    def test_round78_fetch_alert_endpoint_missing_identifiers(
+        self, monkeypatch
+    ):
+        for entry in (
+            {},
+            {"number": None},
+            {"id": None},
+            {"number": None, "id": None},
+        ):
+            monkeypatch.setattr(
+                auto_mode,
+                "_gh_json",
+                lambda *a, _entry=entry, **k: [_entry],
+            )
+            with pytest.raises(auto_mode.FactError) as excinfo:
+                auto_mode._fetch_alert_endpoint(
+                    Path("."),
+                    "owner",
+                    "repo",
+                    "dependabot/alerts",
+                    "dependabot",
+                )
+            assert excinfo.value.code == "security_source_unreadable"
+            assert excinfo.value.detail == (
+                "dependabot/alerts entry has no id"
+            )
+
+    def test_round78_fetch_alert_endpoint_accepts_valid_int_identifiers(
+        self, monkeypatch
+    ):
+        entries = [
+            {
+                "id": 11,
+                "number": 4,
+                "security_advisory": {"summary": "bump"},
+            },
+            {"id": 7},
+            {"number": 9},
+        ]
+        monkeypatch.setattr(
+            auto_mode, "_gh_json", lambda *a, **k: entries
+        )
+        out = auto_mode._fetch_alert_endpoint(
+            Path("."),
+            "owner",
+            "repo",
+            "dependabot/alerts",
+            "dependabot",
+        )
+        assert out == [
+            {
+                "id": "11",
+                "source": "dependabot",
+                "number": 4,
+                "title": "bump",
+            },
+            {
+                "id": "7",
+                "source": "dependabot",
+                "number": None,
+                "title": "dependabot alert 7",
+            },
+            {
+                "id": "9",
+                "source": "dependabot",
+                "number": 9,
+                "title": "dependabot alert 9",
+            },
+        ]
+        scanning = [
+            {"id": 3, "number": 2, "rule": {"description": "rule desc"}}
+        ]
+        monkeypatch.setattr(
+            auto_mode, "_gh_json", lambda *a, **k: scanning
+        )
+        out = auto_mode._fetch_alert_endpoint(
+            Path("."),
+            "owner",
+            "repo",
+            "code-scanning/alerts",
+            "code-scanning",
+        )
+        assert out == [
+            {
+                "id": "3",
+                "source": "code-scanning",
+                "number": 2,
+                "title": "rule desc",
+            }
+        ]
+
+    def test_round78_alert_item_key_requires_positive_int_identifiers(self):
+        valid = [
+            (
+                {"number": 4, "id": 11, "source": "dependabot"},
+                "security:alert:dependabot:4",
+            ),
+            (
+                {"id": 11, "source": "dependabot"},
+                "security:alert:dependabot:11",
+            ),
+            (
+                {"number": None, "id": 11, "source": "code-scanning"},
+                "security:alert:code-scanning:11",
+            ),
+            ({"number": 3}, "security:alert::3"),
+        ]
+        for alert, expected in valid:
+            assert auto_mode.alert_item_key(alert) == expected
+        invalid = [
+            {"number": "4", "source": "d"},
+            {"number": 4.0, "source": "d"},
+            {"number": True, "source": "d"},
+            {"number": False, "source": "d"},
+            {"number": 0, "source": "d"},
+            {"number": -1, "source": "d"},
+            {"id": "11", "source": "d"},
+            {"id": 11.0, "source": "d"},
+            {"id": True, "source": "d"},
+            {"id": False, "source": "d"},
+            {"id": 0, "source": "d"},
+            {"id": -1, "source": "d"},
+            {},
+            {"source": "d"},
+            {"number": None, "id": None, "source": "d"},
+            {"number": "4", "id": 11, "source": "d"},
+        ]
+        for alert in invalid:
+            assert auto_mode.alert_item_key(alert) is None, alert
+
+
+class TestRound78Independent:
+    _TOKEN = "r78indtok"
+    _JOB = "r78ind-job-cogbox"
+    _DETAIL = (
+        "merge-ready requires a latest allow gate row for the job's "
+        "recorded PR at its recorded head and base"
+    )
+
+    class _IndCtx:
+        def __init__(self, root):
+            self._root = root
+
+        def state_root(self):
+            return self._root
+
+    def _setup(self, tmp_path, label="main"):
+        root = tmp_path / f"r78ind-cogbox-{label}"
+        now = auto_mode.utcnow()
+        with auto_mode._locked(root):
+            auto_mode._write_state_unlocked(
+                root,
+                {
+                    "schema_version": 1,
+                    "lease": {
+                        "token": self._TOKEN,
+                        "run_id": "r78indrun",
+                        "holder": "r78ind-holder",
+                        "started_at": auto_mode.iso_z(now),
+                        "updated_at": auto_mode.iso_z(now),
+                        "expires_at": auto_mode.iso_z(
+                            now
+                            + timedelta(
+                                seconds=auto_mode.LEASE_TTL_SECONDS
+                            )
+                        ),
+                    },
+                },
+            )
+        return root, self._IndCtx(root)
+
+    def _append(self, root, *rows):
+        with auto_mode._locked(root):
+            for row in rows:
+                auto_mode._append_ledger_unlocked(root, row)
+
+    def _job(
+        self,
+        *,
+        job_id=None,
+        pr=7801,
+        head_sha="a" * 40,
+        base_sha="b" * 40,
+        stage="reviewed",
+    ):
+        return {
+            "v": 1,
+            "event": "job",
+            "at": T0,
+            "job_id": job_id or self._JOB,
+            "run_id": "r78indrun",
+            "item_key": "r78ind:cogbox:7801",
+            "motion": "bugs",
+            "title": "r78indtok cogbox job",
+            "opens_pr": False,
+            "stage": stage,
+            "branch": None,
+            "worktree": None,
+            "plan_path": None,
+            "pr": pr,
+            "head_sha": head_sha,
+            "base_sha": base_sha,
+            "review_doc": None,
+        }
+
+    def _gate(
+        self,
+        *,
+        pr=7801,
+        head_sha="a" * 40,
+        base_sha="b" * 40,
+        decision="allow",
+    ):
+        return {
+            "v": 1,
+            "event": "gate",
+            "pr": pr,
+            "head_sha": head_sha,
+            "base_sha": base_sha,
+            "policy_sha": "c" * 40,
+            "decision": decision,
+            "reasons": [] if decision == "allow" else ["gate_denied"],
+            "at": T0,
+        }
+
+    def _end(self, ctx, *, job_id=None, outcome="merge-ready", why=None):
+        argv = [
+            "job-end",
+            "--token",
+            self._TOKEN,
+            "--job",
+            job_id or self._JOB,
+            "--outcome",
+            outcome,
+        ]
+        if why is not None:
+            argv.extend(["--why", why])
+        return auto_mode.cmd_job_end(
+            ctx, auto_mode.build_parser().parse_args(argv)
+        )
+
+    def _assert_missing_gate_allow(
+        self, root, ctx, monkeypatch, *, job_id=None, pr=7801
+    ):
+        writes = []
+        real_write = auto_mode._write_state_unlocked
+
+        def counting_write(root_arg, state_arg):
+            writes.append(root_arg)
+            return real_write(root_arg, state_arg)
+
+        monkeypatch.setattr(auto_mode, "_write_state_unlocked", counting_write)
+        before_rows = auto_mode.read_ledger(root)
+        before_state = (root / "state.json").read_bytes()
+        with pytest.raises(auto_mode.DenyError) as excinfo:
+            self._end(ctx, job_id=job_id)
+        assert excinfo.value.reasons == ["missing_gate_allow"]
+        assert excinfo.value.payload == {
+            "job_id": job_id or self._JOB,
+            "pr": pr,
+            "detail": self._DETAIL,
+        }
+        assert writes == []
+        assert auto_mode.read_ledger(root) == before_rows
+        assert (root / "state.json").read_bytes() == before_state
+        assert not any(
+            row.get("event") == "job-end"
+            for row in auto_mode.read_ledger(root)
+        )
+
+    def test_round78_independent_missing_gate_row_refused(
+        self, tmp_path, monkeypatch
+    ):
+        root, ctx = self._setup(tmp_path, "missing-gate")
+        self._append(root, self._job())
+        self._assert_missing_gate_allow(
+            root, ctx, monkeypatch
+        )
+
+    def test_round78_independent_latest_gate_deny_refused(
+        self, tmp_path, monkeypatch
+    ):
+        root, ctx = self._setup(tmp_path, "latest-deny")
+        self._append(
+            root,
+            self._job(),
+            self._gate(decision="allow"),
+            self._gate(decision="deny"),
+        )
+        self._assert_missing_gate_allow(root, ctx, monkeypatch)
+
+    def test_round78_independent_gate_allow_for_other_pr_refused(
+        self, tmp_path, monkeypatch
+    ):
+        root, ctx = self._setup(tmp_path, "other-pr")
+        self._append(
+            root,
+            self._job(pr=7801),
+            self._gate(pr=7803, decision="allow"),
+        )
+        self._assert_missing_gate_allow(root, ctx, monkeypatch, pr=7801)
+
+    @pytest.mark.parametrize(
+        "gate_head,gate_base",
+        [
+            ("d" * 40, "b" * 40),
+            ("a" * 40, "e" * 40),
+            (None, "b" * 40),
+            ("a" * 40, None),
+        ],
+    )
+    def test_round78_independent_gate_pin_mismatch_refused(
+        self, tmp_path, monkeypatch, gate_head, gate_base
+    ):
+        root, ctx = self._setup(tmp_path, "pin-mismatch")
+        self._append(
+            root,
+            self._job(head_sha="a" * 40, base_sha="b" * 40),
+            self._gate(
+                pr=7801, head_sha=gate_head, base_sha=gate_base
+            ),
+        )
+        self._assert_missing_gate_allow(
+            root, ctx, monkeypatch, pr=7801
+        )
+
+    @pytest.mark.parametrize(
+        "job_head,job_base",
+        [
+            (None, "b" * 40),
+            ("a" * 40, None),
+            ("", "b" * 40),
+            ("a" * 40, ""),
+            ("   ", "b" * 40),
+        ],
+    )
+    def test_round78_independent_job_missing_head_or_base_refused(
+        self, tmp_path, monkeypatch, job_head, job_base
+    ):
+        root, ctx = self._setup(tmp_path, "job-missing-pin")
+        self._append(
+            root,
+            self._job(head_sha=job_head, base_sha=job_base),
+            self._gate(
+                pr=7801, head_sha="a" * 40, base_sha="b" * 40
+            ),
+        )
+        self._assert_missing_gate_allow(root, ctx, monkeypatch, pr=7801)
+
+    def test_round78_independent_matching_allow_accepted_and_row_appended(
+        self, tmp_path
+    ):
+        root, ctx = self._setup(tmp_path, "matching-allow")
+        self._append(
+            root,
+            self._job(stage="reviewed", head_sha="a" * 40, base_sha="b" * 40),
+            self._gate(
+                pr=7801, head_sha="a" * 40, base_sha="b" * 40
+            ),
+        )
+        payload, rc = self._end(ctx)
+        assert rc == 0
+        assert payload == {"job_id": self._JOB, "outcome": "merge-ready"}
+        job_ends = [
+            row
+            for row in auto_mode.read_ledger(root)
+            if row.get("event") == "job-end"
+        ]
+        assert len(job_ends) == 1
+        assert job_ends[0]["job_id"] == self._JOB
+        assert job_ends[0]["outcome"] == "merge-ready"
+
+    def test_round78_independent_case_insensitive_allow_accepted(
+        self, tmp_path
+    ):
+        root, ctx = self._setup(tmp_path, "case-insensitive")
+        self._append(
+            root,
+            self._job(head_sha="A" * 40, base_sha="B" * 40),
+            self._gate(
+                pr=7801, head_sha="a" * 40, base_sha="b" * 40
+            ),
+        )
+        payload, rc = self._end(ctx)
+        assert rc == 0
+        assert payload == {"job_id": self._JOB, "outcome": "merge-ready"}
+        assert auto_mode.read_ledger(root)[-1]["event"] == "job-end"
+
+    def test_round78_independent_other_pr_gate_does_not_override_allow(
+        self, tmp_path
+    ):
+        root, ctx = self._setup(tmp_path, "other-pr-gate")
+        self._append(
+            root,
+            self._job(pr=7801),
+            self._gate(pr=7801, decision="allow"),
+            self._gate(pr=7803, decision="deny"),
+        )
+        payload, rc = self._end(ctx)
+        assert rc == 0
+        assert payload == {"job_id": self._JOB, "outcome": "merge-ready"}
+        assert auto_mode.read_ledger(root)[-1]["event"] == "job-end"
+
+    def test_round78_independent_pr_changed_after_allow_refused(
+        self, tmp_path, monkeypatch
+    ):
+        root, ctx = self._setup(tmp_path, "pr-changed")
+        self._append(
+            root,
+            self._job(pr=7801),
+            self._gate(pr=7801, decision="allow"),
+            self._job(pr=7803),
+        )
+        self._assert_missing_gate_allow(root, ctx, monkeypatch, pr=7803)
+
+    @pytest.mark.parametrize("outcome", ["parked", "denied", "abandoned"])
+    def test_round78_independent_non_merge_ready_outcome_unaffected(
+        self, tmp_path, outcome
+    ):
+        root, ctx = self._setup(tmp_path, f"control-{outcome}")
+        self._append(root, self._job())
+        payload, rc = self._end(ctx, outcome=outcome, why="r78ind control")
+        assert rc == 0
+        assert payload == {"job_id": self._JOB, "outcome": outcome}
+        job_ends = [
+            row
+            for row in auto_mode.read_ledger(root)
+            if row.get("event") == "job-end"
+        ]
+        assert len(job_ends) == 1
+        assert job_ends[0]["outcome"] == outcome
+
+    def test_round78_independent_normal_reviewed_gate_allow_flow(
+        self, tmp_path
+    ):
+        root, ctx = self._setup(tmp_path, "normal-flow")
+        self._append(
+            root,
+            self._job(stage="reviewed", pr=7811, head_sha="f" * 40, base_sha="0" * 40),
+            self._gate(pr=7811, head_sha="f" * 40, base_sha="0" * 40),
+        )
+        payload, rc = self._end(ctx)
+        assert rc == 0
+        assert payload["outcome"] == "merge-ready"
+        assert any(
+            row.get("event") == "job-end"
+            and row.get("job_id") == self._JOB
+            and row.get("outcome") == "merge-ready"
+            for row in auto_mode.read_ledger(root)
+        )
+
+    def _fetch_alert(self, monkeypatch, tmp_path, payload, source="dependabot"):
+        calls = []
+
+        def fake_gh(repo, args, **kwargs):
+            calls.append((repo, args, kwargs))
+            return payload
+
+        monkeypatch.setattr(auto_mode, "_gh_json", fake_gh)
+        result = auto_mode._fetch_alert_endpoint(
+            tmp_path,
+            "r78ind-owner",
+            "r78ind-repo",
+            "dependabot/alerts" if source == "dependabot" else "code-scanning/alerts",
+            source,
+        )
+        return result, calls
+
+    @pytest.mark.parametrize(
+        "entry",
+        [
+            {"id": 9001, "number": "9002"},
+            {"id": 9001, "number": 9.5},
+            {"id": 9001, "number": True},
+            {"id": 9001, "number": False},
+            {"id": 9001, "number": 0},
+            {"id": 9001, "number": -2},
+            {"id": "r78ind-id", "number": 9002},
+            {"id": 9.5, "number": 9002},
+            {"id": True, "number": 9002},
+            {"id": False, "number": 9002},
+            {"id": 0, "number": 9002},
+            {"id": -4, "number": 9002},
+            {"id": 'r78ind";$(touch pwn);`id`', "number": None},
+            {"id": 'r78ind; rm -rf /', "number": 9002},
+        ],
+    )
+    def test_round78_independent_alert_endpoint_rejects_malformed_id_or_number(
+        self, monkeypatch, tmp_path, entry
+    ):
+        with pytest.raises(auto_mode.FactError) as excinfo:
+            self._fetch_alert(monkeypatch, tmp_path, [entry])
+        assert excinfo.value.code == "security_source_unreadable"
+        assert excinfo.value.detail
+
+    def test_round78_independent_alert_endpoint_accepts_valid_int_ids(
+        self, monkeypatch, tmp_path
+    ):
+        entries = [
+            {
+                "id": 9001,
+                "number": 44,
+                "security_advisory": {"summary": "r78ind advisory"},
+            },
+            {"id": 9002, "number": None},
+        ]
+        result, calls = self._fetch_alert(
+            monkeypatch, tmp_path, entries, source="dependabot"
+        )
+        assert len(calls) == 1
+        assert result == [
+            {
+                "id": "9001",
+                "source": "dependabot",
+                "number": 44,
+                "title": "r78ind advisory",
+            },
+            {
+                "id": "9002",
+                "source": "dependabot",
+                "number": None,
+                "title": "dependabot alert 9002",
+            },
+        ]
+
+    @pytest.mark.parametrize(
+        "alert",
+        [
+            {"source": "dependabot", "number": "7801"},
+            {"source": "dependabot", "id": "7802"},
+            {"source": "dependabot", "number": 7.5},
+            {"source": "dependabot", "id": 7.5},
+            {"source": "dependabot", "number": True},
+            {"source": "dependabot", "id": True},
+            {"source": "dependabot", "number": False},
+            {"source": "dependabot", "id": False},
+            {"source": "dependabot", "number": 0},
+            {"source": "dependabot", "id": 0},
+            {"source": "dependabot", "number": -5},
+            {"source": "dependabot", "id": -5},
+            {"source": "dependabot", "id": 'r78ind";$(id)'},
+        ],
+    )
+    def test_round78_independent_alert_item_key_rejects_non_int(
+        self, alert
+    ):
+        assert auto_mode.alert_item_key(alert) is None
+
+    def test_round78_independent_alert_item_key_valid_int_controls(self):
+        assert (
+            auto_mode.alert_item_key(
+                {"source": "dependabot", "number": 17, "id": 9001}
+            )
+            == "security:alert:dependabot:17"
+        )
+        assert (
+            auto_mode.alert_item_key(
+                {"source": "code-scanning", "number": None, "id": 9002}
+            )
+            == "security:alert:code-scanning:9002"
+        )
+        assert (
+            auto_mode.alert_item_key({"source": "dependabot", "number": 18})
+            == "security:alert:dependabot:18"
+        )

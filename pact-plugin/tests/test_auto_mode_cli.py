@@ -256,6 +256,28 @@ def _begin(h, *extra):
     return payload["token"], payload
 
 
+def _append_gate_allow(h, pr, head_sha, base_sha, policy_sha=None):
+    """Seed a matching allow gate row for a job-end merge-ready fixture."""
+    if policy_sha is None:
+        policy_sha = _git_out(
+            h.repo, "rev-parse", "main:.pact/auto-mode.toml"
+        )
+    row = {
+        "v": 1,
+        "event": "gate",
+        "pr": pr,
+        "head_sha": head_sha,
+        "base_sha": base_sha,
+        "policy_sha": policy_sha,
+        "decision": "allow",
+        "reasons": [],
+        "at": "2026-12-26T00:00:00Z",
+    }
+    path = h.state_dir / "ledger.jsonl"
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(row) + "\n")
+
+
 # ---------------------------------------------------------------------------
 # Policy read path
 # ---------------------------------------------------------------------------
@@ -861,11 +883,16 @@ class TestSelectionFlows:
         }
         h = Harness(tmp_path, repo, _state(main_sha, pr_list=[pr]))
         token, _ = _begin(h)
+        review_doc = tmp_path / "review.md"
+        review_doc.write_text("Reviewed.\n", encoding="utf-8")
         proc, payload = h.run(
             "job", "--token", token, "--item", "issue:1", "--motion", "bugs",
-            "--title", "T", "--pr", 5,
+            "--title", "T", "--pr", 5, "--stage", "reviewed",
+            "--head", "a" * 40, "--base", main_sha,
+            "--review-doc", str(review_doc),
         )
         assert proc.returncode == 0, proc.stderr
+        _append_gate_allow(h, 5, "a" * 40, main_sha)
         proc, payload = h.run("job-end", "--token", token, "--job", payload["job_id"], "--outcome", "merge-ready")
         assert proc.returncode == 0
         proc, payload = h.run("select")
@@ -1400,6 +1427,17 @@ class TestMergeReadyIssueSettlement:
                 "head_sha": "a" * 40,
                 "base_sha": "b" * 40,
                 "review_doc": None,
+            },
+            {
+                "v": 1,
+                "event": "gate",
+                "at": at,
+                "pr": 9,
+                "head_sha": "a" * 40,
+                "base_sha": "b" * 40,
+                "policy_sha": "p" * 40,
+                "decision": "allow",
+                "reasons": [],
             },
         ]
         h = Harness(
@@ -2590,6 +2628,8 @@ class TestStackPrFilesObservation:
         pr = self._pr_entry(8, "michael-wojcik", "a" * 40, main_sha)
         h = Harness(tmp_path, repo, _state(main_sha, pr_list=[pr]))
         token, _ = _begin(h)
+        review_doc = tmp_path / "review.md"
+        review_doc.write_text("Reviewed.\n", encoding="utf-8")
         proc, payload = h.run(
             "job",
             "--token",
@@ -2602,8 +2642,17 @@ class TestStackPrFilesObservation:
             "Owned",
             "--pr",
             8,
+            "--stage",
+            "reviewed",
+            "--head",
+            "a" * 40,
+            "--base",
+            main_sha,
+            "--review-doc",
+            str(review_doc),
         )
         assert proc.returncode == 0, proc.stderr
+        _append_gate_allow(h, 8, "a" * 40, main_sha)
         h.run(
             "job-end",
             "--token",
@@ -8954,6 +9003,8 @@ class TestRound66RemediationCli:
         }
         h = Harness(tmp_path, repo, _state(main_sha, pr_list=[pr]))
         token, _ = _begin(h)
+        review_doc = tmp_path / "review.md"
+        review_doc.write_text("Reviewed.\n", encoding="utf-8")
         proc, payload = h.run(
             "job",
             "--token",
@@ -8966,9 +9017,18 @@ class TestRound66RemediationCli:
             "T",
             "--pr",
             5,
+            "--stage",
+            "reviewed",
+            "--head",
+            "a" * 40,
+            "--base",
+            main_sha,
+            "--review-doc",
+            str(review_doc),
         )
         assert proc.returncode == 0, (proc.stdout, proc.stderr)
         job_id = payload["job_id"]
+        _append_gate_allow(h, 5, "a" * 40, main_sha)
         proc, payload = h.run(
             "job-end",
             "--token",
@@ -9085,6 +9145,8 @@ class TestRound66IndependentCli:
                 pr_view={"5": {"state": "OPEN", "mergedAt": None}},
             )
         )
+        review_doc = tmp_path / "review.md"
+        review_doc.write_text("Reviewed.\n", encoding="utf-8")
         proc, payload = h.run(
             "job",
             "--token",
@@ -9097,9 +9159,18 @@ class TestRound66IndependentCli:
             "T",
             "--pr",
             5,
+            "--stage",
+            "reviewed",
+            "--head",
+            "a" * 40,
+            "--base",
+            main_sha,
+            "--review-doc",
+            str(review_doc),
         )
         assert proc.returncode == 0, (proc.stdout, proc.stderr)
         pr_job = payload["job_id"]
+        _append_gate_allow(h, 5, "a" * 40, main_sha)
         proc, payload = h.run(
             "job-end",
             "--token",
