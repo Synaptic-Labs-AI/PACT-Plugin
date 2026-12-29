@@ -18,6 +18,23 @@ column 0. Inside a section use `###` or deeper; an `## [Unreleased]` heading
 goes only above the newest version. Every PR checks the whole file with
 `.github/scripts/check-release-notes.sh`.
 
+## v4.9.13: a report made during a wait is not a result
+
+### Summary
+
+Claude Code can make a teammate deliver a report and end its run while the teammate is only waiting for the lead, for example for approval of its teachback. Such a report can read like a finished or failed task. PACT now tells the teammate to label it as a wait report, and tells the lead to read the task and resolve the wait instead of starting the work again. Refs issue #1777.
+
+### What landed
+
+- Teammates: when made to report during a wait, a teammate starts with `WAIT REPORT, not a final report.`, names the task, the wait and who resolves it, and says what is stored and what is unfinished. It leaves the task and the wait as they are. This report does not need the HANDOFF that ends other responses.
+- Orchestrator persona: before it acts on a report from a teammate whose task is still in progress, the lead reads the task file. If the teammate is waiting, the lead does not dispatch again, respawn, reject, complete the task or run `/PACT:imPACT` because of the report. It resolves the wait, and its message resumes the teammate.
+- Stall detection: a teammate whose run ended is not a stall while its task carries a live wait.
+- Tests: `tests/test_handback_during_wait_pins.py` compares each of these passages in full. It does not show how a live lead or teammate follows them.
+
+### Why
+
+The rules for waiting covered a teammate that goes idle, not one whose run ends with a report. The stall rules listed an ended run as a stall, and their recovery steps close the task and start a new teammate.
+
 ## v4.9.12: cloud teammates get their Task tools again
 
 ### Summary
