@@ -22,8 +22,9 @@ the text hooks send to the model, docstrings excluded:
   path/pattern split it needs, and both convention copies are the same rule,
   the whole section compared. No other text says what a missing Glob or Grep
   means, in the wordings MISSING_TOOL knows. Any other wording passes this
-  module: only review can catch it. The find and awk commands that stand in for
-  a missing Glob or Grep, and the escapes, options and example the rule gives as
+  module: only review can catch it. The scan can also flag a harmless
+  sentence, which is then reworded. The find and awk commands that stand in for a
+  missing Glob or Grep, and the escapes, options and example the rule gives as
   code, are taken from the shipped text and run on real files. What the rule says
   only in prose is held by the word-for-word comparison alone.
 * Arm C, paragraph arm: a paragraph naming a known optional path together with
@@ -114,8 +115,8 @@ counts are for this module only: other modules may fail too):
                                                                                          + test_only_journals_directly_in_a_session_folder_are_listed (2 failed each;
                                                                                          -maxdepth 1 also reds the unreadable session folder: 3 failed)
   B  harvest find, other parts    no ! -type d, or no trailing slash                     the same two (2 failed; without the slash, 3 as above)
-  B  call, check, search nouns   MISSING_TOOL: always a result word, or never one       test_missing_tool_wordings_are_seen, or
-                                                                                         test_wordings_about_a_result_are_not_taken_for_a_missing_tool (3 failed each)
+  B  call, check, search nouns   MISSING_TOOL: always a result word, or never one       test_missing_tool_wordings_are_seen (3 failed), or
+                                                                                         test_wordings_about_a_result_are_not_taken_for_a_missing_tool (4 failed)
   C  plant new prose probe        wrap-up: new paragraph "Read docs/plans/x.md if it exists."
                                                                                          test_no_paragraph_checks_an_optional_path_without_glob (1 failed)
   C  delete pin-memory Glob       pin-memory: drop both "Check the ... with Glob" sentences
@@ -1195,10 +1196,10 @@ _AFTER_TOOL = (
     r"|present|there|one of|in (?:your|the|its))"
     r"|(?:cannot|can['’]t) be (?:used|called|loaded|found|run)|does(?: not|n['’]t) (?:exist|load)")
 # "no Glob match" and "no Glob call returned it" speak of a result. "no Glob call ls instead"
-# does not: call, check and search are nouns only before a past tense, "is" or "has", or a stop.
+# does not: call, check and search are nouns only before a past tense, a form of "is" or "has", or a stop.
 _RESULT = (
     r"(?:match|hit|result|error|output|pattern"
-    r"|(?:call|check|search)(?:e?s)?(?:[.,;:)]|$| (?:\w+ed|found|is|was|has|had)\b))")
+    r"|(?:call|check|search)(?:e?s)?(?:[.,;:)]|$| (?:\w+ed|found|is|was|were|has|have|had)\b))")
 MISSING_TOOL = re.compile(
     rf"\b(?:{_BEFORE_TOOL})\s+(?:(?:the|a|an|any|both|either|access to) )*(?:Glob|Grep)\b"
     rf"(?!(?: (?:and|or|nor) (?:Glob|Grep))? (?:tool )?{_RESULT})"
@@ -1231,6 +1232,7 @@ def test_missing_tool_wordings_are_seen(text):
     "no `Glob` match means absent", "with no `Grep` hits, continue", "without a `Glob` error",
     "do not include `Grep` output", "there is no `Glob` result to act on", "no `Glob` or `Grep` errors",
     "If no `Glob` call returned the file", "without a `Glob` check.", "no `Grep` search has run",
+    "no `Glob` calls were made",
     "`Glob` is not listed as an error above",
     "`Glob` matches files, never directories", "never use `Glob` for this"])
 def test_wordings_about_a_result_are_not_taken_for_a_missing_tool(text):
