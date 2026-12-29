@@ -7,6 +7,7 @@ Used by: task_lifecycle_gate.py (the self-completion rule and the
          branch names the actor from a roster-backed name),
          shared/turn_end_gate.py and shared/background_work.py
          (roster_backed_name: a cloud teammate's turn end and launches),
+         file_tracker.py (roster_backed_name: the editor's name),
          shared/dispatch_helpers.py (typed_without_frame) and
          shared/intentional_wait.py (typed_without_frame: the shadow check
          for the cloud owner-type exemption lookup).

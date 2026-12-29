@@ -13,8 +13,11 @@ decide, or nothing is wrong, nothing is said.
 Real path derivations throughout (tests/fixtures/team_split.py); the hooks'
 main() runs in process with nothing stubbed.
 
+A cloud team never has a config.json, so there the notice needs more: it stays
+silent only for the session's own team with a started agent in its roster.
+
 Counter-tests, measured by source-only mutation in a scratch copy
-(cardinality of this file's run, 13 cases):
+(cardinality of this file's run, 13 cases without the cloud ones):
   drop session_init's line -> 2 failed
   the describer: drop its team-activity check -> 3 failed; its
     config-present check -> 1 failed; its one-match silence -> 1 failed;
@@ -23,6 +26,10 @@ Counter-tests, measured by source-only mutation in a scratch copy
   the dispatch denial: an empty detail -> 1 failed (each part of the
     explanation is asserted on its own); no bare-sentence fallback ->
     1 failed; the diagnosis on a team whose config exists -> 1 failed
+  the cloud rule (23 cases): drop it -> 4 failed; its team-name check ->
+    2 failed; its roster check -> 3 failed; accept an intent alone ->
+    1 failed; let it outrank matching teams -> 1 failed; drop the denial's
+    use of it -> 1 failed
 """
 
 import io
@@ -236,3 +243,91 @@ def test_one_matching_team_gives_no_ambiguity_warning(tmp_path, monkeypatch):
     """Control: one match realigns instead; no ambiguity notice."""
     world = split_world(tmp_path, monkeypatch, foreign="foreign-cwd")
     assert _AMBIGUOUS not in _prompt_notice(monkeypatch, world)
+
+
+# -- cloud session ------------------------------------------------------------
+
+
+def _cloud_world(tmp_path, monkeypatch, *, saved_team=OLD_SID,
+                 records=("intent", "bind"), cloud=True, **kwargs):
+    """A resumed session on a config-less team named by the full session id,
+    the platform's cloud shape. ``records`` are the roster rows written for
+    one lead spawn, through the real writer; () writes no roster."""
+    from shared import cloud_roster
+    if cloud:
+        monkeypatch.setenv("CLAUDE_CODE_REMOTE", "true")
+    kwargs.setdefault("live_team", None)
+    world = split_world(tmp_path, monkeypatch, saved_team=saved_team,
+                        claude_md=True, **kwargs)
+    (world.teams / saved_team / "inboxes").mkdir(parents=True)
+    rows = {
+        "intent": {"name": "secretary"},
+        "bind": {"aid": "a0123456789abcdef", "via": "type",
+                 "meta_present": False},
+        "confirm": {"aid": "a0123456789abcdef"},
+    }
+    for kind in records:
+        assert cloud_roster.append_record(saved_team, {
+            "k": kind, "tu": "toolu_01cloudspawn", "type": "pact-secretary",
+            **rows[kind]})
+    return world
+
+
+@pytest.mark.parametrize("records", [("intent", "bind"), ("intent", "confirm")])
+def test_a_restarted_cloud_session_is_not_told_its_team_has_no_config(
+        tmp_path, monkeypatch, records):
+    """A cloud team never has a config.json. Once a lead spawn has started an
+    agent there, the missing file is normal, so a restart says nothing."""
+    world = _cloud_world(tmp_path, monkeypatch, records=records)
+    context = _session_start_context(monkeypatch, world)
+    assert OLD_SID in context
+    assert _NO_CONFIG not in context
+
+
+def test_another_projects_live_team_does_not_bring_the_cloud_notice_back(
+        tmp_path, monkeypatch):
+    world = _cloud_world(tmp_path, monkeypatch, foreign="foreign-cwd")
+    assert _NO_CONFIG not in _session_start_context(monkeypatch, world)
+
+
+@pytest.mark.parametrize("case", ["no-roster", "intent-only", "other-name",
+                                  "not-cloud"])
+def test_a_cloud_team_without_proof_of_use_is_still_reported(
+        tmp_path, monkeypatch, case):
+    """The signal needs the platform's cloud team name AND a started agent.
+    An unused team, a refused spawn, a recorded team with another name, and a
+    local session whose team lost its config all stay reported."""
+    import shared.pact_context as ctx_module
+    _cloud_world(tmp_path, monkeypatch, **{
+        "no-roster": dict(records=()),
+        "intent-only": dict(records=("intent",)),
+        "other-name": dict(saved_team=OLD_TEAM),
+        "not-cloud": dict(cloud=False),
+    }[case])
+    reset_context_module()
+    ctx_module.init({"session_id": OLD_SID})
+    result = ctx_module.describe_team_alignment()
+    assert result.state == "no_candidates"
+    assert _NO_CONFIG in result.text
+
+
+def test_two_matching_teams_are_still_reported_in_a_cloud_session(
+        tmp_path, monkeypatch):
+    """Live teams that match this session are evidence of a split, and they
+    outrank the roster."""
+    import shared.pact_context as ctx_module
+    _cloud_world(tmp_path, monkeypatch, live_team=NEW_TEAM,
+                 second_corroborated=True)
+    reset_context_module()
+    ctx_module.init({"session_id": OLD_SID})
+    assert ctx_module.describe_team_alignment().state == "ambiguous"
+
+
+@pytest.mark.parametrize("records,said", [(("intent", "bind"), False), ((), True)])
+def test_a_cloud_denial_names_the_absent_config_only_for_an_unused_team(
+        tmp_path, monkeypatch, records, said):
+    world = _cloud_world(tmp_path, monkeypatch, records=records)
+    reason = _deny_reason(monkeypatch, world)
+    assert "no Task assigned" in reason
+    assert (_NO_CONFIG in reason) is said
+    assert "config.json` is absent" not in reason

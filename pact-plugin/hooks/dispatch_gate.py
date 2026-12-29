@@ -904,7 +904,8 @@ def _team_alignment_diagnosis() -> str:
     """A paragraph naming why the session's team is in doubt, for the rule ⑧
     deny, or ``""``.
 
-    Empty unless ``teams/<session team>/config.json`` is absent. Then it is
+    Empty unless ``teams/<session team>/config.json`` is absent, and empty
+    for a cloud session's team in use, which never has one. Otherwise it is
     the shared describer's text (the recorded team, each live candidate with
     its verdict, and what to do), or a bare statement that the config is
     absent when the describer has nothing to explain. Never raises: ``""``
@@ -917,6 +918,8 @@ def _team_alignment_diagnosis() -> str:
         if (get_claude_config_dir() / "teams" / team / "config.json").exists():
             return ""
         detail = pact_context.describe_team_alignment().text
+        if not detail and pact_context.is_used_cloud_team(team):
+            return ""
         return "\n\n" + (detail or f"`teams/{team}/config.json` is absent.")
     except Exception:
         return ""

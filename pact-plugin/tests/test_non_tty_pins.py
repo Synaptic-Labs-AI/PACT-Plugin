@@ -952,6 +952,10 @@ def test_a_failed_pin_shows_where_the_text_parts(text, shown):
     ("commands/bootstrap.md",
      "Spawn the secretary **only once per session**, except for the one replacement that branch F "
      "of the persona's First-spawn verification allows —"),
+    ("commands/bootstrap.md",
+     "whose shutdown stopped the previous secretary process, AND respawn it when you run this "
+     "ritual after the session has resumed, with claude --resume or after a cloud container "
+     "restart."),
     ("protocols/pact-completion-authority.md",
      "If the secretary still lacks Task tools and branch G of Dispatch recovery applies, the "
      "team-lead completes the briefing task once the briefing arrives."),

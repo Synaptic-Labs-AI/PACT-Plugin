@@ -2891,6 +2891,27 @@ _ALIGNMENT_RECOVERY = (
 )
 
 
+def is_used_cloud_team(team: str) -> bool:
+    """True when ``team`` is this cloud session's own team and it is in use,
+    so its missing config.json is normal and not a team split.
+
+    Both must hold. The name is the one the platform gives a cloud session's
+    team (cloud_team_default). The team's roster shows that a lead spawn
+    started an agent there: an intent with a bind or a confirm. A roster file,
+    or an intent alone, is not enough: a refused spawn leaves an intent, and a
+    local team whose config was removed can hold a roster too. Never raises:
+    False on error, so the caller keeps reporting.
+    """
+    try:
+        if not team or team != cloud_team_default(get_session_id()):
+            return False
+        from .cloud_roster import load_roster
+        roster = load_roster(team)
+        return roster is not None and bool(roster.attached)
+    except Exception:
+        return False
+
+
 def describe_team_alignment() -> TeamAlignment:
     """The one description of a session whose team cannot be decided, for
     SessionStart context, the ambiguity notice and dispatch_gate's denial.
@@ -2898,7 +2919,9 @@ def describe_team_alignment() -> TeamAlignment:
     'resolved' unless the persisted team_name is non-empty, its
     teams/<team>/config.json is absent, the journal shows prior team
     activity (the census trigger), and the census did NOT find exactly one
-    corroborated candidate. The candidates come from the same
+    corroborated candidate. Also 'resolved' when no candidate is corroborated
+    and the recorded team is this cloud session's team in use
+    (is_used_cloud_team). The candidates come from the same
     _resume_census_candidates list the census decides on, so the
     description cannot disagree with the decision.
 
@@ -2923,7 +2946,7 @@ def describe_team_alignment() -> TeamAlignment:
             )
         )
         matching = sum(1 for _, is_corroborated in candidates if is_corroborated)
-        if matching == 1:
+        if matching == 1 or (matching == 0 and is_used_cloud_team(team)):
             return _ALIGNMENT_RESOLVED
         head = f"PACT's recorded team `{team}` has no config."
         if not candidates:
