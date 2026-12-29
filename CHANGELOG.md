@@ -31,6 +31,7 @@ Claude Code can make a teammate deliver a report and end its run while the teamm
 ### What landed
 
 - Turn end in the cloud: a teammate that the lead spawned by name skips the check for a written HANDOFF, as local teammates do. Its HANDOFF is in its task. Ordinary subagents, unnamed spawns and agents started by another agent are still checked.
+- Runs of the orchestrator's own type in the cloud: a cloud session can end short runs that carry the orchestrator's agent type and that nobody dispatched. They skip the check for a written HANDOFF.
 - Background jobs in the cloud: a teammate that ends its turn while a job it started is still running, with no `intentional_wait` that covers the job, is told so once. It is told only about its own jobs, and only when PACT is sure of its name. It also gets the advice about background jobs when it starts one, and the teammate version of the advice about filler waits.
 - Teammates: when made to report during a wait, a teammate starts with `WAIT REPORT, not a final report.`, names the task, the wait and who resolves it, and says what is stored and what is unfinished. It leaves the task and the wait as they are. This report does not need the HANDOFF that ends other responses.
 - Orchestrator persona: before it acts on a report from a teammate whose task is still in progress, the lead reads the task file. If the teammate is waiting, the lead does not dispatch again, respawn, reject, complete the task or run `/PACT:imPACT` because of the report. It resolves the wait, and its message resumes the teammate.

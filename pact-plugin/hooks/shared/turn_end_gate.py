@@ -5,7 +5,7 @@ Summary: The turn-end background-work decision: who is ending the turn, which
          each has already been reported once.
 Used by: hooks/stop_background_gate.py (Stop: the lead and separate-process
          teammates) and hooks/validate_handoff.py (SubagentStop: in-process
-         teammates), so each turn end gets exactly one PACT decision.
+         and cloud teammates), so each turn end gets exactly one PACT decision.
 
 `evaluate` reads and never writes. The entry point that prints a block then
 calls `mark_told`, then `write_trace`, so an allowed stop never uses up a

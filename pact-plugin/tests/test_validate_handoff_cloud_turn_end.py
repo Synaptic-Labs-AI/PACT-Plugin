@@ -184,6 +184,13 @@ def test_only_a_roster_backed_name_gives_the_teammate_role(tmp_path, cell):
     ]
 
 
+@pytest.mark.parametrize("agent_type", [LEAD_TYPE, "pact-orchestrator"])
+def test_the_orchestrators_own_type_gets_no_prose_check(tmp_path, agent_type):
+    # No roster and no metadata, so nothing but the type can exempt the frame.
+    world = _world(tmp_path, Cell(None))
+    assert only_decision(run(world, _stop(world, agent_type))) == SUPPRESS
+
+
 def test_a_stop_without_a_closing_text_is_accepted(tmp_path):
     """An agent that ends with no text sends a frame without the key."""
     world = _world(tmp_path, CELLS["09-unnamed-no-roster-row"])

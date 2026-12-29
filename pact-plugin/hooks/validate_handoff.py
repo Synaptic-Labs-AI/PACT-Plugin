@@ -2,8 +2,8 @@
 """
 Location: pact-plugin/hooks/validate_handoff.py
 Summary: SubagentStop hook. Validates the prose HANDOFF of Agent-tool PACT
-         subagents, and refuses an in-process teammate's turn end over its
-         unacknowledged background work (shared/turn_end_gate.py).
+         subagents, and refuses an in-process or cloud teammate's turn end over
+         its unacknowledged background work (shared/turn_end_gate.py).
 Used by: Claude Code hooks.json, as the only SubagentStop hook, so each
          subagent turn end gets one decision.
 
@@ -13,7 +13,8 @@ next steps) in their transcript text. Agent Teams teammates, in-process or
 cloud, are excluded from that check on purpose: a teammate's HANDOFF is its
 task metadata, which the task gates validate, and its turn ends are ordinary
 idles, so a prose check would refuse every idle. Teammates get only the
-background-work check.
+background-work check. The session agent's own type is excluded too: a cloud
+session sends SubagentStop frames of that type for runs nobody dispatched.
 
 Note: Task protocol compliance (status, metadata) is NOT validated here.
 Task state may still be in flux at SubagentStop time (agents self-manage
@@ -326,9 +327,9 @@ def main():
     Reads the subagent's stop frame from stdin and makes ONE decision from two
     checks: the prose HANDOFF check for PACT Agent-tool subagents, and the
     background-work check (shared/turn_end_gate.py), which refuses an
-    in-process teammate's turn end over its unacknowledged recorded jobs.
-    Their reasons are joined into a single `decision: block`, fed back to the
-    agent. When `stop_hook_active` is set — the agent is already continuing
+    in-process or cloud teammate's turn end over its unacknowledged recorded
+    jobs. Their reasons are joined into a single `decision: block`, fed back to
+    the agent. When `stop_hook_active` is set — the agent is already continuing
     from a stop-hook block — the refusal degrades to a `systemMessage`
     warning so an agent that cannot satisfy the check is not looped forever.
     A degraded HANDOFF refusal also appends a `handoff_refusal_degraded`
@@ -361,7 +362,11 @@ def main():
         refusal_classes = []
         # The teammate test imports the gate, so it runs only where its answer
         # changes the output: for a frame the prose check would otherwise see.
-        if is_pact_agent(agent_type) and not _is_teammate_frame(input_data):
+        if (
+            is_pact_agent(agent_type)
+            and not pact_context.is_lead(input_data)
+            and not _is_teammate_frame(input_data)
+        ):
             refusals, refusal_classes = _handoff_refusals(agent_type, transcript)
 
         reasons = list(refusals)
