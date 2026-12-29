@@ -31,6 +31,7 @@ Used by: hooks.json TeammateIdle hook
 
 Idle cleanup: Track consecutive idle events for completed agents. After 3,
 suggest shutdown. After 5, advise the team-lead to `TaskStop` the teammate.
+The secretary is never counted: it stays on duty with its briefing completed.
 
 Input: JSON from stdin with teammate_name, team_name
 Output: JSON with systemMessage (shutdown suggestion / stop advisory); never
@@ -361,6 +362,10 @@ def check_idle_cleanup(
         - should_force_shutdown: True if the team-lead should be advised to
           `TaskStop` this teammate
     """
+    # The secretary stays on duty after its briefing task is completed.
+    if teammate_name == "secretary":
+        return None, False
+
     task = find_teammate_task(tasks, teammate_name)
 
     # Only track idles for completed tasks

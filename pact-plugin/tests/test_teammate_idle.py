@@ -907,6 +907,20 @@ class TestIdleInASeparateProcessWithoutContext:
         message = self._idle(root, session_id=LEAD_SESSION)
         assert "ACTION REQUIRED" in message and f'TaskStop("{MEMBER}")' in message, message
 
+    @pytest.mark.parametrize("member, told", [
+        ("secretary", ["", "", "", "", ""]),
+        ("coder-a", ["", "", "suggested", "suggested", "ordered"]),
+    ])
+    def test_the_secretary_is_never_proposed_for_a_stop(self, root, monkeypatch, member, told):
+        """Its briefing task is completed while it stays on duty. The other
+        teammate is the control: same idles, both levels."""
+        monkeypatch.setitem(globals(), "MEMBER", member)
+        config = self._config(root, "in-process")
+        self._task(config, "completed")
+        messages = [self._idle(root, session_id=LEAD_SESSION) for _ in range(5)]
+        assert ["ordered" if f'TaskStop("{member}")' in m else
+                "suggested" if "Consider shutting down" in m else m for m in messages] == told
+
     def test_the_lead_process_idle_is_unchanged(self, root):
         """GUARD. With the lead's context file present, idle cleanup behaves as
         before for an in-process teammate."""
