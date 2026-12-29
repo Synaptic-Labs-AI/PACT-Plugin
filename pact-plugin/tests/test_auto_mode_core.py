@@ -45096,3 +45096,994 @@ class TestRound73Independent:
         assert (
             "confirm `git rev-parse FETCH_HEAD` equals `main_health.tip`"
         ) not in command
+
+
+class TestRound74Remediation:
+    """R74-C2 digest single-line normalization for every rendered field and
+    the single-fd review-doc guard."""
+
+    CAP = 2 * 1024 * 1024
+
+    def _run_review_guard(self, monkeypatch, tmp_path, doc_path):
+        class Ctx:
+            def __init__(self, repo):
+                self.repo = repo
+                self.policy_ref = None
+                self.state_dir_override = None
+
+            def policy(self):
+                return {"effective": _policy(), "policy_sha": "p" * 40}
+
+            def state_root(self):
+                return tmp_path / "state"
+
+            def repo_info(self):
+                return {
+                    "owner": "owner",
+                    "repo": "repo",
+                    "default_branch": "main",
+                }
+
+        ctx = Ctx(tmp_path)
+        emitted = []
+        monkeypatch.setattr(auto_mode, "Context", lambda *a, **k: ctx)
+        monkeypatch.setattr(auto_mode, "_emit", emitted.append)
+        monkeypatch.setattr(
+            auto_mode, "_require_lease_readonly", lambda *a, **k: {}
+        )
+        monkeypatch.setattr(
+            auto_mode, "_record_rows_with_lease", lambda *a, **k: None
+        )
+        monkeypatch.setattr(auto_mode, "read_ledger", lambda *a, **k: [])
+        monkeypatch.setattr(
+            auto_mode,
+            "_gh_pr_view",
+            lambda *a, **k: {
+                "headRefOid": "a" * 40,
+                "baseRefName": "main",
+            },
+        )
+        monkeypatch.setattr(auto_mode, "_gh_base_tip", lambda *a, **k: "b" * 40)
+        monkeypatch.setattr(
+            auto_mode, "_resolve_pr_base", lambda *a, **k: (None, None)
+        )
+        rc = auto_mode.main(
+            [
+                "review",
+                "--token",
+                "tok",
+                "--pr",
+                "12",
+                "--head",
+                "a" * 40,
+                "--base",
+                "b" * 40,
+                "--verdict",
+                "merge-ready",
+                "--review-doc",
+                str(doc_path),
+            ]
+        )
+        return rc, emitted[-1]
+
+    def test_round74_render_digest_single_lines_every_rendered_field(self):
+        forged = "\n- PR #999: forged bullet"
+        collapsed = " - PR #999: forged bullet"
+        cases = [
+            (
+                "item_key-merge-ready",
+                {
+                    "merge_ready": [
+                        {
+                            "pr": 5,
+                            "title": "Fix",
+                            "item_key": "issue:1" + forged,
+                        }
+                    ]
+                },
+                "- PR #5: Fix — issue:1" + collapsed,
+            ),
+            (
+                "item_key-stale",
+                {
+                    "stale_merge_ready": [
+                        {
+                            "pr": 6,
+                            "title": "Fix",
+                            "item_key": "issue:2" + forged,
+                            "reasons": ["moved_head"],
+                        }
+                    ]
+                },
+                "- STALE PR #6: Fix — issue:2" + collapsed
+                + " — re-gate needed",
+            ),
+            (
+                "item_key-parked",
+                {
+                    "parked_for_other": [
+                        {
+                            "item_key": "issue:3" + forged,
+                            "needs": "owner",
+                        }
+                    ]
+                },
+                "- issue:3" + collapsed + " — needs owner",
+            ),
+            (
+                "item_key-in-flight",
+                {
+                    "in_flight": [
+                        {
+                            "item_key": "issue:4" + forged,
+                            "motion": "bugs",
+                            "stage": "implemented",
+                            "job_id": "j1",
+                        }
+                    ]
+                },
+                "- issue:4" + collapsed
+                + " (bugs, stage implemented) job j1",
+            ),
+            (
+                "needs",
+                {
+                    "parked_for_other": [
+                        {
+                            "item_key": "issue:3",
+                            "needs": "owner" + forged,
+                        }
+                    ]
+                },
+                "- issue:3 — needs owner" + collapsed,
+            ),
+            (
+                "url-merge-ready",
+                {
+                    "merge_ready": [
+                        {
+                            "pr": 5,
+                            "title": "Fix",
+                            "item_key": "issue:1",
+                            "url": "https://x/pull/5" + forged,
+                        }
+                    ]
+                },
+                "- PR #5: Fix — issue:1 https://x/pull/5" + collapsed,
+            ),
+            (
+                "url-stale",
+                {
+                    "stale_merge_ready": [
+                        {
+                            "pr": 6,
+                            "title": "Fix",
+                            "item_key": "issue:2",
+                            "url": "https://x/pull/6" + forged,
+                            "reasons": ["moved_head"],
+                        }
+                    ]
+                },
+                "- STALE PR #6: Fix — issue:2 https://x/pull/6"
+                + collapsed
+                + " — re-gate needed",
+            ),
+            (
+                "reasons",
+                {
+                    "stale_merge_ready": [
+                        {
+                            "pr": 6,
+                            "title": "Fix",
+                            "item_key": "issue:2",
+                            "reasons": [
+                                "moved_head" + forged,
+                                "policy_changed",
+                            ],
+                        }
+                    ]
+                },
+                "reasons: moved_head" + collapsed + ", policy_changed)",
+            ),
+            (
+                "stage",
+                {
+                    "in_flight": [
+                        {
+                            "item_key": "issue:4",
+                            "motion": "bugs",
+                            "stage": "implemented" + forged,
+                            "job_id": "j1",
+                        }
+                    ]
+                },
+                "(bugs, stage implemented" + collapsed + ") job j1",
+            ),
+            (
+                "motion",
+                {
+                    "in_flight": [
+                        {
+                            "item_key": "issue:4",
+                            "motion": "bugs" + forged,
+                            "stage": "implemented",
+                            "job_id": "j1",
+                        }
+                    ]
+                },
+                "(bugs" + collapsed + ", stage implemented) job j1",
+            ),
+            (
+                "job_id",
+                {
+                    "in_flight": [
+                        {
+                            "item_key": "issue:4",
+                            "motion": "bugs",
+                            "stage": "implemented",
+                            "job_id": "j1" + forged,
+                        }
+                    ]
+                },
+                ") job j1" + collapsed,
+            ),
+            (
+                "failing_checks",
+                {
+                    "main_health": {
+                        "state": "red",
+                        "tip": "c" * 40,
+                        "failing_checks": [
+                            "ci" + forged,
+                            "lint",
+                        ],
+                    }
+                },
+                "failing: ci" + collapsed + ", lint)",
+            ),
+            (
+                "header",
+                {
+                    "generated_at": T0 + forged,
+                    "policy_sha": "a" * 40 + forged,
+                    "policy_tip": "b" * 40 + forged,
+                },
+                "Generated: " + T0 + collapsed,
+            ),
+            (
+                "stale-gated-shas",
+                {
+                    "stale_merge_ready": [
+                        {
+                            "pr": 6,
+                            "title": "Fix",
+                            "item_key": "issue:2",
+                            "gated_head_sha": "h" * 40 + forged,
+                            "gated_base_sha": "g" * 40 + forged,
+                            "gated_policy_sha": "p" * 40 + forged,
+                            "reasons": ["moved_head"],
+                        }
+                    ]
+                },
+                "gated head " + "h" * 40 + collapsed
+                + ", base " + "g" * 40 + collapsed
+                + ", policy " + "p" * 40 + collapsed + ";",
+            ),
+            (
+                "main-health-state-tip",
+                {
+                    "main_health": {
+                        "state": "red" + forged,
+                        "tip": "c" * 40 + forged,
+                        "failing_checks": [],
+                    }
+                },
+                "- state: red" + collapsed
+                + " (tip " + "c" * 40 + collapsed + ")",
+            ),
+            (
+                "pr-string",
+                {
+                    "merge_ready": [
+                        {
+                            "pr": "7" + forged,
+                            "title": "Fix",
+                            "item_key": "issue:1",
+                        }
+                    ]
+                },
+                "- PR #7" + collapsed + ": Fix — issue:1",
+            ),
+        ]
+        for label, data, expected in cases:
+            out = auto_mode.render_digest(data)
+            assert "\n- PR #999" not in out, (label, out)
+            assert not any(
+                line.startswith("- PR #999") for line in out.splitlines()
+            ), (label, out)
+            assert expected in out, (label, expected, out)
+        header_out = auto_mode.render_digest(
+            {
+                "generated_at": T0 + forged,
+                "policy_sha": "a" * 40 + forged,
+                "policy_tip": "b" * 40 + forged,
+            }
+        )
+        assert (
+            "Policy: " + "a" * 40 + collapsed
+            + " (" + "b" * 40 + collapsed + ")"
+        ) in header_out
+
+    def test_round74_render_digest_drops_non_string_fields_without_crashing(self):
+        data = {
+            "generated_at": 123,
+            "policy_sha": None,
+            "policy_tip": ["x"],
+            "merge_ready": [
+                {"pr": 5, "title": None, "item_key": 42, "url": ["x"]},
+            ],
+            "stale_merge_ready": [
+                {
+                    "pr": 6,
+                    "title": 7,
+                    "item_key": None,
+                    "url": 99,
+                    "gated_head_sha": 1,
+                    "gated_base_sha": 2,
+                    "gated_policy_sha": 3,
+                    "reasons": [
+                        "moved_head",
+                        4,
+                        None,
+                        {"x": 1},
+                        "policy_changed",
+                    ],
+                },
+            ],
+            "parked_for_other": [
+                {
+                    "item_key": None,
+                    "needs": 5,
+                    "reason": 6,
+                    "recommendation": None,
+                    "tried": ["x"],
+                },
+            ],
+            "in_flight": [
+                {
+                    "item_key": None,
+                    "motion": 7,
+                    "stage": None,
+                    "job_id": 8,
+                },
+            ],
+            "main_health": {
+                "state": None,
+                "tip": 9,
+                "failing_checks": ["ci", 10, None],
+            },
+        }
+        out = auto_mode.render_digest(data)
+        assert "Generated: \n" in out
+        assert "Policy:  ()\n" in out
+        assert "- PR #5:  — \n" in out
+        assert (
+            "- STALE PR #6:  —  — re-gate needed (gated head , base , "
+            "policy ; reasons: moved_head, policy_changed)"
+        ) in out
+        assert "-  — needs \n" in out
+        assert "-  (, stage ) job \n" in out
+        assert "- state:  (tip ; failing: ci)" in out
+        for dropped in ("123", "42", "99"):
+            assert dropped not in out
+
+        non_list = auto_mode.render_digest(
+            {
+                "stale_merge_ready": [
+                    {
+                        "pr": 6,
+                        "item_key": "issue:2",
+                        "reasons": "moved_head",
+                    },
+                ],
+                "main_health": {
+                    "state": "green",
+                    "tip": "c" * 40,
+                    "failing_checks": "ci",
+                },
+            }
+        )
+        assert "reasons: )" in non_list
+        assert "failing:" not in non_list
+
+    def test_round74_review_doc_guard_rejects_non_regular_and_devices(
+        self, tmp_path, monkeypatch
+    ):
+        directory = tmp_path / "review-dir"
+        directory.mkdir()
+        fifo = tmp_path / "review.fifo"
+        os.mkfifo(fifo)
+        fifo_link = tmp_path / "fifo-link.md"
+        fifo_link.symlink_to(fifo)
+        dev_link = tmp_path / "dev-link.md"
+        dev_link.symlink_to("/dev/null")
+        for label, path in (
+            ("directory", directory),
+            ("fifo", fifo),
+            ("symlink-to-fifo", fifo_link),
+            ("symlink-to-device", dev_link),
+        ):
+            rc, payload = self._run_review_guard(
+                monkeypatch, tmp_path, path
+            )
+            assert rc == 3, (label, payload)
+            assert payload["error"] == "report_unreadable", (label, payload)
+            assert "regular file" in payload["detail"], (label, payload)
+
+    def test_round74_review_doc_guard_rejects_missing_empty_whitespace_and_over_cap(
+        self, tmp_path, monkeypatch
+    ):
+        missing = tmp_path / "missing.md"
+        rc, payload = self._run_review_guard(
+            monkeypatch, tmp_path, missing
+        )
+        assert rc == 3
+        assert payload["error"] == "report_unreadable"
+
+        empty = tmp_path / "empty.md"
+        empty.write_bytes(b"")
+        rc, payload = self._run_review_guard(monkeypatch, tmp_path, empty)
+        assert rc == 3
+        assert payload["error"] == "report_unreadable"
+        assert "is empty" in payload["detail"]
+
+        whitespace = tmp_path / "whitespace.md"
+        whitespace.write_bytes(b" \n\t\r\n")
+        rc, payload = self._run_review_guard(
+            monkeypatch, tmp_path, whitespace
+        )
+        assert rc == 3
+        assert payload["error"] == "report_unreadable"
+        assert "is empty" in payload["detail"]
+
+        assert auto_mode._MAX_MANIFEST_BLOB_BYTES == self.CAP
+        assert self.CAP == 2 * 1024 * 1024
+        over = tmp_path / "over.md"
+        over.write_bytes(b"x" * (self.CAP + 1))
+        rc, payload = self._run_review_guard(monkeypatch, tmp_path, over)
+        assert rc == 3
+        assert payload["error"] == "report_unreadable"
+        assert "exceeds size cap" in payload["detail"]
+
+    def test_round74_review_doc_guard_accepts_exact_cap_and_symlink_to_regular(
+        self, tmp_path, monkeypatch
+    ):
+        import hashlib
+
+        at_cap = tmp_path / "at-cap.md"
+        at_cap.write_bytes(b"a" * self.CAP)
+        rc, payload = self._run_review_guard(
+            monkeypatch, tmp_path, at_cap
+        )
+        assert rc == 0, payload
+        assert payload["receipt"]["kind"] == "review"
+        assert payload["receipt"]["output_digest"] == hashlib.sha256(
+            b"a" * self.CAP
+        ).hexdigest()
+
+        target = tmp_path / "target.md"
+        target.write_bytes(b"Reviewed.\n")
+        link = tmp_path / "link.md"
+        link.symlink_to(target)
+        rc, payload = self._run_review_guard(monkeypatch, tmp_path, link)
+        assert rc == 0, payload
+        assert payload["receipt"]["output_digest"] == hashlib.sha256(
+            b"Reviewed.\n"
+        ).hexdigest()
+
+    def test_round74_review_doc_guard_single_fd_bounded_and_closed(
+        self, tmp_path, monkeypatch
+    ):
+        import hashlib
+        import stat
+
+        directory = tmp_path / "dir"
+        directory.mkdir()
+        good = tmp_path / "good.md"
+        good.write_bytes(b"Reviewed.\n")
+
+        real_open = os.open
+        real_close = os.close
+        opened = []
+        closed = []
+
+        def spy_open(path, flags, *args, **kwargs):
+            fd = real_open(path, flags, *args, **kwargs)
+            opened.append((fd, flags))
+            return fd
+
+        def spy_close(fd):
+            closed.append(fd)
+            return real_close(fd)
+
+        monkeypatch.setattr(auto_mode.os, "open", spy_open)
+        monkeypatch.setattr(auto_mode.os, "close", spy_close)
+        for expected_rc, path in ((3, directory), (0, good)):
+            opened.clear()
+            closed.clear()
+            rc, payload = self._run_review_guard(
+                monkeypatch, tmp_path, path
+            )
+            assert rc == expected_rc, payload
+            assert len(opened) == 1
+            assert opened[0][1] == (os.O_RDONLY | os.O_NONBLOCK)
+            assert closed == [opened[0][0]]
+
+        # A short read must be drained until EOF so the digest covers the file.
+        real_read = os.read
+        monkeypatch.setattr(
+            auto_mode.os, "read", lambda fd, n: real_read(fd, min(n, 4))
+        )
+        rc, payload = self._run_review_guard(monkeypatch, tmp_path, good)
+        assert rc == 0, payload
+        assert payload["receipt"]["output_digest"] == hashlib.sha256(
+            b"Reviewed.\n"
+        ).hexdigest()
+
+        # The bounded read rejects cap+1 even when fstat reported a small size.
+        class FakeStat:
+            st_mode = stat.S_IFREG | 0o600
+            st_size = 0
+
+        grew = tmp_path / "grew.md"
+        grew.write_bytes(b"a" * (self.CAP + 1))
+        reads = []
+
+        def spy_read(fd, n):
+            reads.append(n)
+            return real_read(fd, n)
+
+        monkeypatch.setattr(auto_mode.os, "fstat", lambda fd: FakeStat())
+        monkeypatch.setattr(auto_mode.os, "read", spy_read)
+        rc, payload = self._run_review_guard(monkeypatch, tmp_path, grew)
+        assert rc == 3
+        assert payload["error"] == "report_unreadable"
+        assert "exceeds size cap" in payload["detail"]
+        assert reads == [self.CAP + 1]
+
+
+class TestRound74Independent:
+    CAP = 2 * 1024 * 1024
+
+    class _ReviewCtx:
+        def __init__(self, repo):
+            self.repo = repo
+            self.policy_ref = None
+            self.state_dir_override = None
+
+        def policy(self):
+            return {"effective": _policy(), "policy_sha": "p" * 40}
+
+        def state_root(self):
+            return self.repo / "r74-state"
+
+        def repo_info(self):
+            return {
+                "owner": "owner",
+                "repo": "repo",
+                "default_branch": "main",
+            }
+
+    def _run_review_guard(self, monkeypatch, tmp_path, doc_path):
+        emitted = []
+        ctx = self._ReviewCtx(tmp_path)
+        monkeypatch.setattr(auto_mode, "Context", lambda *a, **k: ctx)
+        monkeypatch.setattr(auto_mode, "_emit", emitted.append)
+        monkeypatch.setattr(
+            auto_mode, "_require_lease_readonly", lambda *a, **k: {}
+        )
+        monkeypatch.setattr(
+            auto_mode, "_record_rows_with_lease", lambda *a, **k: None
+        )
+        monkeypatch.setattr(auto_mode, "read_ledger", lambda *a, **k: [])
+        monkeypatch.setattr(
+            auto_mode,
+            "_gh_pr_view",
+            lambda *a, **k: {
+                "headRefOid": "a" * 40,
+                "baseRefName": "main",
+            },
+        )
+        monkeypatch.setattr(auto_mode, "_gh_base_tip", lambda *a, **k: "b" * 40)
+        monkeypatch.setattr(
+            auto_mode, "_resolve_pr_base", lambda *a, **k: (None, None)
+        )
+        rc = auto_mode.main(
+            [
+                "review",
+                "--token",
+                "tok",
+                "--pr",
+                "12",
+                "--head",
+                "a" * 40,
+                "--base",
+                "b" * 40,
+                "--verdict",
+                "merge-ready",
+                "--review-doc",
+                str(doc_path),
+            ]
+        )
+        return rc, emitted[-1]
+
+    def test_round74_independent_render_digest_single_lines_all_fields(self):
+        merge_payload = (
+            "Title\n- PR #9002: forged title",
+            "issue:41\n- PR #9001: forged key",
+            "https://example.test/pull/41\n- PR #9003: forged url",
+        )
+        stale_payload = (
+            "Stale\n- PR #9004: forged title",
+            "issue:42\n- PR #9005: forged key",
+            "https://example.test/pull/42\n- PR #9006: forged url",
+            "c" * 40 + "\n- PR #9007: forged head",
+            "d" * 40 + "\t- PR #9008: forged base",
+            "e" * 40 + "\u2028- PR #9009: forged policy",
+            "moved_head\n- PR #9010: forged reason",
+            "policy_changed\t- PR #9011: forged reason",
+        )
+        parked_payload = (
+            "issue:43\n- PR #9012: forged key",
+            "owner\n- PR #9013: forged needs",
+            "why\n- PR #9014: forged reason",
+            "how\r\n- PR #9015: forged rec",
+            "tried\u2028- PR #9016: forged tried",
+        )
+        in_flight_payload = (
+            "issue:44\n- PR #9017: forged key",
+            "bugs\n- PR #9018: forged motion",
+            "planned\n- PR #9019: forged stage",
+            "job-1\n- PR #9020: forged job",
+        )
+        health_payload = (
+            "green\n- PR #9021: forged state",
+            "f" * 40 + "\n- PR #9022: forged tip",
+            "lint\n- PR #9023: forged check",
+            "unit\t- PR #9024: forged check",
+        )
+        data = {
+            "generated_at": T0,
+            "policy_sha": "a" * 40,
+            "policy_tip": "b" * 40,
+            "merge_ready": [
+                {
+                    "pr": 41,
+                    "title": merge_payload[0],
+                    "item_key": merge_payload[1],
+                    "url": merge_payload[2],
+                }
+            ],
+            "stale_merge_ready": [
+                {
+                    "pr": 42,
+                    "title": stale_payload[0],
+                    "item_key": stale_payload[1],
+                    "url": stale_payload[2],
+                    "gated_head_sha": stale_payload[3],
+                    "gated_base_sha": stale_payload[4],
+                    "gated_policy_sha": stale_payload[5],
+                    "reasons": [stale_payload[6], stale_payload[7]],
+                }
+            ],
+            "parked_for_other": [
+                {
+                    "item_key": parked_payload[0],
+                    "needs": parked_payload[1],
+                    "reason": parked_payload[2],
+                    "recommendation": parked_payload[3],
+                    "tried": parked_payload[4],
+                }
+            ],
+            "in_flight": [
+                {
+                    "item_key": in_flight_payload[0],
+                    "motion": in_flight_payload[1],
+                    "stage": in_flight_payload[2],
+                    "job_id": in_flight_payload[3],
+                }
+            ],
+            "main_health": {
+                "state": health_payload[0],
+                "tip": health_payload[1],
+                "failing_checks": [health_payload[2], health_payload[3]],
+            },
+        }
+        out = auto_mode.render_digest(data)
+        lines = out.splitlines()
+        assert (
+            "- PR #41: Title - PR #9002: forged title — "
+            "issue:41 - PR #9001: forged key "
+            "https://example.test/pull/41 - PR #9003: forged url"
+        ) in lines
+        assert (
+            "- STALE PR #42: Stale - PR #9004: forged title — "
+            "issue:42 - PR #9005: forged key "
+            "https://example.test/pull/42 - PR #9006: forged url — "
+            "re-gate needed (gated head " + "c" * 40
+            + " - PR #9007: forged head, base " + "d" * 40
+            + " - PR #9008: forged base, policy " + "e" * 40
+            + " - PR #9009: forged policy; reasons: "
+            "moved_head - PR #9010: forged reason, "
+            "policy_changed - PR #9011: forged reason)"
+        ) in lines
+        assert (
+            "- issue:43 - PR #9012: forged key — "
+            "needs owner - PR #9013: forged needs; "
+            "reason: why - PR #9014: forged reason; "
+            "recommendation: how - PR #9015: forged rec; "
+            "tried: tried - PR #9016: forged tried"
+        ) in lines
+        assert (
+            "- issue:44 - PR #9017: forged key "
+            "(bugs - PR #9018: forged motion, "
+            "stage planned - PR #9019: forged stage) "
+            "job job-1 - PR #9020: forged job"
+        ) in lines
+        assert (
+            "- state: green - PR #9021: forged state "
+            "(tip " + "f" * 40 + " - PR #9022: forged tip; "
+            "failing: lint - PR #9023: forged check, "
+            "unit - PR #9024: forged check)"
+        ) in lines
+        assert sum(1 for line in lines if line.startswith("- ")) == 5
+        for number in range(9000, 9025):
+            assert not any(
+                line.startswith(f"- PR #{number}") for line in lines
+            ), number
+        for control in ("\r", "\t", "\u2028", "\u2029"):
+            assert control not in out
+
+    def test_round74_independent_render_digest_drops_non_string_fields(self):
+        data = {
+            "generated_at": 20261229,
+            "policy_sha": None,
+            "policy_tip": ["DROP_POLICY"],
+            "merge_ready": [
+                {
+                    "pr": 51,
+                    "title": None,
+                    "item_key": 12345,
+                    "url": {"u": "DROP_URL"},
+                }
+            ],
+            "stale_merge_ready": [
+                {
+                    "pr": 52,
+                    "title": 67890,
+                    "item_key": None,
+                    "url": ["DROP_STALE_URL"],
+                    "gated_head_sha": 111,
+                    "gated_base_sha": True,
+                    "gated_policy_sha": {"p": "DROP_POLICY"},
+                    "reasons": [
+                        "moved_head",
+                        31337,
+                        None,
+                        {"r": "DROP_REASON"},
+                        "policy_changed",
+                    ],
+                }
+            ],
+            "parked_for_other": [
+                {
+                    "item_key": 0,
+                    "needs": 222,
+                    "reason": 333,
+                    "recommendation": None,
+                    "tried": ["DROP_TRIED"],
+                }
+            ],
+            "in_flight": [
+                {
+                    "item_key": None,
+                    "motion": 444,
+                    "stage": False,
+                    "job_id": {"j": "DROP_JOB"},
+                }
+            ],
+            "main_health": {
+                "state": ["DROP_STATE"],
+                "tip": 555,
+                "failing_checks": ["lint", 666, None, {"c": "DROP_CHECK"}],
+            },
+        }
+        out = auto_mode.render_digest(data)
+        lines = out.splitlines()
+        assert "Generated: \n" in out
+        assert "Policy:  ()\n" in out
+        assert "- PR #51:  — " in lines
+        assert (
+            "- STALE PR #52:  —  — re-gate needed (gated head , base , "
+            "policy ; reasons: moved_head, policy_changed)"
+        ) in lines
+        assert "-  — needs " in lines
+        assert "-  (, stage ) job " in lines
+        assert "- state:  (tip ; failing: lint)" in lines
+        for dropped in (
+            "DROP_POLICY",
+            "DROP_URL",
+            "DROP_STALE_URL",
+            "DROP_REASON",
+            "DROP_TRIED",
+            "DROP_JOB",
+            "DROP_STATE",
+            "DROP_CHECK",
+            "20261229",
+            "12345",
+            "67890",
+            "31337",
+            "666",
+        ):
+            assert dropped not in out, dropped
+
+        non_list = auto_mode.render_digest(
+            {
+                "stale_merge_ready": [
+                    {
+                        "pr": 53,
+                        "item_key": "issue:53",
+                        "reasons": "moved_head",
+                    }
+                ],
+                "main_health": {
+                    "state": "green",
+                    "tip": "a" * 40,
+                    "failing_checks": "lint",
+                },
+            }
+        )
+        assert "reasons: )" in non_list
+        assert "failing:" not in non_list
+
+    def test_round74_independent_review_guard_rejects_nonregular_and_empty(
+        self, tmp_path, monkeypatch
+    ):
+        directory = tmp_path / "r74-dir"
+        directory.mkdir()
+        fifo = tmp_path / "r74.fifo"
+        os.mkfifo(fifo)
+        fifo_link = tmp_path / "r74-fifo-link.md"
+        fifo_link.symlink_to(fifo)
+        device_link = tmp_path / "r74-device-link.md"
+        device_link.symlink_to("/dev/null")
+        empty = tmp_path / "r74-empty.md"
+        empty.write_bytes(b"")
+        whitespace = tmp_path / "r74-whitespace.md"
+        whitespace.write_bytes(b" \t\r\n")
+
+        real_open = os.open
+        opened_flags = []
+
+        def spy_open(path, flags, *args, **kwargs):
+            opened_flags.append((str(path), flags))
+            if os.fspath(path) == os.fspath(fifo):
+                assert flags & os.O_NONBLOCK
+            return real_open(path, flags, *args, **kwargs)
+
+        monkeypatch.setattr(auto_mode.os, "open", spy_open)
+        for label, path, needle in (
+            ("directory", directory, "regular file"),
+            ("fifo", fifo, "regular file"),
+            ("symlink-to-fifo", fifo_link, "regular file"),
+            ("device", Path("/dev/null"), "regular file"),
+            ("symlink-to-device", device_link, "regular file"),
+            ("empty", empty, "is empty"),
+            ("whitespace", whitespace, "is empty"),
+        ):
+            rc, payload = self._run_review_guard(
+                monkeypatch, tmp_path, path
+            )
+            assert rc == 3, (label, payload)
+            assert payload["error"] == "report_unreadable", (label, payload)
+            assert needle in payload["detail"], (label, payload)
+        assert any(
+            path == str(fifo) and flags & os.O_NONBLOCK
+            for path, flags in opened_flags
+        )
+
+        over = tmp_path / "r74-over.md"
+        over.write_bytes(b"o" * (self.CAP + 1))
+        rc, payload = self._run_review_guard(monkeypatch, tmp_path, over)
+        assert rc == 3, payload
+        assert payload["error"] == "report_unreadable"
+        assert "exceeds size cap" in payload["detail"]
+
+    def test_round74_independent_review_guard_accepts_cap_and_symlink(
+        self, tmp_path, monkeypatch
+    ):
+        import hashlib
+
+        cap_bytes = b"R" * self.CAP
+        at_cap = tmp_path / "r74-at-cap.md"
+        at_cap.write_bytes(cap_bytes)
+        rc, payload = self._run_review_guard(
+            monkeypatch, tmp_path, at_cap
+        )
+        assert rc == 0, payload
+        assert payload["receipt"]["kind"] == "review"
+        assert payload["receipt"]["output_digest"] == hashlib.sha256(
+            cap_bytes
+        ).hexdigest()
+
+        target = tmp_path / "r74-target.md"
+        target.write_bytes(b"Reviewed content.\n")
+        link = tmp_path / "r74-link.md"
+        link.symlink_to(target)
+        rc, payload = self._run_review_guard(
+            monkeypatch, tmp_path, link
+        )
+        assert rc == 0, payload
+        assert payload["receipt"]["kind"] == "review"
+        assert payload["receipt"]["output_digest"] == hashlib.sha256(
+            b"Reviewed content.\n"
+        ).hexdigest()
+
+    def test_round74_independent_equals_form_accepts_leading_dash_paths(self):
+        parser = auto_mode.build_parser()
+        job_args = parser.parse_args(
+            [
+                "job",
+                "--token",
+                "tok",
+                "--item",
+                "issue:7",
+                "--plan-path=-plan.md",
+            ]
+        )
+        assert job_args.plan_path == "-plan.md"
+        review_args = parser.parse_args(
+            [
+                "review",
+                "--token",
+                "tok",
+                "--pr",
+                "7",
+                "--verdict",
+                "merge-ready",
+                "--head",
+                "a" * 40,
+                "--base",
+                "b" * 40,
+                "--review-doc=-review.md",
+            ]
+        )
+        assert review_args.review_doc == "-review.md"
+        for argv in (
+            [
+                "job",
+                "--token",
+                "tok",
+                "--item",
+                "issue:7",
+                "--plan-path",
+                "-plan.md",
+            ],
+            [
+                "review",
+                "--token",
+                "tok",
+                "--pr",
+                "7",
+                "--verdict",
+                "merge-ready",
+                "--head",
+                "a" * 40,
+                "--base",
+                "b" * 40,
+                "--review-doc",
+                "-review.md",
+            ],
+        ):
+            with pytest.raises(auto_mode.UsageError):
+                parser.parse_args(argv)

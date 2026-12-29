@@ -75,6 +75,7 @@ import re
 import secrets
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -14095,20 +14096,35 @@ def render_digest(data: dict) -> str:
     def digest_title(entry: dict) -> str:
         return digest_single_line(entry.get("title"))
 
+    def digest_join(values) -> str:
+        if not isinstance(values, (list, tuple)):
+            return ""
+        return ", ".join(
+            digest_single_line(value)
+            for value in values
+            if isinstance(value, str)
+        )
+
+    def digest_pr(value) -> str:
+        return digest_single_line(str(value))
+
     lines = [
         "# PACT auto-mode digest",
         "",
-        f"Generated: {data.get('generated_at')}",
-        f"Policy: {data.get('policy_sha')} ({data.get('policy_tip')})",
+        f"Generated: {digest_single_line(data.get('generated_at'))}",
+        f"Policy: {digest_single_line(data.get('policy_sha'))} "
+        f"({digest_single_line(data.get('policy_tip'))})",
         "",
         "## Merge-ready (open pull requests parked for the owner's merge)",
     ]
     merge_ready = data.get("merge_ready") or []
     if merge_ready:
         for entry in merge_ready:
-            suffix = f" {entry['url']}" if entry.get("url") else ""
+            url = digest_single_line(entry.get("url"))
+            suffix = f" {url}" if url else ""
             lines.append(
-                f"- PR #{entry.get('pr')}: {digest_title(entry)} — {entry.get('item_key')}{suffix}"
+                f"- PR #{digest_pr(entry.get('pr'))}: {digest_title(entry)} — "
+                f"{digest_single_line(entry.get('item_key'))}{suffix}"
             )
     else:
         lines.append("- None.")
@@ -14117,13 +14133,15 @@ def render_digest(data: dict) -> str:
         lines.append("")
         lines.append("## Stale merge-ready (re-gate needed)")
         for entry in stale:
-            reasons = ", ".join(entry.get("reasons") or [])
-            suffix = f" {entry['url']}" if entry.get("url") else ""
+            reasons = digest_join(entry.get("reasons"))
+            url = digest_single_line(entry.get("url"))
+            suffix = f" {url}" if url else ""
             lines.append(
-                f"- STALE PR #{entry.get('pr')}: {digest_title(entry)} — "
-                f"{entry.get('item_key')}{suffix} — re-gate needed "
-                f"(gated head {entry.get('gated_head_sha')}, base "
-                f"{entry.get('gated_base_sha')}, policy {entry.get('gated_policy_sha')}; "
+                f"- STALE PR #{digest_pr(entry.get('pr'))}: {digest_title(entry)} — "
+                f"{digest_single_line(entry.get('item_key'))}{suffix} — re-gate needed "
+                f"(gated head {digest_single_line(entry.get('gated_head_sha'))}, base "
+                f"{digest_single_line(entry.get('gated_base_sha'))}, policy "
+                f"{digest_single_line(entry.get('gated_policy_sha'))}; "
                 f"reasons: {reasons})"
             )
     lines.append("")
@@ -14131,7 +14149,10 @@ def render_digest(data: dict) -> str:
     parked = data.get("parked_for_other") or []
     if parked:
         for entry in parked:
-            pieces = [f"- {entry.get('item_key')} — needs {entry.get('needs')}"]
+            pieces = [
+                f"- {digest_single_line(entry.get('item_key'))} — needs "
+                f"{digest_single_line(entry.get('needs'))}"
+            ]
             reason = digest_single_line(entry.get("reason"))
             recommendation = digest_single_line(entry.get("recommendation"))
             tried = digest_single_line(entry.get("tried"))
@@ -14150,17 +14171,22 @@ def render_digest(data: dict) -> str:
     if in_flight:
         for entry in in_flight:
             lines.append(
-                f"- {entry.get('item_key')} ({entry.get('motion')}, stage "
-                f"{entry.get('stage')}) job {entry.get('job_id')}"
+                f"- {digest_single_line(entry.get('item_key'))} "
+                f"({digest_single_line(entry.get('motion'))}, stage "
+                f"{digest_single_line(entry.get('stage'))}) job "
+                f"{digest_single_line(entry.get('job_id'))}"
             )
     else:
         lines.append("- None.")
     lines.append("")
     lines.append("## Main health")
     main_health = data.get("main_health") or {}
-    failing = main_health.get("failing_checks") or []
-    suffix = f"; failing: {', '.join(failing)}" if failing else ""
-    lines.append(f"- state: {main_health.get('state')} (tip {main_health.get('tip')}{suffix})")
+    failing = digest_join(main_health.get("failing_checks"))
+    suffix = f"; failing: {failing}" if failing else ""
+    lines.append(
+        f"- state: {digest_single_line(main_health.get('state'))} "
+        f"(tip {digest_single_line(main_health.get('tip'))}{suffix})"
+    )
     return "\n".join(lines) + "\n"
 
 
@@ -15348,27 +15374,48 @@ def cmd_review(ctx: Context, args):
             },
         )
     doc_path = Path(args.review_doc)
-    if not doc_path.is_file():
-        raise FactError(
-            "report_unreadable",
-            f"review document {doc_path} is not a regular file",
-        )
     try:
-        size = doc_path.stat().st_size
+        fd = os.open(doc_path, os.O_RDONLY | os.O_NONBLOCK)
     except OSError as exc:
         raise FactError(
             "report_unreadable",
             f"cannot read review document {doc_path}: {exc}",
         )
-    if size > _MAX_MANIFEST_BLOB_BYTES:
-        raise FactError(
-            "report_unreadable",
-            f"review document {doc_path} exceeds size cap",
-        )
     try:
-        data = doc_path.read_bytes()
-    except OSError as exc:
-        raise FactError("report_unreadable", f"cannot read review document {doc_path}: {exc}")
+        try:
+            st = os.fstat(fd)
+        except OSError as exc:
+            raise FactError(
+                "report_unreadable",
+                f"cannot read review document {doc_path}: {exc}",
+            )
+        if not stat.S_ISREG(st.st_mode):
+            raise FactError(
+                "report_unreadable",
+                f"review document {doc_path} is not a regular file",
+            )
+        if st.st_size > _MAX_MANIFEST_BLOB_BYTES:
+            raise FactError(
+                "report_unreadable",
+                f"review document {doc_path} exceeds size cap",
+            )
+        chunks = []
+        remaining = _MAX_MANIFEST_BLOB_BYTES + 1
+        while remaining > 0:
+            try:
+                chunk = os.read(fd, remaining)
+            except OSError as exc:
+                raise FactError(
+                    "report_unreadable",
+                    f"cannot read review document {doc_path}: {exc}",
+                )
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        data = b"".join(chunks)
+    finally:
+        os.close(fd)
     if len(data) > _MAX_MANIFEST_BLOB_BYTES:
         raise FactError(
             "report_unreadable",
