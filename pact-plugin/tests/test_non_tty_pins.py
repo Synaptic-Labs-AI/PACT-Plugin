@@ -49,6 +49,7 @@ from pathlib import Path
 
 import pytest
 
+from fixtures.cloud_turn_end_frames import SUBAGENT_STOP
 from fixtures.tracked_files import SURFACE_GLOBS
 from fixtures.tracked_files import tracked_files as _tracked_files
 
@@ -949,13 +950,13 @@ def test_a_failed_pin_shows_where_the_text_parts(text, shown):
     ("commands/bootstrap.md",
      "One exception: when the secretary still lacks Task tools and branch G of the persona's "
      "First-spawn verification applies, complete the briefing task yourself once the briefing arrives."),
-    ("commands/bootstrap.md",
-     "Spawn the secretary **only once per session**, except for the one replacement that branch F "
-     "of the persona's First-spawn verification allows —"),
-    ("commands/bootstrap.md",
-     "whose shutdown stopped the previous secretary process, AND respawn it when you run this "
-     "ritual after the session has resumed, with claude --resume or after a cloud container "
-     "restart."),
+    ("agents/pact-orchestrator.md",
+     "Re-invoke Skill(\"PACT:bootstrap\") when: - The session has just resumed, with claude "
+     "--resume or after a cloud container restart. The first run after a resume also respawns "
+     "the secretary. - The team config"),
+    ("agents/pact-orchestrator.md",
+     "even though the post-compaction message says not to invoke bootstrap again. Step 2 of the "
+     "command says when a repeated run respawns the secretary and when it reuses it."),
     ("protocols/pact-completion-authority.md",
      "If the secretary still lacks Task tools and branch G of Dispatch recovery applies, the "
      "team-lead completes the briefing task once the briefing arrives."),
@@ -1161,9 +1162,56 @@ def test_a_failed_pin_shows_where_the_text_parts(text, shown):
      "not a pass."),
     ("tests/runbooks/non-tty-harness-probe.md",
      "Copy every Agent argument from the transcript, never from the lead's memory."),
+    # An agent that is no teammate must stay one at its turn end.
+    ("tests/runbooks/non-tty-harness-probe.md",
+     "3. Then run one general-purpose subagent without a name. It lists the files in the plugin's "
+     "agents folder and says how many there are."),
+    ("tests/runbooks/non-tty-harness-probe.md",
+     "| Not a teammate | on every stop of the general-purpose subagent, and on every stop of type "
+     "PACT:pact-orchestrator, is_teammate_frame is false and resolve_role is unresolved | one of "
+     "these stops has is_teammate_frame true, or another role | no stop of the general-purpose "
+     "subagent: ask for one more unnamed subagent, then for frames.jsonl again. The run does not "
+     "pass without it. No stop of type PACT:pact-orchestrator is no failure |"),
 ])
 def test_instructions_someone_depends_on_are_kept_whole(rel, sentences):
     _assert_held(sentences, _plain(_read(_PLUGIN_ROOT / rel)), rel)
+
+
+# Everything from the once-per-session rule to the end of the step.
+_SECRETARY_RESPAWN = (
+    "Spawn the secretary **only once per session**, except for the one replacement that "
+    "branch F of the persona's First-spawn verification allows — reuse the same secretary "
+    "for any subsequent memory queries or HANDOFF harvesting, also when this ritual runs "
+    "again. Respawn it only in these cases: - After /PACT:refresh, whose shutdown stopped "
+    "the previous secretary process. - After the session has resumed, with claude --resume "
+    "or after a cloud container restart: once per resume, on the first run of this ritual "
+    "after it. A secretary briefing task that you created since the resume shows that it is "
+    "done. If you cannot tell, respawn. - When a team config exists without a secretary "
+    "entry in its members[], or when a local session has no team config. To respawn, first "
+    "stop the old secretary by name with TaskStop; an answer that it is not found or not "
+    "running counts as stopped. Then do steps 1 to 3 above, with the same name. In every "
+    "case the respawn is MANDATORY BEFORE any SendMessage to the secretary name: a send to "
+    "the stopped name resurrects its stale transcript instead of starting fresh. Only if "
+    "the spawn is still refused because the name is listed, do not pick another name: "
+    "SendMessage the listed secretary, name its briefing task and ask for the briefing. If "
+    "that secretary cannot be reached either, report it to the user."
+)
+
+
+def test_secretary_respawn_rule_is_held_whole():
+    step = _section(_read(_PLUGIN_ROOT / "commands/bootstrap.md"),
+                    "memory consultant and HANDOFF harvester for the rest of the session.",
+                    "## Step 3")
+    rule = _plain(step).split("until the secretary is alive. ", 1)[-1]
+    _assert_held(_SECRETARY_RESPAWN, rule, "commands/bootstrap.md", whole=True)
+
+
+def test_subagent_stop_keys_are_documented_as_captured():
+    entry = _section(_read(_PLUGIN_ROOT / "hooks/shared/HOOK_STDIN_DISCRIMINATORS.md"),
+                     "### SubagentStop in a cloud session", "### Agent spawn frames")
+    keys = _section(entry, "Its keys:", "`last_assistant_message` is absent")
+    assert set(re.findall(r"`(\w+)`", keys)) == set(SUBAGENT_STOP)
+    assert "agent_type was pact-preparer, the type. No key held the name" in _plain(entry)
 
 
 def test_both_compact_spawn_steps_spare_a_running_specialist():

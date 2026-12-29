@@ -21,6 +21,7 @@ and bootstrap_prompt_gate records the rest at the first prompt that can. The sig
 | team-lead | `PACT:pact-orchestrator` **or** `pact-orchestrator` (both spellings the harness can stamp) |
 | teammate (tmux) | the specialist value, e.g. `pact-architect`, `pact-backend-coder` |
 | teammate (in-process) | **the teammate's own `name`**, e.g. `background-work-coder` — NOT the configured `agentType`. See the mode split below. |
+| teammate (cloud session, no team `config.json`) | **its type**, e.g. `pact-preparer` — NOT its name, which the frame does not carry. See SubagentStop below. |
 | plain / non-PACT primary | **field absent** |
 
 `pact_context.is_lead()` / `classify_session_role()` are the single resolvers;
@@ -144,6 +145,7 @@ empty.
 | PreToolUse | `agent_type` | lead spelling | separate-process: `pact-<specialist>` · in-process: the member's name, with an `agent_id` | — | **no** | lead: yes · in-process: not measured and not tested · separate-process: no |
 | PostToolUse (incl. `TaskCreate` / `TaskUpdate`) | `agent_type` | lead spelling | separate-process: `pact-<specialist>` · in-process: the member's name | — | **no** | lead: yes · in-process: yes (the lead's journal; tested by `tests/test_canonical_journal_frame_gate.py::TestSubprocessOrderingPin::test_in_process_teammate_emits_through_a_real_hook_process`) · separate-process: no |
 | TaskCompleted | `agent_type` | lead spelling | separate-process (tmux): `pact-<specialist>` · in-process: the member's name, with an `agent_id` (canonical; the fire may be a turn end, not a completion) | — | lead: **no** · teammate: **yes** (also `teammate_name`) | lead: yes · in-process: yes (the lead's journal; tested by `tests/test_emitter_in_process_turn_end.py::test_in_process_turn_end_writes_no_handoff_row_but_still_snapshots`) · separate-process: no |
+| SubagentStop | `agent_type` | — | cloud: the TYPE, with an `agent_id` (captured) · in-process: not captured · separate-process: never fires (its turn end is a `Stop`) | — | **no** | not measured |
 | PreCompact | `agent_type` (an in-process teammate's frame carries the lead's value, so no field marks it as a teammate) | lead spelling | in-process: lead spelling · separate-process: `pact-<specialist>` (inferred) | — | no | not read |
 | PostCompact | `agent_type` (an in-process teammate's frame carries the lead's value, so no field marks it as a teammate) | lead spelling | in-process: lead spelling · separate-process: `pact-<specialist>` (inferred) | — | no | lead: yes · in-process: yes (the lead's journal) · separate-process: no |
 
@@ -187,6 +189,24 @@ on this event reached the model. Only the key set was recorded, not the value
 types, and no teammate's failure frame was captured, so whether one carries
 `agent_id` is unmeasured. Fixture: `tests/fixtures/role_frames.py` ::
 `captured_posttoolusefailure_bash_headless`.
+
+### SubagentStop in a cloud session
+
+Captured on Claude Code 2.1.358 (entrypoint `remote`), at the first turn end of a
+teammate spawned as `name="preparer"`, `subagent_type="pact-preparer"`. Its keys:
+`session_id`, `transcript_path`, `cwd`, `scratchpad_dir`, `prompt_id`,
+`permission_mode`, `agent_id`, `agent_type`, `effort`, `model`,
+`context_window`, `hook_event_name`, `stop_hook_active`,
+`agent_transcript_path`, `last_assistant_message`, `background_tasks`,
+`session_crons`. `last_assistant_message` is absent when the agent ends with no
+text.
+
+`agent_type` was `pact-preparer`, the type. No key held the name: it was only in
+the agent's `agent-<agent_id>.meta.json`. So an `agent_type` match against member
+names cannot identify a cloud teammate; `shared/actor_identity.py` ::
+`roster_backed_name` does, through the cloud roster. Fixture:
+`tests/fixtures/cloud_turn_end_frames.py` :: `SUBAGENT_STOP` (real key set,
+synthetic values).
 
 ### Agent spawn frames: what each one carries (the cloud roster's join)
 

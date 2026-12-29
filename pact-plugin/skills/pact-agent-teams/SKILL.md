@@ -297,8 +297,8 @@ If the team-lead rejects your teachback or HANDOFF, you wake on the inbound `Sen
 
 ### HANDOFF Format
 
-End every response with a structured HANDOFF, except a wait report ([§Hand-back during a wait](#hand-back-during-a-wait)). This is mandatory.
-This HANDOFF must ALSO be stored in task metadata (see On Completion Step 1 above). The prose version in your response ensures validate_handoff hook compatibility; the metadata version enables chain-read by downstream agents.
+End every response with a structured HANDOFF, except a wait report and the one-line report of a teammate with no open task ([§Hand-back during a wait](#hand-back-during-a-wait) defines both). This is mandatory.
+This HANDOFF must ALSO be stored in task metadata (see On Completion Step 1 above). The `validate_handoff` hook checks the prose version only for a PACT agent that is not a teammate; the metadata version enables chain-read by downstream agents.
 
 These are PROSE labels. When you store this same HANDOFF in task metadata, use the canonical `metadata.handoff` keys, in this order: `produced`, `decisions`, `reasoning_chain`, `uncertainty`, `integration`, `open_questions`. Never convert a display label into a key — `Key decisions` is the label, `decisions` is the key.
 
@@ -522,10 +522,15 @@ TaskUpdate(taskId=taskId, metadata={
 ### Hand-back during a wait
 
 If the platform makes you deliver a report, for example with `SubagentHandback`,
-while you hold an `intentional_wait`, deliver a wait report, not a final report:
+while you are waiting for a message, deliver a wait report, not a final report. Do
+this also when you could not SET `intentional_wait`, for example because you lack
+the Task tools:
 
 - Start it with `WAIT REPORT, not a final report.`
-- Name the task id, the wait `reason` and who resolves it.
+- Next, repeat in full any blocker, HALT or ALERT that you have not sent with
+  `SendMessage`.
+- Name the task id, the wait `reason` and who resolves it. If you could not SET the
+  wait, say so.
 - Say what is already stored in the task and what is unfinished or not started.
 - Do not present the task as completed or failed. Leave its status and the
   `intentional_wait` as they are.
@@ -535,8 +540,8 @@ nothing and the wait rules above say not to narrate a wait. Your run may end wit
 it. The team-lead's next `SendMessage` resumes you: follow
 [§On Wake: Disk-First Re-Read](#on-wake-disk-first-re-read-seam-agnostic) then.
 
-If you are made to report when you hold no wait and own no open task, say in one
-line that your task is accepted and that you have no new result.
+If you are made to report when you are not waiting and own no open task, say in one
+line that you have no open task and no new result.
 
 ### CLEAR — when the wait resolves
 

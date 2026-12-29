@@ -28,7 +28,15 @@ Spawn the session secretary using single-task dispatch — the `pact-secretary` 
 
 The secretary delivers the session briefing at spawn, answers memory queries during the session, and processes HANDOFFs at workflow boundaries. The briefing task is a discrete deliverable: the secretary MUST self-complete it (`TaskUpdate(status="completed")`) as the final act of delivering the briefing — you do NOT complete it, and you MUST NOT expect to. One exception: when the secretary still lacks Task tools and branch G of the persona's First-spawn verification applies, complete the briefing task yourself once the briefing arrives. Completing the task does NOT end the secretary's role; it continues as memory consultant and HANDOFF harvester for the rest of the session. Memory queries from any other agent are blocked until the secretary is alive.
 
-Spawn the secretary **only once per session**, except for the one replacement that branch F of the persona's First-spawn verification allows — reuse the same secretary for any subsequent memory queries or HANDOFF harvesting — AND respawn it after `/PACT:refresh`, whose shutdown stopped the previous secretary process, AND respawn it when you run this ritual after the session has resumed, with `claude --resume` or after a cloud container restart. Post-refresh, respawning is MANDATORY BEFORE any `SendMessage` to the secretary name: a send to the stopped name resurrects its stale pre-refresh transcript instead of starting fresh.
+Spawn the secretary **only once per session**, except for the one replacement that branch F of the persona's First-spawn verification allows — reuse the same secretary for any subsequent memory queries or HANDOFF harvesting, also when this ritual runs again. Respawn it only in these cases:
+
+- After `/PACT:refresh`, whose shutdown stopped the previous secretary process.
+- After the session has resumed, with `claude --resume` or after a cloud container restart: once per resume, on the first run of this ritual after it. A secretary briefing task that you created since the resume shows that it is done. If you cannot tell, respawn.
+- When a team config exists without a `secretary` entry in its `members[]`, or when a local session has no team config.
+
+To respawn, first stop the old secretary by name with `TaskStop`; an answer that it is not found or not running counts as stopped. Then do steps 1 to 3 above, with the same name. In every case the respawn is MANDATORY BEFORE any `SendMessage` to the secretary name: a send to the stopped name resurrects its stale transcript instead of starting fresh.
+
+Only if the spawn is still refused because the name is listed, do not pick another name: `SendMessage` the listed secretary, name its briefing task and ask for the briefing. If that secretary cannot be reached either, report it to the user.
 
 ## Step 3 — Surface paused state
 

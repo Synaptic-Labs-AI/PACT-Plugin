@@ -1631,8 +1631,8 @@ class TestBootstrapRefreshClauses:
         return (COMMANDS_DIR / "bootstrap.md").read_text(encoding="utf-8")
 
     def test_secretary_respawn_carveout(self, bootstrap_text):
-        assert "respawn it after `/PACT:refresh`" in bootstrap_text
-        assert "resurrects its stale pre-refresh transcript" in bootstrap_text
+        assert "- After `/PACT:refresh`, whose shutdown stopped the previous" in bootstrap_text
+        assert "resurrects its stale transcript" in bootstrap_text
 
     def test_refreshed_state_paragraph(self, bootstrap_text):
         assert "Refreshed workstream detected" in bootstrap_text

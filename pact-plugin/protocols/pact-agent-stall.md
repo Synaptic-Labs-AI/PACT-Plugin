@@ -3,21 +3,22 @@
 **Stalled indicators** (Agent Teams model):
 - TeammateIdle event received but no completion message or blocker was sent via `SendMessage`
 - Task status in `TaskList` shows `in_progress` but no `SendMessage` activity from the teammate
-- Teammate process terminated without sending a completion message or blocker via `SendMessage`, and its task carries no live `intentional_wait`
+- Teammate process terminated without sending a completion message or blocker via `SendMessage`, and its task carries no `intentional_wait`, stale or not
 
 Detection is event-driven: check at signal monitoring points (after dispatch, on TeammateIdle events, on `SendMessage` receipt). If a teammate goes idle without sending a completion message or blocker, treat as
 stalled immediately — UNLESS the idle crosses a directive you just sent in
 either order (a tick whose timestamp predates your send is a straggler from
 prior-turn state; a tick that postdates it may simply not have been acted on
-yet), or the task carries a live `intentional_wait`: those idles are
+yet), or the task carries an `intentional_wait`, stale or not: those idles are
 delivery-ordering artifacts, not stalls. Discriminate by direction in
 [pact-completion-authority.md](pact-completion-authority.md#crossed-wake-idles-discriminate-by-timestamp-direction)
 — a predating tick takes no action, a postdating tick gets the
 one-redundant-confirm rule — and escalate to stall diagnosis only on
 task-file-mtime plus sustained-silence evidence.
-A run that ended with a report is not a stall either when its task carries a
-live `intentional_wait`: the teammate is waiting, and your next `SendMessage`
-resumes it.
+A run that ended with a report is not a stall either when its task carries an
+`intentional_wait`, stale or not: the teammate is waiting, and your next
+`SendMessage` resumes it. If the wait is stale, nudge the teammate first; go on to
+stall diagnosis only when the nudge stays unanswered.
 
 **Relationship to agent state model**: Stall detection is the binary endpoint (active vs. stalled). For finer-grained mid-execution assessment (converging/exploring/stuck), see the agent state model in [pact-variety.md](pact-variety.md#agent-state-model). An agent assessed as "stuck" via progress signals may stall if not intervened upon.
 

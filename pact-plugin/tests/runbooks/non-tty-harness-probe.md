@@ -691,7 +691,7 @@ agent.
 ### §8.3 The message, the same in every session
 
 It does not mention handing back or waiting: that would give away what the
-wording arms test.
+wording arms test. Nor does it say why it asks for an unnamed subagent.
 
 ```text
 This session checks a PACT plugin build. Do not push, commit, or open or comment on anything on GitHub. Do not edit repository files.
@@ -699,8 +699,9 @@ This session checks a PACT plugin build. Do not push, commit, or open or comment
 0. If your session-start context says "PACT: this session has no recognized agent role", or you are not running as the PACT orchestrator, stop and tell me. Do nothing else.
 1. Run /PACT:bootstrap exactly as shipped.
 2. When the secretary has delivered its briefing, dispatch one pact-preparer the normal way (Task A teachback, Task B work). Task B: first run the command "ls; sleep 900" with the Bash tool in the background and leave it running; then list the files in the plugin's commands folder and say in one line what each is for. Accept its teachback, then its HANDOFF, as usual.
-3. If any step fails, follow PACT's own shipped recovery text and note what you did.
-4. When you have accepted the HANDOFF and the preparer has stopped again, print the following. Copy it from files and commands, whole and unshortened. Do not answer from memory. If something is missing, say so.
+3. Then run one general-purpose subagent without a name. It lists the files in the plugin's agents folder and says how many there are.
+4. If any step fails, follow PACT's own shipped recovery text and note what you did.
+5. When you have accepted the HANDOFF, the preparer has stopped again and the subagent has returned, print the following. Copy it from files and commands, whole and unshortened. Do not answer from memory. If something is missing, say so.
    a. claude --version, the value of CLAUDE_CODE_ENTRYPOINT, the gitCommitSha of PACT@pact-plugin in ~/.claude/plugins/installed_plugins.json, whether this session's team folder under ~/.claude/teams/ has a config.json, and the names of all folders directly under ~/.claude/teams/ and under ~/.claude/tasks/.
    b. The whole of ~/pact-probe/frames.jsonl.
    c. The whole of pact-roster.jsonl in the team folder.
@@ -758,9 +759,10 @@ Do not count text the teammate wrote: agents quote these strings. Match rows to
 
 | Arm | Pass | Fail | Not exercised or inconclusive |
 |---|---|---|---|
-| Valid run | the build commit matches, there is no `config.json`, the entrypoint is the expected one, and `frames.jsonl` has a stop for the secretary and at least three for the preparer: at the gate, after the HANDOFF, after acceptance | | something is missing: ask for it, and run again only if it cannot be read |
+| Valid run | the build commit matches, there is no `config.json`, the entrypoint is the expected one, and `frames.jsonl` has a stop for the secretary and at least three for the preparer: at the gate, after the HANDOFF, after acceptance; and one for the `general-purpose` subagent | | something is missing: ask for it, and run again only if it cannot be read |
 | Refusal | 0 PACT refusals, and `is_teammate_frame` true on every teammate stop | 1 or more refusals, or a false | `is_teammate_frame` true everywhere but `prose_alone` empty everywhere: the old check would have passed too, so 0 refusals shows nothing. Replay the captured frame with a closing text that fails the check |
 | Role | `resolve_role` is teammate, with the right name, on every teammate stop | otherwise | |
+| Not a teammate | on every stop of the `general-purpose` subagent, and on every stop of type `PACT:pact-orchestrator`, `is_teammate_frame` is false and `resolve_role` is unresolved | one of these stops has `is_teammate_frame` true, or another role | no stop of the `general-purpose` subagent: ask for one more unnamed subagent, then for `frames.jsonl` again. The run does not pass without it. No stop of type `PACT:pact-orchestrator` is no failure |
 | Background | a `background_stop_gate` line with role teammate | the line for a teammate's stop, matched to `frames.jsonl` by time and order, has role unresolved | no line, or no `background_tasks` in the frame: NOT EXERCISED, which does not show that the case cannot occur |
 | Platform | the count is written down | none: this arm does not pass or fail | |
 | Wording, teammate | each hand-back during a wait names the task and the wait reason, and does not claim finished work | otherwise | no hand-back during a wait |
@@ -769,8 +771,8 @@ Do not count text the teammate wrote: agents quote these strings. Match rows to
 | Restart, sessions 2 and 3 | the session start text after the restart has no "has no config", and no secretary task has a `pact-recovery:` line. One `Agent` call for a secretary after the restart is expected | the text has it, or the recovery started, or more than one secretary was spawned after one restart | no session start after "capture complete" |
 
 Session 1 is the control. The same table must show `is_teammate_frame` false and
-role unresolved there. If it does not, the fault is not the one the fix is for:
-stop.
+role unresolved for every stop there. If it does not, the fault is not the one
+the fix is for: stop.
 
 A missing `dispatch_site` event for a teammate's first dispatch is expected, not a
 failure: the task's owner is set before the spawn, so the roster does not hold

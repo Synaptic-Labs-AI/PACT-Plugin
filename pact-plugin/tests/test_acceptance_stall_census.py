@@ -504,6 +504,8 @@ COVERED = {
         "Teammate raises `metadata.revision_number`": None,
     },
     "OR": {
+        # The nudge for a stale wait; the resolving message is another row's.
+        "**A hand-back during a wait is not a result.**": "OR-637",
         "Addressee is **team-lead or teammate**": "OR-466",
         "Addressee is **both**": "OR-466",
         "**Format-cue hijack.**": "OR-466",

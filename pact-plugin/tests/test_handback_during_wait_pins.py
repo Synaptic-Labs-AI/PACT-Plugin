@@ -25,10 +25,15 @@ STALL_PATHS = [
 
 TEAMMATE_RULE = """
 If the platform makes you deliver a report, for example with `SubagentHandback`,
-while you hold an `intentional_wait`, deliver a wait report, not a final report:
+while you are waiting for a message, deliver a wait report, not a final report. Do
+this also when you could not SET `intentional_wait`, for example because you lack
+the Task tools:
 
 - Start it with `WAIT REPORT, not a final report.`
-- Name the task id, the wait `reason` and who resolves it.
+- Next, repeat in full any blocker, HALT or ALERT that you have not sent with
+  `SendMessage`.
+- Name the task id, the wait `reason` and who resolves it. If you could not SET the
+  wait, say so.
 - Say what is already stored in the task and what is unfinished or not started.
 - Do not present the task as completed or failed. Leave its status and the
   `intentional_wait` as they are.
@@ -38,39 +43,65 @@ nothing and the wait rules above say not to narrate a wait. Your run may end wit
 it. The team-lead's next `SendMessage` resumes you: follow
 [§On Wake: Disk-First Re-Read](#on-wake-disk-first-re-read-seam-agnostic) then.
 
-If you are made to report when you hold no wait and own no open task, say in one
-line that your task is accepted and that you have no new result.
+If you are made to report when you are not waiting and own no open task, say in one
+line that you have no open task and no new result.
 """
 
 HANDOFF_EXCEPTION = """
-End every response with a structured HANDOFF, except a wait report
-([§Hand-back during a wait](#hand-back-during-a-wait)). This is mandatory.
+End every response with a structured HANDOFF, except a wait report and the one-line
+report of a teammate with no open task
+([§Hand-back during a wait](#hand-back-during-a-wait) defines both). This is mandatory.
+This HANDOFF must ALSO be stored in task metadata (see On Completion Step 1 above).
+The `validate_handoff` hook checks the prose version only for a PACT agent that is
+not a teammate; the metadata version enables chain-read by downstream agents.
+
+These are PROSE labels.
 """
 
 LEAD_RULE = """
 - **A hand-back during a wait is not a result.** A teammate's run can end with a
 report while its task is still `in_progress`. Before you act on such a report,
-read the task file. If `metadata.intentional_wait` is set, treat the report as a
-wait notice, even when it says that work is unfinished or not started: it shows
+read the task file. If the report says that the teammate could not SET its wait,
+write that `intentional_wait` to the task yourself first. If the task carries an
+`intentional_wait`, stale or not, treat the report as a wait notice, even when it says that work is unfinished or not started: it shows
 neither completion nor failure. Do not re-dispatch, respawn, reject, complete the
 task or run `/PACT:imPACT` because of it. Resolve the wait as you would for an
-idle teammate; the resolving message, sent to it by name, resumes it.
+idle teammate; the resolving message, sent to it by name, resumes it. If the wait
+is stale, nudge the teammate first; go on to stall diagnosis only when the nudge
+stays unanswered. One exception: handle a blocker, a HALT or an ALERT in the report
+as if it had come by `SendMessage`.
+"""
+
+LEAD_HANDOFF_CHECK = """
+The `validate_handoff` hook refuses a stop whose closing prose is missing the
+HANDOFF elements only for a PACT specialist that is not a teammate, such as one
+spawned without a name or by another agent. It does not check a teammate's closing
+prose: read a teammate's HANDOFF from its notify and `metadata.handoff`. If an
+agent's work ends without a proper HANDOFF, extract available context from its
+response and update the task. Never do this with a report handed back during a
+wait: handle that report as
+[Intentional Waiting](#intentional-waiting-orchestrator-responsibilities) says.
+On receipt, **wait for teammate's wake-signal `SendMessage`**
 """
 
 STALL_INDICATORS = """
 - TeammateIdle event received but no completion message or blocker was sent via `SendMessage`
 - Task status in `TaskList` shows `in_progress` but no `SendMessage` activity from the teammate
 - Teammate process terminated without sending a completion message or blocker via
-`SendMessage`, and its task carries no live `intentional_wait`
+`SendMessage`, and its task carries no `intentional_wait`, stale or not
 """
 
 STALL_EXCEPTION = """
+yet), or the task carries an `intentional_wait`, stale or not: those idles are
+delivery-ordering artifacts, not stalls. Discriminate by direction in
+[pact-completion-authority.md](pact-completion-authority.md#crossed-wake-idles-discriminate-by-timestamp-direction)
 — a predating tick takes no action, a postdating tick gets the
 one-redundant-confirm rule — and escalate to stall diagnosis only on
 task-file-mtime plus sustained-silence evidence.
-A run that ended with a report is not a stall either when its task carries a
-live `intentional_wait`: the teammate is waiting, and your next `SendMessage`
-resumes it.
+A run that ended with a report is not a stall either when its task carries an
+`intentional_wait`, stale or not: the teammate is waiting, and your next
+`SendMessage` resumes it. If the wait is stale, nudge the teammate first; go on to
+stall diagnosis only when the nudge stays unanswered.
 """
 
 
@@ -100,6 +131,11 @@ def test_teammate_hands_back_a_wait_report():
 def test_wait_report_is_exempt_from_the_handoff_ending():
     handoff = _between(SKILL_PATH, "### HANDOFF Format", "## ")
     assert _flat(handoff).startswith(_flat(HANDOFF_EXCEPTION))
+
+
+def test_lead_never_makes_a_handoff_from_a_wait_report():
+    section = _flat(_between(ORCHESTRATOR_PATH, "#### Expected Agent HANDOFF Format", "####"))
+    assert "for the full schema. " + _flat(LEAD_HANDOFF_CHECK) in section
 
 
 def test_lead_does_not_act_on_a_handback_during_a_wait():
