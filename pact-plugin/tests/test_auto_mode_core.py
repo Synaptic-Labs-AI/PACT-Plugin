@@ -9,6 +9,7 @@ test_auto_mode_cli.py.
 
 import fcntl
 import json
+import os
 import subprocess
 import threading
 import time
@@ -43227,3 +43228,471 @@ class TestRound69Independent:
                 )
                 == []
             )
+
+
+class TestRound70Remediation:
+    """R70-1 location-free gh/check envs, R70-2 v2 legacy edges, R70-3 protocol edges."""
+
+    LOCATION_VARS = (
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_COMMON_DIR",
+        "GIT_OBJECT_DIRECTORY",
+    )
+    PROTOCOL_VERSIONS = (
+        "file:../lib",
+        "link:../lib",
+        "portal:../lib",
+        "workspace:*",
+        "git+https://github.com/acme/lib.git#v1",
+        "https://example.com/lib.tgz",
+        "github:acme/lib",
+    )
+
+    def _classify(self, path, old, new):
+        return auto_mode.classify_boundary(
+            _content_facts(path, old, new), _policy()
+        )
+
+    def _v1(self, dependencies):
+        return json.dumps(
+            {"lockfileVersion": 1, "dependencies": dependencies}
+        )
+
+    def _v2(self, package_edges, legacy_requires):
+        return json.dumps(
+            {
+                "lockfileVersion": 2,
+                "packages": {
+                    "": {"name": "app", "version": "1.0.0"},
+                    "node_modules/foo": {
+                        "version": "1.0.0",
+                        **(
+                            {"dependencies": package_edges}
+                            if package_edges is not None
+                            else {}
+                        ),
+                    },
+                },
+                "dependencies": {
+                    "foo": {
+                        "version": "1.0.0",
+                        **(
+                            {"requires": legacy_requires}
+                            if legacy_requires is not None
+                            else {}
+                        ),
+                    }
+                },
+            }
+        )
+
+    def _poison_env(self, monkeypatch):
+        for name in self.LOCATION_VARS:
+            monkeypatch.setenv(name, "/tmp/r70-poison")
+        monkeypatch.setenv("AUTO_MODE_R70_SENTINEL", "keep-me")
+
+    def _assert_location_free(self, env):
+        assert isinstance(env, dict)
+        for name in self.LOCATION_VARS:
+            assert name not in env, name
+        assert env.get("AUTO_MODE_R70_SENTINEL") == "keep-me"
+
+    def test_round70_gh_json_env_is_location_free(self, monkeypatch):
+        self._poison_env(monkeypatch)
+        calls = []
+
+        def fake_run(cmd, **kwargs):
+            calls.append((cmd, kwargs))
+            return subprocess.CompletedProcess(cmd, 0, stdout="{}", stderr="")
+
+        monkeypatch.setattr(auto_mode.subprocess, "run", fake_run)
+        payload = auto_mode._gh_json(Path("/tmp/r70-repo"), ["repo", "view"])
+
+        assert payload == {}
+        assert len(calls) == 1
+        cmd, kwargs = calls[0]
+        assert cmd == ["gh", "repo", "view"]
+        self._assert_location_free(kwargs.get("env"))
+
+    def test_round70_check_env_is_location_free_with_pact_vars(self, monkeypatch):
+        self._poison_env(monkeypatch)
+        seen = []
+
+        class Ctx:
+            repo = Path("/tmp/r70-repo")
+
+        def fake_git(repo, args, **kwargs):
+            return subprocess.CompletedProcess(["git", *args], 0, stdout="")
+
+        def fake_policy_check(cwd, check, env=None):
+            seen.append(env)
+            return {
+                "name": check["name"],
+                "result": "pass",
+                "exit_code": 0,
+                "output_digest": "digest",
+            }
+
+        monkeypatch.setattr(auto_mode, "_git", fake_git)
+        monkeypatch.setattr(auto_mode, "_main_checkout_root", lambda repo: None)
+        monkeypatch.setattr(auto_mode, "_run_policy_check", fake_policy_check)
+
+        results = auto_mode._run_checks_in_fresh_worktree(
+            Ctx(),
+            "headsha",
+            [{"name": "c", "run": "true", "timeout_seconds": 5}],
+            "basesha",
+        )
+
+        assert len(results) == 1 and len(seen) == 1
+        env = seen[0]
+        self._assert_location_free(env)
+        assert env["PACT_AUTO_MODE_BASE_SHA"] == "basesha"
+        assert env["PACT_AUTO_MODE_HEAD_SHA"] == "headsha"
+
+    def test_round70_git_env_without_location_returns_fresh_copy(
+        self, monkeypatch
+    ):
+        self._poison_env(monkeypatch)
+        first = auto_mode.git_env_without_location()
+        first["MUTATED"] = "x"
+        second = auto_mode.git_env_without_location()
+        assert "MUTATED" not in second
+        assert "MUTATED" not in os.environ
+        self._assert_location_free(second)
+
+    def test_round70_v2_legacy_requires_change_and_rename_major_updates(self):
+        base = self._v2({"bar": "^1.0.0"}, {"bar": "^1.0.0"})
+        changed = self._v2({"bar": "^1.0.0"}, {"bar": "^2.0.0"})
+        renamed = self._v2({"bar": "^1.0.0"}, {"baz": "^1.0.0"})
+        assert self._classify("package-lock.json", base, changed) == [
+            "major_updates"
+        ]
+        assert self._classify("package-lock.json", base, renamed) == [
+            "major_updates"
+        ]
+
+    def test_round70_v2_legacy_requires_added_and_removed_major_updates(self):
+        with_edge = self._v2({}, {"bar": "^1.0.0"})
+        without_edge = self._v2({}, None)
+        assert self._classify(
+            "package-lock.json", without_edge, with_edge
+        ) == ["major_updates"]
+        assert self._classify(
+            "package-lock.json", with_edge, without_edge
+        ) == ["major_updates"]
+
+    def test_round70_v2_legacy_requires_unchanged_and_stable_divergence_clean(
+        self,
+    ):
+        base = self._v2({"bar": "^1.0.0"}, {"bar": "^1.0.0"})
+        assert self._classify("package-lock.json", base, base) == []
+        divergent = self._v2({"bar": "^1.0.0"}, {"bar": "^2.0.0"})
+        assert self._classify("package-lock.json", divergent, divergent) == []
+
+    def test_round70_v2_packages_and_legacy_changes_major_updates(self):
+        base = self._v2({"bar": "^1.0.0"}, {"bar": "^1.0.0"})
+        both_changed = self._v2({"bar": "^2.0.0"}, {"bar": "^2.0.0"})
+        assert self._classify("package-lock.json", base, both_changed) == [
+            "major_updates"
+        ]
+        divergent = self._v2({"bar": "^1.0.0"}, {"bar": "^2.0.0"})
+        packages_changed = self._v2({"bar": "^1.5.0"}, {"bar": "^2.0.0"})
+        legacy_changed = self._v2({"bar": "^1.0.0"}, {"bar": "^3.0.0"})
+        assert self._classify(
+            "package-lock.json", divergent, packages_changed
+        ) == ["major_updates"]
+        assert self._classify(
+            "package-lock.json", divergent, legacy_changed
+        ) == ["major_updates"]
+
+    @pytest.mark.parametrize("version", PROTOCOL_VERSIONS)
+    def test_round70_v1_protocol_requires_edges(self, version):
+        base_deps = {
+            "lib": {"version": version, "requires": {"dep": "^1.0.0"}}
+        }
+        base = self._v1(base_deps)
+        assert self._classify("package-lock.json", base, base) == []
+        changed = self._v1(
+            {"lib": {"version": version, "requires": {"dep": "^2.0.0"}}}
+        )
+        renamed = self._v1(
+            {"lib": {"version": version, "requires": {"other": "^1.0.0"}}}
+        )
+        without_edge = self._v1({"lib": {"version": version}})
+        assert self._classify("package-lock.json", base, changed) == [
+            "major_updates"
+        ]
+        assert self._classify("package-lock.json", base, renamed) == [
+            "major_updates"
+        ]
+        assert self._classify("package-lock.json", without_edge, base) == [
+            "major_updates"
+        ]
+
+    @pytest.mark.parametrize("version", PROTOCOL_VERSIONS)
+    def test_round70_v1_protocol_malformed_requires_unclassified(self, version):
+        malformed = self._v1(
+            {"lib": {"version": version, "requires": "bad"}}
+        )
+        assert self._classify("package-lock.json", malformed, malformed) == [
+            "unclassified"
+        ]
+
+
+class TestRound70Independent:
+    GIT_VARS = (
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_COMMON_DIR",
+        "GIT_OBJECT_DIRECTORY",
+    )
+    PROTOCOL_VERSIONS = (
+        "file:packages/foo",
+        "link:packages/foo",
+        "portal:../foo",
+        "workspace:*",
+        "git+https://github.com/acme/foo.git",
+        "https://example.com/foo.tgz",
+        "github:acme/foo",
+    )
+
+    def _poison_git_env(self, monkeypatch):
+        for name in self.GIT_VARS:
+            monkeypatch.setenv(name, "/tmp/r70-poison")
+        monkeypatch.setenv("AUTO_MODE_R70_SENTINEL", "keep-me")
+
+    def _classify(self, path, old, new):
+        return auto_mode.classify_boundary(
+            _content_facts(path, old, new), _policy()
+        )
+
+    def _v1(self, version="1.0.0", requires=None):
+        entry = {"version": version}
+        if requires is not None:
+            entry["requires"] = requires
+        return json.dumps(
+            {
+                "name": "app",
+                "version": "1.0.0",
+                "lockfileVersion": 1,
+                "dependencies": {"foo": entry},
+            }
+        )
+
+    def _v2(
+        self,
+        package_version="1.0.0",
+        package_deps=None,
+        legacy_version="1.0.0",
+        legacy_requires=None,
+    ):
+        package = {"version": package_version}
+        if package_deps is not None:
+            package["dependencies"] = package_deps
+        legacy = {"version": legacy_version}
+        if legacy_requires is not None:
+            legacy["requires"] = legacy_requires
+        return json.dumps(
+            {
+                "lockfileVersion": 2,
+                "packages": {
+                    "": {"name": "app", "version": "1.0.0"},
+                    "node_modules/foo": package,
+                },
+                "dependencies": {"foo": legacy},
+            }
+        )
+
+    def test_round70_independent_gh_json_env_location_free_keeps_sentinel(
+        self, monkeypatch
+    ):
+        self._poison_git_env(monkeypatch)
+        calls = []
+
+        def fake_run(cmd, **kwargs):
+            calls.append((cmd, kwargs))
+            return subprocess.CompletedProcess(
+                cmd, 0, stdout='{"nameWithOwner": "acme/widget"}', stderr=""
+            )
+
+        monkeypatch.setattr(auto_mode.subprocess, "run", fake_run)
+        result = auto_mode._gh_json(
+            Path("/tmp/r70-repo"), ["repo", "view", "--json", "nameWithOwner"]
+        )
+        assert result == {"nameWithOwner": "acme/widget"}
+        assert len(calls) == 1
+        cmd, kwargs = calls[0]
+        assert cmd == ["gh", "repo", "view", "--json", "nameWithOwner"]
+        env = kwargs.get("env")
+        assert isinstance(env, dict)
+        for name in self.GIT_VARS:
+            assert name not in env, name
+        assert env.get("AUTO_MODE_R70_SENTINEL") == "keep-me"
+
+    def test_round70_independent_policy_check_env_location_free_with_pact_shas(
+        self, monkeypatch
+    ):
+        self._poison_git_env(monkeypatch)
+
+        def fake_git(repo, args, **kwargs):
+            return subprocess.CompletedProcess(
+                ["git"], 0, stdout="", stderr=""
+            )
+
+        monkeypatch.setattr(auto_mode, "_git", fake_git)
+        monkeypatch.setattr(auto_mode, "_main_checkout_root", lambda repo: None)
+        seen = {}
+
+        def fake_run_check(worktree, check, *, env=None):
+            seen["env"] = env
+            return {"name": check["name"], "passed": True}
+
+        monkeypatch.setattr(auto_mode, "_run_policy_check", fake_run_check)
+        ctx = type("Ctx", (), {"repo": Path("/tmp/r70-repo")})()
+        checks = [{"name": "lint", "run": "true", "paths": ["src/**"]}]
+        results = auto_mode._run_checks_in_fresh_worktree(
+            ctx, "a" * 40, checks, "b" * 40
+        )
+        assert results == [{"name": "lint", "passed": True}]
+        env = seen["env"]
+        assert isinstance(env, dict)
+        for name in self.GIT_VARS:
+            assert name not in env, name
+        assert env.get("PACT_AUTO_MODE_BASE_SHA") == "b" * 40
+        assert env.get("PACT_AUTO_MODE_HEAD_SHA") == "a" * 40
+        assert env.get("AUTO_MODE_R70_SENTINEL") == "keep-me"
+
+    def test_round70_independent_v2_legacy_requires_edges(self):
+        base = self._v2(legacy_requires={"bar": "^1.0.0"})
+        assert self._classify("package-lock.json", base, base) == []
+        for label, new in (
+            ("change", self._v2(legacy_requires={"bar": "^2.0.0"})),
+            ("rename", self._v2(legacy_requires={"baz": "^1.0.0"})),
+            (
+                "add",
+                self._v2(
+                    legacy_requires={"bar": "^1.0.0", "baz": "^1.0.0"}
+                ),
+            ),
+        ):
+            assert self._classify("package-lock.json", base, new) == [
+                "major_updates"
+            ], label
+        assert self._classify(
+            "package-lock.json",
+            self._v2(),
+            base,
+        ) == ["major_updates"]
+        assert self._classify(
+            "package-lock.json",
+            base,
+            self._v2(),
+        ) == ["major_updates"]
+
+        both = self._v2(
+            package_deps={"bar": "^1.0.0"},
+            legacy_requires={"bar": "^1.0.0"},
+        )
+        assert self._classify("package-lock.json", both, both) == []
+        for label, new in (
+            (
+                "legacy change",
+                self._v2(
+                    package_deps={"bar": "^1.0.0"},
+                    legacy_requires={"bar": "^2.0.0"},
+                ),
+            ),
+            (
+                "packages change",
+                self._v2(
+                    package_deps={"bar": "^2.0.0"},
+                    legacy_requires={"bar": "^1.0.0"},
+                ),
+            ),
+            (
+                "both change",
+                self._v2(
+                    package_deps={"bar": "^2.0.0"},
+                    legacy_requires={"bar": "^2.0.0"},
+                ),
+            ),
+        ):
+            assert self._classify("package-lock.json", both, new) == [
+                "major_updates"
+            ], label
+
+    def test_round70_independent_v1_protocol_requires_edges(self):
+        for protocol in self.PROTOCOL_VERSIONS:
+            base = self._v1(version=protocol, requires={"bar": "^1.0.0"})
+            assert self._classify("package-lock.json", base, base) == [], protocol
+            for label, new in (
+                (
+                    "change",
+                    self._v1(version=protocol, requires={"bar": "^2.0.0"}),
+                ),
+                (
+                    "rename",
+                    self._v1(version=protocol, requires={"baz": "^1.0.0"}),
+                ),
+            ):
+                assert self._classify(
+                    "package-lock.json", base, new
+                ) == ["major_updates"], (protocol, label)
+            for label, bad in (
+                ("non-dict", "bad"),
+                ("empty spec", {"bar": ""}),
+            ):
+                malformed = self._v1(version=protocol, requires=bad)
+                assert self._classify(
+                    "package-lock.json", malformed, malformed
+                ) == ["unclassified"], (protocol, label)
+                assert self._classify(
+                    "package-lock.json",
+                    self._v1(version=protocol),
+                    malformed,
+                ) == ["unclassified"], (protocol, label)
+
+    def test_round70_independent_v2_legacy_protocol_requires_edges(self):
+        for protocol in self.PROTOCOL_VERSIONS:
+            base = self._v2(
+                legacy_version=protocol,
+                legacy_requires={"bar": "^1.0.0"},
+            )
+            assert self._classify("package-lock.json", base, base) == [], protocol
+            for label, new in (
+                (
+                    "change",
+                    self._v2(
+                        legacy_version=protocol,
+                        legacy_requires={"bar": "^2.0.0"},
+                    ),
+                ),
+                (
+                    "rename",
+                    self._v2(
+                        legacy_version=protocol,
+                        legacy_requires={"baz": "^1.0.0"},
+                    ),
+                ),
+            ):
+                assert self._classify(
+                    "package-lock.json", base, new
+                ) == ["major_updates"], (protocol, label)
+            for label, bad in (
+                ("non-dict", "bad"),
+                ("empty spec", {"bar": ""}),
+            ):
+                malformed = self._v2(
+                    legacy_version=protocol,
+                    legacy_requires=bad,
+                )
+                assert self._classify(
+                    "package-lock.json", malformed, malformed
+                ) == ["unclassified"], (protocol, label)
+                assert self._classify(
+                    "package-lock.json",
+                    self._v2(legacy_version=protocol),
+                    malformed,
+                ) == ["unclassified"], (protocol, label)

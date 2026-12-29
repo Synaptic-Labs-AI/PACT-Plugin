@@ -712,6 +712,7 @@ def _gh_json(repo: Path, args, *, code: str = "gh_unreadable", timeout: int = 30
             encoding="utf-8",
             errors="replace",
             timeout=timeout,
+            env=git_env_without_location(),
         )
     except subprocess.TimeoutExpired:
         raise FactError(code, f"gh {' '.join(args)} timed out after {timeout}s")
@@ -8118,17 +8119,21 @@ def _parse_npm_lock_content(text: str, *, prior=None):
                             dependencies_pairs.setdefault(
                                 pair_name, []
                             ).append(parsed)
-                            if parsed is not None:
-                                dependencies_pairs.record_package(
-                                    pair_name, parsed
+                            edge_version = (
+                                parsed
+                                if parsed is not None
+                                else version.strip()
+                            )
+                            dependencies_pairs.record_package(
+                                pair_name, edge_version
+                            )
+                            for dependency, constraint in requires_edges:
+                                dependencies_pairs.record_package_edge(
+                                    pair_name,
+                                    edge_version,
+                                    dependency,
+                                    constraint,
                                 )
-                                for dependency, constraint in requires_edges:
-                                    dependencies_pairs.record_package_edge(
-                                        pair_name,
-                                        parsed,
-                                        dependency,
-                                        constraint,
-                                    )
                             resolved = entry.get("resolved")
                             if resolved is not None and not isinstance(
                                 resolved, str
@@ -8191,6 +8196,15 @@ def _parse_npm_lock_content(text: str, *, prior=None):
         merged.copy_sources(packages_pairs)
         for (edge_package, edge_version), edge_map in (
             packages_pairs.package_edges.items()
+        ):
+            merged.record_package(edge_package, edge_version)
+            for dependency, constraints in edge_map.items():
+                for constraint in constraints:
+                    merged.record_package_edge(
+                        edge_package, edge_version, dependency, constraint
+                    )
+        for (edge_package, edge_version), edge_map in (
+            dependencies_pairs.package_edges.items()
         ):
             merged.record_package(edge_package, edge_version)
             for dependency, constraints in edge_map.items():
@@ -14261,7 +14275,7 @@ def _run_checks_in_fresh_worktree(
                 os.symlink(str(main_root / ".venv"), str(worktree / ".venv"))
             except OSError as exc:
                 raise FactError("ref_unreadable", f"cannot link .venv into check worktree: {exc}")
-        check_env = os.environ.copy()
+        check_env = git_env_without_location()
         check_env["PACT_AUTO_MODE_BASE_SHA"] = base_sha
         check_env["PACT_AUTO_MODE_HEAD_SHA"] = head_sha
         results = []

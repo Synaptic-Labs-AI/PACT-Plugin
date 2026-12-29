@@ -305,11 +305,14 @@ _NOT_RESOLVER_GIT_MODULES = {
         "the user's own git commands there would"
     ),
     "scripts/auto_mode.py": (
-        "runs git only for the repository passed to -C, in _remote_url, _git "
-        "and _main_checkout_root, with env=git_env_without_location(); its "
-        "policy-check Popen runs /bin/bash -c <per-check text>, which the scan "
-        "resolves to /bin/bash and does not count as a git call (measured "
-        "census count: 4)"
+        "the four direct git calls in _remote_url, _git and "
+        "_main_checkout_root pass env=git_env_without_location() for the "
+        "repository passed to -C; _gh_json runs the gh subprocess with "
+        "env=git_env_without_location() (scanner resolves gh non-git); the "
+        "policy-check Popen runs /bin/bash -c <per-check text> with env from "
+        "git_env_without_location() plus PACT_AUTO_MODE_BASE_SHA and "
+        "PACT_AUTO_MODE_HEAD_SHA (scanner resolves /bin/bash non-git; measured "
+        "census count remains 4)"
     ),
     "scripts/archive_pin.py": (
         "runs no git: it launches the memory CLI by the interpreter's "
