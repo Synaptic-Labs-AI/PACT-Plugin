@@ -1072,9 +1072,10 @@ NOT_SHELL = {
         "\"pr_state\": \"MERGED\"",
         "Agent(name=..., team_name=\"{team_name}\", subagent_type=..., description=..., run_in_background: false, prompt=...)",
         "run_in_background: false",  # an Agent argument, not a command
-        # A placeholder, an option and an error name in the stand-in for a missing Glob.
+        # A placeholder, options and an error name in the stand-in for a missing Glob.
         "<file name>",
         "-maxdepth 1",
+        "-mindepth <n> -maxdepth <n>",
         "Directory does not exist",
         "TaskCreate(subject=\"{name}: TEACHBACK for {topic}\", description=\"<teac…",
         "TaskCreate(subject=\"{name}: {primary work subject}\", description=\"<ful…",
