@@ -506,7 +506,9 @@ Exceptions:
 
 `TaskStop("{teammate_name}")` is the termination primitive and PACT's shutdown flows call it directly, sending no `shutdown_request` first. `TaskStop` reaps the pane/process and removes the roster entry; the team config file and team identity survive.
 
-If you stop the secretary outside `/PACT:refresh`, `/PACT:pause` and `/PACT:wrap-up`, or the journal write that one of them makes for the stop failed twice, and work goes on, spawn it again at once, without the journal check, with steps 1 to 3 of `/PACT:bootstrap` Step 2, before any message to that name.
+After you stop any teammate, send nothing to its name until you have spawned it again. The one exception is a refused secretary spawn, in `/PACT:bootstrap` Step 2.
+
+If you stop the secretary outside `/PACT:refresh`, `/PACT:pause` and `/PACT:wrap-up`, or the journal write that one of them makes for the stop failed twice, and work goes on, spawn it again at once, without the journal check, with steps 1 to 3 of `/PACT:bootstrap` Step 2.
 
 **Inter-teammate messages always go individually by name.** `SendMessage` requires a specific `to=` recipient — there is no broadcast addressing mode. To reach multiple teammates (HALT, shutdown, plan approval, structured protocol messages, plain-text announcements), iterate over the relevant teammates and send one `SendMessage` per recipient. Use the Lead-Side HALT Fan-Out idiom below as the canonical pattern.
 

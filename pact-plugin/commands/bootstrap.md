@@ -47,7 +47,7 @@ Never message the secretary to find out whether it still runs.
 
 To respawn, first stop the old secretary by name with `TaskStop`; not found or not running counts as stopped. Then do steps 1 to 3 above, with the same name, before any `SendMessage` to that name: a send to a stopped name resurrects its stale transcript. After every respawn, do the refresh consumption write in Step 3.
 
-If the spawn is refused because the name is in use, do not pick another name: `SendMessage` the listed secretary, name its briefing task and ask for the briefing. If it cannot be reached, report that to the user. On any other error, correct the call and spawn again; for a team-not-found error, do what Step 1 says first.
+If the spawn is refused because the name is in use, do not pick another name: `SendMessage` the listed secretary, name its briefing task and ask for the briefing. This is the one exception to the rule against a message to a stopped name, whether `TaskStop` succeeded or answered not found. If it cannot be reached, report that to the user. On any other error, correct the call and spawn again; for a team-not-found error, do what Step 1 says first.
 
 ## Step 3 — Surface paused state
 

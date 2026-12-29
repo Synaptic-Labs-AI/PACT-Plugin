@@ -987,8 +987,10 @@ def test_a_failed_pin_shows_where_the_text_parts(text, shown):
     ("agents/pact-orchestrator.md",
      "If you stop the secretary outside /PACT:refresh, /PACT:pause and /PACT:wrap-up, or the "
      "journal write that one of them makes for the stop failed twice, and work goes on, spawn it "
-     "again at once, without the journal check, with steps 1 to 3 of /PACT:bootstrap Step 2, before "
-     "any message to that name."),
+     "again at once, without the journal check, with steps 1 to 3 of /PACT:bootstrap Step 2."),
+    ("agents/pact-orchestrator.md",
+     "After you stop any teammate, send nothing to its name until you have spawned it again. The "
+     "one exception is a refused secretary spawn, in /PACT:bootstrap Step 2."),
     ("commands/refresh.md",
      "If the session_refreshed write failed twice and work goes on after the stop, spawn the "
      "secretary again without the journal check, with steps 1 to 3 of /PACT:bootstrap Step 2, "
@@ -1099,25 +1101,25 @@ def test_a_failed_pin_shows_where_the_text_parts(text, shown):
      "of /PACT:bootstrap Step 2, before any message to that name."),
     ("commands/wrap-up.md",
      "Run this **only** on the end-session branch. Shut down each active teammate **by "
-     "name**, staggered 1 teammate per turn, the secretary last and only as the cases for it "
-     'below say. For each active teammate except the secretary: TaskStop("{teammate_name}") '
-     "Treat a TaskStop not-found / already-exited error as already-stopped success and "
-     "CONTINUE the loop — never abort mid-iteration; an abort strands later teammates "
-     "unstopped. Then the secretary. Take the first case that applies: - It is no longer "
-     "running (an idle teammate is still running): send no reminder, and record its stop as "
-     "below. If step 6 sent it a propagate request and it did not report the sync_status of "
-     "the sync that request asked for, tell the user that the Working Memory block may not "
-     "be updated. - Step 6 sent it no propagate request, or it has reported the sync_status "
-     "of the sync that request asked for: stop it as below. A sync_status it reported before "
-     "the request does not count. - Step 6 sent it a propagate request, and that report has "
-     "not come: send it one reminder and end your turn. In your next turn, stop it as below; "
-     "if the report has still not come, also tell the user that the Working Memory block may "
-     "not be updated. If the user goes on with work instead, do not stop it: it still runs "
-     "and needs no respawn. **If step 5 took its cannot-confirm branch**, the secretary may "
-     "still be mid-harvest: stop it all the same, and say so in the report, so an undrained "
-     "journal is visible rather than silent. Just before you stop the secretary, record its "
-     "stop, also when it is no longer running, so that /PACT:bootstrap respawns it if work "
-     "goes on:"),
+     "name**, staggered 1 teammate per turn, the secretary last. For each active teammate "
+     'except the secretary: TaskStop("{teammate_name}") Treat a TaskStop not-found / '
+     "already-exited error as already-stopped success and CONTINUE the loop — never abort "
+     "mid-iteration; an abort strands later teammates unstopped. Then the secretary. Take "
+     "the first case that applies, and run the **stop steps** below only when it says so: - "
+     "It is no longer running (an idle teammate is still running): send no reminder and run "
+     "the stop steps. If step 6 sent it a propagate request and it did not report the "
+     "sync_status of the sync that request asked for, tell the user that the Working Memory "
+     "block may not be updated. - Step 6 sent it no propagate request, or it has reported "
+     "the sync_status of the sync that request asked for: run the stop steps. A sync_status "
+     "it reported before the request does not count. - Step 6 sent it a propagate request, "
+     "and that report has not come: send it one reminder and end your turn. In your next "
+     "turn, run the stop steps; if the report has still not come, also tell the user that "
+     "the Working Memory block may not be updated. If the user goes on with work instead, do "
+     "not run them: the secretary still runs and needs no respawn. The other teammates are "
+     "stopped: spawn each again before you message it. **If step 5 took its cannot-confirm "
+     "branch**, the secretary may still be mid-harvest: take the same cases, and say so in "
+     "the report, so an undrained journal is visible rather than silent. **Stop steps.** "
+     "Record the secretary's stop, so that /PACT:bootstrap respawns it if work goes on:"),
     ("commands/wrap-up.md",
      "If this block fails, run it once more; a second copy of the event does no harm. Then "
      'stop the secretary at once with TaskStop("secretary"), whether or not the block '
@@ -1404,9 +1406,10 @@ _SECRETARY_RESPAWN = (
     "SendMessage to that name: a send to a stopped name resurrects its stale transcript. "
     "After every respawn, do the refresh consumption write in Step 3. If the spawn is "
     "refused because the name is in use, do not pick another name: SendMessage the listed "
-    "secretary, name its briefing task and ask for the briefing. If it cannot be reached, "
-    "report that to the user. On any other error, correct the call and spawn again; for a "
-    "team-not-found error, do what Step 1 says first."
+    "secretary, name its briefing task and ask for the briefing. This is the one exception to "
+    "the rule against a message to a stopped name, whether TaskStop succeeded or answered not "
+    "found. If it cannot be reached, report that to the user. On any other error, correct the "
+    "call and spawn again; for a team-not-found error, do what Step 1 says first."
 )
 
 
