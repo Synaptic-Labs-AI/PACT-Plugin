@@ -249,10 +249,11 @@ class TestPopulationAndAuditorWording:
         "listed only after the spawn, and an owner-only write are never "
         "refused, and neither is a stamp that resolves to a total but is "
         "otherwise invalid: in each case a missing or invalid stamp is "
-        "reported to you once, in a non-blocking advisory, when your own "
+        "reported to you in a non-blocking advisory when your own "
         "spawn or write records the dispatch; a teammate's write or claim "
-        "that records it gives no advisory. `warn` refuses nothing and "
-        "reports each such stamp once; `shadow` refuses nothing and gives "
+        "that records it gives no advisory. `warn` refuses nothing, and "
+        "a write that `deny` would refuse can give two advisories; "
+        "`shadow` refuses nothing and gives "
         "no advisory. On that "
         "advisory, write the whole `metadata.variety` block in one "
         "`TaskUpdate`; a stamp written then still counts.",
@@ -287,7 +288,9 @@ class TestPopulationAndAuditorWording:
         "subject, teachback-exempt owner, blocker or algedonic signal task — "
         "when the emit's own "
         "preconditions fail (a write or claim from a non-canonical journal "
-        "frame, such as a teammate that runs in its own process, a spawn not made by the lead, a failed spawn call, an unresolvable "
+        "frame, such as a teammate that runs in its own process or any "
+        "teammate in a cloud session (the lead's own spawn and writes there "
+        "are recorded), a spawn not made by the lead, a failed spawn call, an unresolvable "
         "team or task id, a write that also sets `status` to `completed`, "
         "a task already `completed` when the spawn is recorded), or when "
         "there is no task at all, as with a taskless or anonymous subagent "
@@ -333,9 +336,10 @@ class TestPopulationAndAuditorWording:
             "resolvable `metadata.variety` is blocked when its owner is "
             "listed in the team config as a non-exempt pact specialist. A "
             "first dispatch, whose owner is listed only after the spawn, is "
-            "never blocked; a missing or invalid stamp on it gets one advisory. "
+            "never blocked; a missing or invalid stamp on it gets an advisory. "
         ) in rows[0]
-        assert "and each missing or invalid stamp is reported once in an advisory" in rows[0]
+        assert "(nothing is blocked; a missing or invalid stamp is reported in an advisory" in rows[0]
+        assert ", and a write that `deny` would refuse can give two)" in rows[0]
         assert (
             "`shadow` (journal only: nothing is blocked and no advisory is given)"
         ) in rows[0]
@@ -380,7 +384,9 @@ class TestPopulationAndAuditorWording:
             "a task such a specialist owns; a teachback-shaped subject; a "
             "teachback-exempt owner; a blocker or algedonic signal task; a "
             "failed emit precondition, such as a non-canonical journal frame "
-            "(a teammate that runs in its own process), a spawn not made by "
+            "(a teammate that runs in its own process, or any teammate in a "
+            "cloud session; the lead's own spawn and writes there are "
+            "recorded), a spawn not made by "
             "the lead, a failed spawn call, an unresolvable team or task id, a "
             "write that also sets `status` to `completed`, or a task already "
             "`completed` when the spawn is recorded; no task at all; or a "
@@ -400,11 +406,13 @@ class TestPopulationAndAuditorWording:
         """Whole texts, so a deleted or reversed clause cannot pass."""
         assert (PLUGIN_ROOT / path).read_text(encoding="utf-8").count(text) == 1
 
-    def test_a_resolution_agent_task_carries_a_stamp(self):
+    def test_a_resolution_agent_task_carries_a_stamp_and_an_event(self):
         text = (COMMANDS / "imPACT.md").read_text(encoding="utf-8")
         assert text.count(
             "`TaskCreate` resolution agent task, with its own full "
-            "metadata.variety stamp\n"
+            "metadata.variety stamp.\n     Before you dispatch it, write its "
+            "dispatch-scoped variety_assessed event with the first\n     command "
+            'in step 5 of "Dispatch coder(s)" in orchestrate.md\n'
         ) == 1
 
     def test_auditor_prohibition_names_its_consequences(self):

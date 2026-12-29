@@ -75,7 +75,7 @@ import fcntl
 import hashlib
 import os
 import re
-import time
+import stat
 import unicodedata
 from collections.abc import Callable
 from pathlib import Path
@@ -819,11 +819,10 @@ def unclaim(
 
 
 # Marks inside a marker file, for a family that can take back a dead claim.
-# An empty marker carries neither: an older version wrote it, it stays claimed.
+# An empty marker carries neither: an older version wrote it, or its recorder
+# could not lock it. It stays claimed.
 _PENDING_MARK = b"pending"
 _DONE_MARK = b"done"
-# A claim still pending after this long belongs to a process that was killed.
-_PENDING_STALE_SECONDS = 120
 
 
 def claim_pending(
@@ -833,21 +832,22 @@ def claim_pending(
     *,
     namespace: str,
     recorded: Callable[[], bool],
-) -> bool:
+) -> int | None:
     """``already_emitted`` for a family whose claim must survive a killed
-    process. True iff the CALLER now owns the marker (the opposite sense).
+    process. None when the claim is another's; otherwise the CALLER owns it.
 
-    The marker is created pending; the caller calls ``mark_done`` once its row
-    is written, or ``unclaim`` when the write failed. A marker still pending
-    after _PENDING_STALE_SECONDS, whose row ``recorded()`` does not find, is
-    taken over. The take-over refreshes the mtime under a lock, so of several
-    processes that find the same dead claim only one gets it.
+    The result is the open marker file, whose lock is the claim: keep it open
+    until the row is written, then call ``mark_done``, or ``unclaim`` and close
+    it when the write failed. The system drops the lock of a killed process, so
+    a marker that is pending and not locked is dead, and is taken over unless
+    ``recorded()`` finds its row. A result of -1 is a claim without a lock; its
+    marker is never pending, so it is never taken over.
 
     Fail-open and never raises, like ``already_emitted``.
     """
     dir_fd, filename = _resolve_marker_target(team_name, task_id, occupant, namespace=namespace)
     if dir_fd is None:
-        return True
+        return -1
     nofollow = getattr(os, "O_NOFOLLOW", 0)
     try:
         try:
@@ -856,52 +856,51 @@ def claim_pending(
         except FileExistsError:
             return _take_over_pending(dir_fd, filename, recorded)
         try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             os.write(fd, _PENDING_MARK)
-        finally:
+        except OSError:
             os.close(fd)
-        return True
+            return -1
+        return fd
     except OSError:
-        return True
+        return -1
     finally:
         os.close(dir_fd)
 
 
-def _take_over_pending(dir_fd: int, filename: str, recorded: Callable[[], bool]) -> bool:
-    """True iff this process took over a dead pending claim; False on any error."""
+def _take_over_pending(dir_fd: int, filename: str, recorded: Callable[[], bool]) -> int | None:
+    """The locked marker of a dead claim, now this process's; None on any error."""
     try:
-        fd = os.open(filename, os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), dir_fd=dir_fd)
+        # O_NONBLOCK: a named pipe at this path must not hold the hook.
+        fd = os.open(filename, os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+                     | getattr(os, "O_NONBLOCK", 0), dir_fd=dir_fd)
     except OSError:
-        return False
+        return None
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        found = os.fstat(fd)
         if (
-            os.read(fd, len(_PENDING_MARK) + 1) != _PENDING_MARK
-            or time.time() - os.fstat(fd).st_mtime < _PENDING_STALE_SECONDS
-            or recorded()
+            stat.S_ISREG(found.st_mode)
+            and found.st_nlink  # 0: a failed recorder deleted it before we had the lock
+            and os.read(fd, len(_PENDING_MARK) + 1) == _PENDING_MARK
+            and not recorded()
         ):
-            return False
-        os.utime(fd)
-        return True
+            return fd
     except Exception:  # noqa: BLE001 — a claim that cannot be judged stays claimed
-        return False
-    finally:
-        os.close(fd)
+        pass
+    os.close(fd)
+    return None
 
 
-def mark_done(team_name: str, task_id: str, occupant: str, *, namespace: str) -> None:
-    """Record that the row behind a ``claim_pending`` claim is written. Best-effort:
-    a marker left pending is still held by its row."""
-    dir_fd, filename = _resolve_marker_target(team_name, task_id, occupant, namespace=namespace)
-    if dir_fd is None:
+def mark_done(claim: int) -> None:
+    """Record that the row behind a ``claim_pending`` claim is written, and let
+    the claim go. Best-effort: a marker left pending is still held by its row."""
+    if claim < 0:
         return
     try:
-        fd = os.open(filename, os.O_WRONLY | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0),
-                     dir_fd=dir_fd)
-        try:
-            os.write(fd, _DONE_MARK)
-        finally:
-            os.close(fd)
+        os.ftruncate(claim, 0)
+        os.pwrite(claim, _DONE_MARK, 0)
     except OSError:
         pass
     finally:
-        os.close(dir_fd)
+        os.close(claim)

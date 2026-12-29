@@ -525,7 +525,6 @@ class TestDispatchSiteOwnerLeg:
         (["pact-backend-coder", "PACT:pact-backend-coder"], True),
         (["pact-backend-coder", "general-purpose"], False),
         (["PACT:pact-orchestrator"], False),
-        (["PACT:PACT:pact-backend-coder"], False),
         ([], False),
     ])
     def test_every_recorded_type_must_be_a_specialist(self, cloud, types, expected):

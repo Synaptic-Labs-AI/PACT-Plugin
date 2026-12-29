@@ -20,6 +20,7 @@ with the tested property put right, which must then leave a row.
 """
 
 import ast
+import contextlib
 import fcntl
 import json
 import os
@@ -542,6 +543,8 @@ def listed_text(listed, owner=CODER):
 
 
 NO_STAMP = "it carries no metadata.variety stamp"
+SCORE_ONLY = ("its total is only in metadata.variety_score, which the wiring gate "
+              "accepts and the dispatch record does not read")
 
 
 class TestMissingStampAdvice:
@@ -625,9 +628,9 @@ class TestMissingStampAdvice:
     @pytest.mark.parametrize("metadata, problem", [
         pytest.param({"variety": "8"}, "its metadata.variety is not an object", id="text"),
         pytest.param({"variety": []}, "its metadata.variety is not an object", id="list"),
-        pytest.param({"variety_score": 8}, "it carries only metadata.variety_score, which "
-                     "the wiring gate accepts and the dispatch record does not read",
-                     id="variety-score-only"),
+        pytest.param({"variety_score": 8}, SCORE_ONLY, id="variety-score-only"),
+        pytest.param({"variety": RATIONALES, "variety_score": 8}, SCORE_ONLY,
+                     id="rationales-and-variety-score"),
         pytest.param({"variety_score": 99}, NO_STAMP, id="invalid-variety-score"),
     ])
     def test_a_stamp_in_the_wrong_shape_is_named_as_such(self, world, metadata, problem):
@@ -635,6 +638,13 @@ class TestMissingStampAdvice:
         world.spawned()
         assert world.sites == [("4", None)]
         assert world.advice == [advice_text(problem)]
+
+    def test_a_subject_that_is_no_text_does_not_lose_the_message(self, world):
+        world.task("4", owner=CODER, subject=5)
+        world.task("5", owner=CODER)
+        world.spawned()
+        [text] = world.advice
+        assert "Task 4 ('5')" in text and "Task 5 ('implement the parser')" in text
 
     def test_a_teammates_own_write_records_without_advice(self, world):
         """Advice is for the lead. The marker is spent, so none follows."""
@@ -681,17 +691,29 @@ class TestTheMessageFollowsTheMode:
         assert moded.advice == ([] if moded.mode == "shadow" else [advice_text(NO_STAMP)])
 
     def test_a_wiring_write_to_a_member(self, moded):
-        """The gate refuses it, reports it, or stays silent. It is never told twice."""
+        """The gate refuses it, reports it, or stays silent. A write it reports is
+        told a second time: the recorder cannot know what the gate saw."""
         moded.join(CODER, CODER_TYPE)
         moded.task("4")
         runs = moded.update("4", owner=CODER, addBlockedBy=["3"])
         denies = moded.mode in (None, "deny")
         assert bool(refused(runs)) is denies
         told = [r.hook for r in runs if "variety" in r.context]
-        assert told == (["handoff_ordering_gate"]
-                        if moded.mode in ("warn", "no-such-mode") else [])
+        warns = moded.mode in ("warn", "no-such-mode")
+        assert told == (["handoff_ordering_gate", "task_lifecycle_gate"] if warns else [])
         assert moded.sites == ([] if denies else [("4", None)])
-        assert moded.advice == []
+        assert moded.advice == ([advice_text(NO_STAMP)] if warns else [])
+
+    def test_a_member_who_joins_between_the_two_hooks(self, world):
+        """Owner write and spawn in one message: the gate did not know the owner."""
+        world.env["PACT_DISPATCH_VARIETY_MODE"] = "warn"
+        write = {"taskId": "4", "owner": CODER, "addBlockedBy": ["3"]}
+        world.task("4", owner=CODER)
+        runs = world.fire("PreToolUse", "TaskUpdate", write)
+        assert "variety" not in "".join(r.context for r in runs)
+        world.join(CODER, CODER_TYPE)
+        world.fire("PostToolUse", "TaskUpdate", write, {"success": True, "taskId": "4"})
+        assert world.advice == [advice_text(NO_STAMP)]
 
     @pytest.mark.parametrize("change, metadata, problem", [
         pytest.param({}, {}, NO_STAMP, id="owner-only"),
@@ -780,66 +802,112 @@ class TestTheClaimRecordsAMissedDispatch:
 
 
 class TestAKilledRecorder:
-    """A process killed between its claim and its row leaves a pending marker."""
+    """The recorder holds a lock on its marker until its row is written. A killed
+    one leaves the marker pending and not locked."""
 
-    def marker(self, world, mark, age):
-        path = world.team / ".dispatch_site_emitted" / "4-dispatch_site"
+    def path(self, world):
+        return world.team / ".dispatch_site_emitted" / "4-dispatch_site"
+
+    def marker(self, world, mark):
+        path = self.path(world)
         path.parent.mkdir(exist_ok=True)
         path.write_text(mark)
-        os.utime(path, (time.time() - age,) * 2)
         return path
 
-    def test_the_next_witness_records_it(self, owned):
-        path = self.marker(owned, "pending", 3600)
-        owned.spawned()
-        assert owned.sites == [("4", NUMBERS)]
-        assert path.read_text() == "done"
-
-    def test_a_real_kill(self, owned):
-        """The append blocks on the journal's lock, and the hook is killed there."""
-        owned.journal.touch()
-        with owned.journal.open("a") as held:
+    @contextlib.contextmanager
+    def recorder_at_the_journal(self, world):
+        """A real spawn hook that has claimed and now waits for the journal's
+        lock. Its marker looks a day old, so no time limit can protect it."""
+        world.journal.touch()
+        data = {"hook_event_name": "PostToolUse", "tool_name": "Agent",
+                "tool_input": spawn_input(CODER, CODER_TYPE), "session_id": SID,
+                "agent_type": LEAD, "tool_response": local_response(CODER, CODER_TYPE)}
+        with world.journal.open("a") as held:
             fcntl.flock(held, fcntl.LOCK_EX)
-            data = {"hook_event_name": "PostToolUse", "tool_name": "Agent",
-                    "tool_input": spawn_input(CODER, CODER_TYPE), "session_id": SID,
-                    "agent_type": LEAD, "tool_response": local_response(CODER, CODER_TYPE)}
             hook = subprocess.Popen(
                 [CHILD_PYTHON, str(HOOKS / "task_lifecycle_gate.py")],
                 stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                text=True, env=owned.env, cwd=str(owned.project))
-            hook.stdin.write(json.dumps(data))
-            hook.stdin.close()
-            path = owned.team / ".dispatch_site_emitted" / "4-dispatch_site"
-            deadline = time.time() + 30
-            while not (path.exists() and path.read_text()) and time.time() < deadline:
-                time.sleep(0.02)
+                text=True, env=world.env, cwd=str(world.project))
+            try:
+                hook.stdin.write(json.dumps(data))
+                hook.stdin.close()
+                path, deadline = self.path(world), time.time() + 30
+                while not (path.exists() and path.read_text()) and time.time() < deadline:
+                    time.sleep(0.02)
+                assert path.read_text() == "pending" and hook.poll() is None
+                os.utime(path, (time.time() - 86400,) * 2)
+                yield hook
+            finally:
+                fcntl.flock(held, fcntl.LOCK_UN)
+                hook.wait(30)
+
+    def test_a_claim_right_after_a_real_kill_records_it(self, owned):
+        owned.join(CODER, CODER_TYPE)
+        with self.recorder_at_the_journal(owned) as hook:
             hook.kill()
             hook.wait()
-        assert owned.sites == [] and path.read_text() == "pending"
-        os.utime(path, (time.time() - 3600,) * 2)
+            os.utime(self.path(owned))
+        assert owned.sites == []
+        owned.update("4", {"agent_type": CODER}, status="in_progress")
+        assert owned.sites == [("4", NUMBERS)]
+        assert self.path(owned).read_text() == "done"
+
+    def test_a_live_recorder_keeps_its_claim_however_long_it_waits(self, owned):
+        with self.recorder_at_the_journal(owned):
+            owned.spawned()
+        assert owned.sites == [("4", NUMBERS)]
+        assert self.path(owned).read_text() == "done"
+
+    @pytest.mark.parametrize("mark", [
+        pytest.param("done", id="done"),
+        pytest.param("", id="from-an-older-version-or-without-a-lock"),
+    ])
+    def test_any_other_marker_stays_claimed(self, owned, mark):
+        path = self.marker(owned, mark)
+        owned.spawned()
+        assert owned.sites == []
+        path.write_text("pending")
         owned.spawned()
         assert owned.sites == [("4", NUMBERS)]
 
-    @pytest.mark.parametrize("mark, age", [
-        pytest.param("pending", 0, id="still-running"),
-        pytest.param("done", 3600, id="done"),
-        pytest.param("", 3600, id="from-an-older-version"),
-    ])
-    def test_any_other_marker_stays_claimed(self, owned, mark, age):
-        self.marker(owned, mark, age)
+    def test_a_named_pipe_does_not_hold_the_hook(self, owned):
+        path = self.marker(owned, "")
+        path.unlink()
+        os.mkfifo(path)
         owned.spawned()
         assert owned.sites == []
 
     def test_a_pending_marker_with_its_row_stays_claimed(self, owned):
         owned.spawned()
-        self.marker(owned, "pending", 3600)
+        self.marker(owned, "pending")
         owned.spawned()
         assert owned.recorded == ["4"]
+        # A row from before the team field is this claim's row too.
+        [row] = map(json.loads, owned.journal.read_text("utf-8").splitlines())
+        assert row.pop("team") == TEAM
+        owned.journal.write_text(json.dumps(row) + "\n", encoding="utf-8")
+        owned.spawned()
+        assert owned.recorded == ["4"]
+
+    def test_a_row_of_another_team_is_not_this_claims_row(self, owned):
+        """A resumed session goes on in the same journal with a new team, whose
+        task ids start again."""
+        owned.spawned()
+        new = "session-cccc1111"
+        for kind in ("teams", "tasks"):
+            (owned.config / kind / new).mkdir()
+        (owned.team / "config.json").rename(owned.config / "teams" / new / "config.json")
+        (owned.store / "4.json").rename(owned.config / "tasks" / new / "4.json")
+        owned.team = owned.config / "teams" / new
+        self.marker(owned, "pending")
+        owned.spawned()
+        assert owned.recorded == ["4", "4"]
+        assert [row["team"] for row in owned.rows("dispatch_site")] == [TEAM, new]
 
     @pytest.mark.parametrize("dead", [False, True], ids=["fresh", "dead-claim"])
     def test_eight_hooks_at_once_leave_one_row(self, owned, dead):
         if dead:
-            self.marker(owned, "pending", 3600)
+            self.marker(owned, "pending")
         with ThreadPoolExecutor(8) as pool:
             list(pool.map(lambda _: owned.spawned(), range(8)))
         assert owned.sites == [("4", NUMBERS)]
@@ -872,12 +940,25 @@ class TestAResumedSessionWithTwoStores:
         resumed.update("9", status="in_progress")
         assert resumed.recorded == ["7", "8", "9"]
 
+    def test_a_context_without_a_team_records_nothing(self, world):
+        """PACT refuses to guess a team there, though a config names this session."""
+        world.task("4", owner=CODER, metadata={"variety": STAMP})
+        path = world.session / "pact-session-context.json"
+        context = path.read_text()
+        path.write_text(json.dumps({**json.loads(context), "team_name": ""}))
+        world.spawned()
+        assert world.sites == []
+        path.write_text(context)
+        world.spawned()
+        assert world.recorded == ["4"]
+
     def test_unclear_stores_record_nothing(self, tmp_path):
         """No config: a team folder named by the session id beside the one in
         the context file, and a task folder for each."""
         world = World(tmp_path, cloud=True, store=SID)
         world.task("4", owner=CODER)
-        (world.config / "teams" / SID).mkdir()
+        # inboxes: what makes the resolver take the folder for this session's team.
+        (world.config / "teams" / SID / "inboxes").mkdir(parents=True)
         other = world.config / "tasks" / TEAM
         other.mkdir()
         world.spawned()

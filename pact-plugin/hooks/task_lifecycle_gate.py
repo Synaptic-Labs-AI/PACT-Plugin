@@ -720,18 +720,21 @@ DISPATCH_SITE_MARKER_NAMESPACE: str = ".dispatch_site_emitted"
 _DISPATCH_SITE_MARKER_KEY: str = "dispatch_site"
 
 
-def _claim_dispatch_site(team_name: str, task_id: str) -> bool:
-    """Claim the dispatch_site marker — hard-bound to its namespace. True iff this
-    process owns the claim and has to write the row.
+def _claim_dispatch_site(team_name: str, task_id: str) -> int | None:
+    """Claim the dispatch_site marker — hard-bound to its namespace. None when
+    another process has the claim; otherwise this one has to write the row, then
+    pass the result to ``mark_done`` or ``_dispatch_site_unclaim``.
 
     A process killed between the claim and the row leaves the marker pending, and
-    a later witness takes it over (see ``claim_pending``).
+    a later witness takes it over (see ``claim_pending``). A row of another team
+    is not this claim's row: a resumed session can hold two teams in one journal,
+    each with this task id. A row without a team, from an older version, counts.
 
     Thin wrapper over ``agent_handoff_marker.claim_pending`` that HARD-BINDS
     both the namespace and the fixed key slot, mirroring
     ``task_metadata_snapshot.snapshot_already_emitted``. The emit path calls
-    ONLY this wrapper and its ``_dispatch_site_done`` and
-    ``_dispatch_site_unclaim`` twins, never the raw marker functions: a
+    ONLY this wrapper and its ``_dispatch_site_unclaim`` twin, never the raw
+    ``claim_pending`` and ``unclaim``: a
     forgotten namespace argument would claim in one dir and no-op-unclaim
     against the other, leaving a marker that suppresses every future emit for
     that task with no journal entry to show for it. The wrapper makes that
@@ -773,28 +776,20 @@ def _claim_dispatch_site(team_name: str, task_id: str) -> bool:
         namespace=DISPATCH_SITE_MARKER_NAMESPACE,
         recorded=lambda: any(
             str(row.get("task_id")) == str(task_id)
+            and str(row.get("team", team_name)).lower() == team_name.lower()
             for row in read_events("dispatch_site")
         ),
     )
 
 
-def _dispatch_site_done(team_name: str, task_id: str) -> None:
-    """Mark the claim's row as written, so that the claim is never taken over."""
-    mark_done(
-        team_name,
-        task_id,
-        _DISPATCH_SITE_MARKER_KEY,
-        namespace=DISPATCH_SITE_MARKER_NAMESPACE,
-    )
-
-
-def _dispatch_site_unclaim(team_name: str, task_id: str) -> None:
+def _dispatch_site_unclaim(team_name: str, task_id: str, claim: int) -> None:
     """Compensating rollback for a claim whose journal write failed.
 
     Hard-bound twin of ``_claim_dispatch_site`` — same namespace
     constant, same fixed key, same default root — so the claim and the
     rollback can never derive divergent paths. Without it an optimistic claim
     whose write then failed would permanently suppress that task's site.
+    The marker goes before its lock does, so nobody can take it over in between.
     """
     unclaim(
         team_name,
@@ -802,6 +797,8 @@ def _dispatch_site_unclaim(team_name: str, task_id: str) -> None:
         _DISPATCH_SITE_MARKER_KEY,
         namespace=DISPATCH_SITE_MARKER_NAMESPACE,
     )
+    if claim >= 0:
+        os.close(claim)
 
 
 def _dispatch_site_variety(tool_input: dict, task: dict) -> dict:
@@ -855,18 +852,19 @@ def _emit_dispatch_site(
     dispatch's stamp. Returns what is wrong with the stamp of a site it recorded
     for the lead, otherwise "".
 
-    TWO WITNESSES AND A FALLBACK, one ladder and one marker:
+    THREE WITNESSES, one ladder and one marker:
 
       * The owner write (``spawned=False``): a TaskUpdate naming an ``owner``
         who is already a member. This is how a reused teammate gets work.
       * The claim, from the same caller: a write that sets ``in_progress`` and
         names no owner stands for the owner on disk. It records a dispatch that
-        both witnesses missed, for example when the spawn's append failed.
+        the other two missed, for example when the spawn's append failed.
       * The spawn (``spawned=True``, from ``_record_spawned_dispatches``). The
         owner is written before the spawn, when the name is not a member yet
         and cannot be recognised, so a first dispatch is recorded here. The
         caller has read the type from the ``Agent`` call and proved both
-        specialist and not exempt, so steps (4) and (6) do not look it up.
+        specialist and not teachback-exempt, so step (4) and the first
+        check of step (6) do not look it up.
 
     Both come from one stream, so the distribution and the site count can
     never be sourced over different populations.
@@ -891,7 +889,7 @@ def _emit_dispatch_site(
         discriminator — membership depends on the TEACHBACK subject
         convention. A gate whose subject loses that marker is counted as a
         site.
-      * Everything failing a leg of both witnesses — owner absent, owner not
+      * Everything failing a leg of every witness — owner absent, owner not
         a pact specialist, teachback-exempt owner, a blocker or algedonic
         signal task — plus
         writes whose emit preconditions fail (a non-canonical journal
@@ -1010,13 +1008,14 @@ def _emit_dispatch_site(
         if is_self_complete_exempt({**task, "owner": owner}, member_team):
             return ""
         # (7) O_EXCL dedup claim on (team, task_id).
-        if not _claim_dispatch_site(team_name, task_id):
+        claim = _claim_dispatch_site(team_name, task_id)
+        if claim is None:
             return ""
         # (8) We OWN the marker from here, so ANY failure below must roll it
         #     back — otherwise the claim is poisoned and this task's site is
         #     suppressed forever with no journal entry to show for it.
         try:
-            fields: dict = {"task_id": str(task_id)}
+            fields: dict = {"task_id": str(task_id), "team": team_name}
             variety = _dispatch_site_variety(tool_input, task)
             if variety:
                 fields["variety"] = variety
@@ -1028,9 +1027,9 @@ def _emit_dispatch_site(
         except Exception:
             written = False
         if not written:
-            _dispatch_site_unclaim(team_name, task_id)
+            _dispatch_site_unclaim(team_name, task_id, claim)
             return ""
-        _dispatch_site_done(team_name, task_id)
+        mark_done(claim)
         # (9) The recorded site's stamp. The marker makes this once per task.
         if _is_non_lead_frame(input_data):
             return ""
@@ -1048,21 +1047,21 @@ def _recorded_stamp_problem(tool_input: dict, task: dict) -> str:
     schema_problem = _validate_variety_schema(stamp)
     if schema_problem is None:
         return ""
-    if stamp:
-        if schema_problem == _NO_RESOLVABLE_TOTAL:
-            return "its metadata.variety stamp resolves to no total"
+    if stamp and schema_problem != _NO_RESOLVABLE_TOTAL:
         return f"its metadata.variety stamp is not valid: {schema_problem}"
     metadata: dict = {}
     for source in (task.get("metadata"), tool_input.get("metadata")):
         if isinstance(source, dict):
             metadata.update(source)
-    if metadata.get("variety") not in (None, {}):
+    if not stamp and metadata.get("variety") not in (None, {}):
         return "its metadata.variety is not an object"
     if resolve_variety_total({}, metadata) is not None:
         return (
-            "it carries only metadata.variety_score, which the wiring gate "
+            "its total is only in metadata.variety_score, which the wiring gate "
             "accepts and the dispatch record does not read"
         )
+    if stamp:
+        return "its metadata.variety stamp resolves to no total"
     return "it carries no metadata.variety stamp"
 
 
@@ -1072,26 +1071,24 @@ _ADVISORY_TASKS_MAX = 20
 
 
 def _recorded_dispatch_advisory(
-    input_data: dict, owner: str, problems: list[tuple[str, str, str]]
+    owner: str, problems: list[tuple[str, object, str]]
 ) -> list[tuple[str, str]]:
     """The one advisory for this event's recorded dispatches, given their
     (task id, subject, problem); empty when there is nothing to say.
 
-    It follows the ordering gate's mode: silent in shadow, and in warn silent
-    for a write that gate has just warned about. The gate's own check answers
-    the second, so the two cannot disagree on which writes it covers.
+    It is silent in the ordering gate's shadow mode. In warn that gate can have
+    reported the same write; this hook cannot know whether it did, because the
+    owner may have joined between the two hooks, so it reports as well.
     """
     if not problems:
         return []
     import handoff_ordering_gate as ordering_gate
 
-    mode = ordering_gate.DISPATCH_VARIETY_MODE
-    if mode == "shadow":
-        return []
-    if mode == "warn" and ordering_gate._evaluate_dispatch_variety(input_data):
+    if ordering_gate.DISPATCH_VARIETY_MODE == "shadow":
         return []
     by_problem: dict[str, list[str]] = {}
-    for task_id, subject, problem in problems[:_ADVISORY_TASKS_MAX]:
+    for task_id, raw_subject, problem in problems[:_ADVISORY_TASKS_MAX]:
+        subject = str(raw_subject)
         if len(subject) > _ADVISORY_SUBJECT_CHARS:
             subject = subject[:_ADVISORY_SUBJECT_CHARS] + "..."
         by_problem.setdefault(problem, []).append(f"Task {task_id} ({subject!r})")
@@ -1115,12 +1112,14 @@ def _dispatch_store(input_data: dict) -> str:
     ``resolve_task_dir`` gives no answer when a resumed session has both its
     old and its new team's store. Here, and only here, the team whose config
     names this session then decides; without such a config nothing is recorded.
+    It has to be the team get_team_name() gives: that one stays "" for a context
+    without a team, and no team may be guessed there.
     """
     store = resolve_task_dir()
     if store is not None:
         return store.name
     team = pact_context.identity_matched_team(input_data.get("session_id", ""))
-    if team != pact_context.get_team_name() or not team:
+    if team != pact_context.get_team_name():
         return ""
     folder = task_dir_for(team)
     return team if folder is not None and folder.is_dir() else ""
@@ -1142,7 +1141,7 @@ def _record_written_dispatch(
             tool_input = {**tool_input, "owner": task.get("owner")}
         problem = _emit_dispatch_site(input_data, team_name, task_id, tool_input, task)
         return _recorded_dispatch_advisory(
-            input_data, tool_input.get("owner", ""),
+            tool_input.get("owner", ""),
             [(task_id, task.get("subject") or "", problem)] if problem else [],
         )
     except Exception:  # noqa: BLE001 — best-effort; the write already happened
@@ -1182,7 +1181,7 @@ def _record_spawned_dispatches(input_data: dict) -> list[tuple[str, str]]:
         store = _dispatch_store(input_data)
         if not store:
             return []
-        problems: list[tuple[str, str, str]] = []
+        problems: list[tuple[str, object, str]] = []
         for task in iter_team_task_jsons(store):
             if task.get("owner") == name and _live(task):
                 task_id = _norm_id(task.get("id"))
@@ -1191,7 +1190,7 @@ def _record_spawned_dispatches(input_data: dict) -> list[tuple[str, str]]:
                 )
                 if problem:
                     problems.append((task_id, task.get("subject") or "", problem))
-        return _recorded_dispatch_advisory(input_data, name, problems)
+        return _recorded_dispatch_advisory(name, problems)
     except Exception:  # noqa: BLE001 — best-effort; the spawn already happened
         return []
 

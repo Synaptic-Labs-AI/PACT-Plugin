@@ -155,8 +155,8 @@ _REQUIRED_FIELDS_BY_TYPE: dict[str, dict[str, type]] = {
     "dispatch_variety": {"task_id": str, "variety": dict},
     # hooks/task_lifecycle_gate.py emits dispatch_site when a non-teachback,
     # non-exempt task is in a pact specialist's hands: at the Agent call that
-    # spawns its owner, or at a TaskUpdate naming an existing member as owner
-    # — one event per dispatched Task-B,
+    # spawns its owner, at a TaskUpdate naming an existing member as owner, or
+    # at a claim of such an owner's task — one event per dispatched Task-B,
     # O_EXCL-deduped on
     # (team, task_id). It is Q5's POPULATION: the event's EXISTENCE is the
     # dispatch site, and the OPTIONAL `variety` within it is that dispatch's
@@ -656,8 +656,11 @@ _OPTIONAL_FIELDS_BY_TYPE: dict[str, dict[str, type]] = {
     # an un-stamped dispatch looks like, i.e. the coverage gap itself. The
     # required registration above ("dispatch_site": {...}) is what activates
     # this optional check (same activation pattern as teachback_ack).
+    # `team` is the task store's team: one journal can hold two teams with the
+    # same task id. Rows from before the field have none.
     "dispatch_site": {
         "variety": dict,
+        "team": str,
     },
     # commands/{comPACT,orchestrate,peer-review,plan-mode,rePACT}.md write
     # variety_assessed at the Task-B stamp sites with an optional TOP-LEVEL

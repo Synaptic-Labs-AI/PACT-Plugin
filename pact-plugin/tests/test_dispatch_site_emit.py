@@ -1,8 +1,8 @@
 """dispatch_site — the hook-side emit that carries the coverage DENOMINATOR.
 
 One event per dispatched Task-B. A first dispatch is recorded at the `Agent`
-call that spawns its owner; this file covers that branch's filters and the other
-witness, the owner write — any TaskUpdate naming an existing pact-specialist
+call that spawns its owner; this file covers that branch's filters and the
+owner-write witness — any TaskUpdate naming an existing pact-specialist
 member as `owner` on a non-teachback, non-exempt task. The event's EXISTENCE is a dispatch site; the OPTIONAL `variety` within
 it is the numerator. Both terms come from one stream, which is what makes
 coverage > 1.0 structurally impossible rather than merely guarded.
@@ -41,9 +41,12 @@ Drives tlg.evaluate_lifecycle against a real on-disk team config, task store
 and O_EXCL marker root, with tlg.append_event spied to capture events — EXCEPT
 the seam-integration class at the bottom, which leaves the journal write real.
 """
+import errno
+import fcntl
 import json
 import os
 from pathlib import Path
+from unittest import mock
 
 import pytest
 
@@ -605,17 +608,44 @@ class TestDedup:
         assert len(sites(captured)) == 1, "rollback did not release the marker"
 
 
-class TestADeadClaimIsTakenOverOnce:
-    def test_the_second_process_does_not_get_it(self, env):
-        """Neither has written its row yet, so only the refreshed marker can
-        tell the second process that the first one is at work."""
-        assert tlg._claim_dispatch_site(TEAM, "42") is True
-        assert tlg._claim_dispatch_site(TEAM, "42") is False
+class TestTheClaimIsALock:
+    """Two opens of one file lock each other out within a process too, so closing
+    a claim stands for the death of the process that held it."""
+
+    def test_a_dead_claim_is_taken_over_once(self, env):
+        first = tlg._claim_dispatch_site(TEAM, "42")
+        assert first >= 0 and tlg._claim_dispatch_site(TEAM, "42") is None
+        os.close(first)
+        second = tlg._claim_dispatch_site(TEAM, "42")
+        assert second >= 0 and tlg._claim_dispatch_site(TEAM, "42") is None
+        tlg.mark_done(second)
+        assert tlg._claim_dispatch_site(TEAM, "42") is None
+
+    def test_a_claim_that_cannot_be_locked_is_never_taken_over(self, env, monkeypatch):
+        with monkeypatch.context() as no_locks:
+            no_locks.setattr("fcntl.flock", mock.Mock(side_effect=OSError(errno.ENOLCK, "")))
+            assert tlg._claim_dispatch_site(TEAM, "42") == -1
+            assert tlg._claim_dispatch_site(TEAM, "42") is None
+        assert tlg._claim_dispatch_site(TEAM, "42") is None
+
+    def test_a_marker_deleted_before_the_lock_is_not_taken_over(self, env, monkeypatch):
+        """Its recorder failed to write and gave it back; a new marker at the
+        same path can be another process's."""
+        os.close(tlg._claim_dispatch_site(TEAM, "42"))
         marker = (env / ".claude" / "teams" / TEAM
                   / tlg.DISPATCH_SITE_MARKER_NAMESPACE / "42-dispatch_site")
-        os.utime(marker, (1, 1))
-        assert tlg._claim_dispatch_site(TEAM, "42") is True
-        assert tlg._claim_dispatch_site(TEAM, "42") is False
+        real = fcntl.flock
+
+        def flock(fd, how):
+            marker.unlink()
+            real(fd, how)
+
+        with monkeypatch.context() as late:
+            late.setattr("fcntl.flock", flock)
+            assert tlg._claim_dispatch_site(TEAM, "42") is None
+        claim = tlg._claim_dispatch_site(TEAM, "42")
+        assert claim >= 0
+        os.close(claim)
 
 
 class TestAntiWidening:
