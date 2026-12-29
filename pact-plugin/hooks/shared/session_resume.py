@@ -57,8 +57,8 @@ from shared.pact_context import (
     _build_session_path,
     _is_unknown_or_missing_session,
     _read_lead_session_id,
+    generate_team_name,
     get_session_dir,
-    get_session_id,
     identity_matched_team,
     project_slug,
 )
@@ -1873,6 +1873,27 @@ def _session_ended(session_dir: str) -> bool:
         return False
 
 
+def _task_folders_of(session_dir: str, recorded_team: str) -> list[str]:
+    """Every folder under tasks/ that can hold the tasks of session_dir's
+    session: the team it recorded last, the teams its journal names (a resume
+    can move the record, so the last one is not enough; the launch in progress
+    has journaled its own team by now), the team whose config names it as lead,
+    and the two folders named for its id."""
+    session_id = Path(session_dir).name
+    folders = [recorded_team]
+    for event in read_events_from(session_dir):
+        if event.get("type") == "session_start":
+            folders.append(event.get("team"))
+        elif event.get("type") == "team_realigned":
+            folders += [event.get("from"), event.get("to")]
+    folders += [
+        identity_matched_team(session_id),
+        generate_team_name({"session_id": session_id}),
+        session_id,
+    ]
+    return list(dict.fromkeys(f for f in folders if is_safe_path_component(f)))
+
+
 def _in_flight_prompt(
     claim_dir: str,
     own_session_dir: str | None,
@@ -1884,30 +1905,38 @@ def _in_flight_prompt(
     rewrites it: for this session's own dir that is ``own_saved_team``, the
     value the caller read first. Another session's dir counts only once that
     session has ended, so a live parallel session is never read as this
-    one's predecessor. This session's own tasks can sit in the folder of that
-    team, of the team whose config names this session as lead, or of its
-    session id: each one that holds in-progress tasks is named. Another
-    session's tasks are looked up under its team. A recorded team is left out when
-    its config names a lead other than the claim dir's session: its tasks may
-    be that lead's.
+    one's predecessor. Each folder of _task_folders_of that holds in-progress
+    tasks is named. A team whose config names another lead can be this
+    session's own (after a resume into a new team, or a /clear) or that lead's,
+    and the config looks the same in both cases: it is named with a clause that
+    says so. A folder named for the session's id is never in doubt.
     """
     own = _same_dir(claim_dir, own_session_dir)
     if not own and not _session_ended(claim_dir):
         return None
     team = (own_saved_team or "") if own else _saved_team_of(claim_dir)
-    # An earlier resume can have recorded a team that another session leads. The
-    # claim dir is named for its session.
-    if (not is_safe_path_component(team)
-            or _read_lead_session_id(team) not in ("", Path(claim_dir).name)):
+    if not is_safe_path_component(team):
         team = ""
     phases = open_workflow_phases(claim_dir)
-    folders = [team, identity_matched_team(get_session_id()), get_session_id()] if own else [team]
-    held = [
-        f"{', '.join(_sanitize_prompt_field(i) for i in ids)} "
-        f"in `tasks/{_sanitize_prompt_field(folder)}/`"
-        for folder in dict.fromkeys(folders)
-        if folder and (ids := in_progress_task_ids(folder))
-    ]
+    # The claim dir is named for its session.
+    session_id = Path(claim_dir).name
+    named_for_it = (session_id, generate_team_name({"session_id": session_id}))
+    held = []
+    for folder in _task_folders_of(claim_dir, team):
+        ids = in_progress_task_ids(folder)
+        if not ids:
+            continue
+        text = (
+            f"{', '.join(_sanitize_prompt_field(i) for i in ids)} "
+            f"in `tasks/{_sanitize_prompt_field(folder)}/`"
+        )
+        if (folder not in named_for_it
+                and _read_lead_session_id(folder) not in ("", session_id)):
+            text += (
+                " (the config of that team names another session as lead: check "
+                "that these tasks are this session's before you resume them)"
+            )
+        held.append(text)
     if not phases and not held:
         return None
     phase_text = ", ".join(_sanitize_prompt_field(p) for p in phases) or "none"
