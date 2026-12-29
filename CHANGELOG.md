@@ -31,6 +31,7 @@ A specialist can be started under two spellings of its type: `pact-backend-coder
 - Secretary: a secretary started as `PACT:pact-secretary` keeps its exemptions. It is not asked for a teachback and may complete its own bookkeeping tasks.
 - First dispatches: when the lead starts a specialist, PACT records every open work task that already belongs to that name. Each task is still counted once, however often its owner is written or its teammate is restarted.
 - Cloud sessions: further work for a specialist that is already running is now recorded too. A cloud session has no team config file, so PACT looks the teammate up in its own list of the lead's spawns.
+- Starting a teammate: in a session with no team config file, the lead could be refused with "no Task assigned" although the task existed, because PACT looked in a task folder that was not there. It now also looks in the folder the session uses.
 - Missing stamp: when a recorded dispatch has no valid `metadata.variety` stamp, the lead gets one message that names the task and what to write. Nothing is blocked, and a stamp added then still counts.
 - Stamps that keep their total under `score`: the journal now records that total instead of losing it, so such a dispatch no longer looks unstamped.
 - Instructions: The protocol and command text now says when a missing variety stamp is refused and when it is only reported, counts a lead's spawn as a recorded dispatch, and gives the auditor's task its own full stamp.

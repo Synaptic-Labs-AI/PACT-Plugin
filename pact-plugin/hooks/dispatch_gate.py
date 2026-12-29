@@ -474,7 +474,8 @@ def evaluate_dispatch(
     # SOLELY from get_team_name() (the persisted SSOT that generate_team_name
     # mints as "session-<id8>"). An equality gate against the platform-ignored
     # arg would DENY a legitimately-dispatched teammate. ⑦/⑧ below resolve
-    # their team-dir reads against session_team, NEVER the caller arg, so the
+    # their reads against session_team (⑧ also against the live task store,
+    # which the resolver finds), NEVER the caller arg, so the
     # spawn-arg team_name is not a path component anywhere in this gate. The
     # empty-session_team fail-closed is RETAINED because ⑦/⑧ structurally
     # depend on session_team being a non-empty path segment. A non-lead frame
@@ -509,8 +510,14 @@ def evaluate_dispatch(
                 "name_not_unique")
 
     # ⑧ Task assignment — TaskCreate must precede Agent spawn so the
-    # teammate has work on arrival (resolved via the SSOT session team).
-    if not has_task_assigned(session_team, name):
+    # teammate has work on arrival (resolved via the SSOT session team, then
+    # the live task store). In a config-less session outside the cloud the
+    # store can be named by the session id while the team is still
+    # session-<id8>. resolve_task_dir gives another name only when
+    # tasks/<session team> does not exist, so this only adds an allow there.
+    store_dir = resolve_task_dir()
+    if not (has_task_assigned(session_team, name)
+            or (store_dir is not None and has_task_assigned(store_dir.name, name))):
         return ("DENY",
                 f"PACT dispatch_gate: no Task assigned to owner={name!r} "
                 f"in team {session_team!r}. Create Task A (teachback) + "

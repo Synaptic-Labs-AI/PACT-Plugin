@@ -28,7 +28,6 @@ from pathlib import Path
 from typing import NamedTuple
 
 import pytest
-from fixtures.roster_frames import intent
 from helpers import CHILD_PYTHON
 
 PLUGIN = Path(__file__).resolve().parent.parent
@@ -193,22 +192,10 @@ class World:
 
     def spawn(self, name=CODER, agent_type=CODER_TYPE, *, joins="before", **kw):
         """Agent: the pre hooks, the new member unless refused, the post hooks.
-        joins="after" adds the member only once the post hooks are done.
-
-        With a task store under another name than the team, dispatch_gate looks
-        for the owner's task under the team name and refuses the spawn. That is
-        not this module's subject, so there the gate is left out and the roster
-        line it writes for an allowed spawn is written here."""
-        if self.store.name == self.team.name:
-            runs = self.fire("PreToolUse", "Agent", spawn_input(name, agent_type))
-            if refused(runs):
-                return runs
-        else:
-            runs = []
-            self.calls += 1
-            with (self.team / "pact-roster.jsonl").open("a", encoding="utf-8") as roster:
-                roster.write(json.dumps(intent(
-                    f"toolu_01Synthetic{self.calls:04d}", name, agent_type)) + "\n")
+        joins="after" adds the member only once the post hooks are done."""
+        runs = self.fire("PreToolUse", "Agent", spawn_input(name, agent_type))
+        if refused(runs):
+            return runs
         if joins == "before":
             self.join(name, agent_type)
         runs += self.spawned(name, agent_type, **kw)
