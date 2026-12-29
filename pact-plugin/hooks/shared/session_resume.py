@@ -56,9 +56,10 @@ from shared.pact_context import (
     LEAD_ADDRESSES,
     _build_session_path,
     _is_unknown_or_missing_session,
+    _read_lead_session_id,
     get_session_dir,
     get_session_id,
-    get_team_name,
+    identity_matched_team,
     project_slug,
 )
 from shared.paths import get_claude_config_dir
@@ -1884,17 +1885,23 @@ def _in_flight_prompt(
     value the caller read first. Another session's dir counts only once that
     session has ended, so a live parallel session is never read as this
     one's predecessor. This session's own tasks can sit in the folder of that
-    team, of the team it has now, or of its session id: each one that holds
-    in-progress tasks is named. Another session's are looked up under its team.
+    team, of the team whose config names this session as lead, or of its
+    session id: each one that holds in-progress tasks is named. Another
+    session's tasks are looked up under its team. A recorded team is left out when
+    its config names a lead other than the claim dir's session: its tasks may
+    be that lead's.
     """
     own = _same_dir(claim_dir, own_session_dir)
     if not own and not _session_ended(claim_dir):
         return None
     team = (own_saved_team or "") if own else _saved_team_of(claim_dir)
-    if not is_safe_path_component(team):
+    # An earlier resume can have recorded a team that another session leads. The
+    # claim dir is named for its session.
+    if (not is_safe_path_component(team)
+            or _read_lead_session_id(team) not in ("", Path(claim_dir).name)):
         team = ""
     phases = open_workflow_phases(claim_dir)
-    folders = [team, get_team_name(), get_session_id()] if own else [team]
+    folders = [team, identity_matched_team(get_session_id()), get_session_id()] if own else [team]
     held = [
         f"{', '.join(_sanitize_prompt_field(i) for i in ids)} "
         f"in `tasks/{_sanitize_prompt_field(folder)}/`"

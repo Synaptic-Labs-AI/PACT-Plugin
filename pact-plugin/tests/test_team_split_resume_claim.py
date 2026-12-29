@@ -270,11 +270,12 @@ def test_only_the_own_sessions_tasks_are_read_from_a_folder_of_another_name(
     (False, NEW_SID, [OLD_SID]),
     (False, OLD_SID, [OLD_SID]),
     (True, None, [OLD_SID]),
-    (False, NEW_SID, [NEW_TEAM]),
-    (False, NEW_SID, [OLD_TEAM, NEW_TEAM]),
-    (False, NEW_SID, [OLD_TEAM, NEW_TEAM, OLD_SID]),
-], ids=["replaced-team-id-folder", "own-lead-id-folder", "cloud-id-folder", "current-team-folder",
-        "saved-and-current", "all-three"])
+    (True, None, [OLD_TEAM, OLD_SID]),
+    (False, OLD_SID, [NEW_TEAM]),
+    (False, OLD_SID, [OLD_TEAM, NEW_TEAM]),
+    (False, OLD_SID, [OLD_TEAM, NEW_TEAM, OLD_SID]),
+], ids=["replaced-team-id-folder", "own-lead-id-folder", "cloud-id-folder", "cloud-saved-and-id",
+        "current-team-folder", "saved-and-current", "all-three"])
 def test_a_resume_that_moves_the_record_names_each_own_folder_with_work(
         tmp_path, monkeypatch, cloud, live_lead, holding):
     """The launch moves the record off the saved team. The session's tasks can
@@ -292,6 +293,41 @@ def test_a_resume_that_moves_the_record_names_each_own_folder_with_work(
     assert saved_team_name(world) == (OLD_SID if cloud else NEW_TEAM), "precondition"
     named = " and ".join(f"{301 + n} in `tasks/{f}/`" for n, f in enumerate(holding))
     assert f"in-progress tasks {named}. Treat this as a resume." in context
+
+
+@pytest.mark.parametrize("own_work", [True, False], ids=["with-own-work", "without"])
+def test_a_resume_never_names_the_tasks_of_a_team_led_by_another_session(
+        tmp_path, monkeypatch, own_work):
+    """The launch records the live team, whose config names another session as
+    lead. The tasks in its folder are that session's, so the claim leaves them out."""
+    world = split_world(tmp_path, monkeypatch, saved_team=OLD_TEAM, claude_md=True,
+                        old_tasks=_DONE, live_team=NEW_TEAM, live_lead_sid=NEW_SID,
+                        foreign="foreign-cwd")
+    write_task(world.tasks / NEW_TEAM, {"id": "301", "status": "in_progress"})
+    if own_work:
+        (world.tasks / OLD_SID).mkdir()
+        write_task(world.tasks / OLD_SID, {"id": "302", "status": "in_progress"})
+    context = _run(monkeypatch, world, _frame(world, "resume"))
+    assert saved_team_name(world) == NEW_TEAM, "precondition"
+    assert _claimed_ids(context) == ({"302"} if own_work else set())
+    assert (_CLAIM in context) is own_work
+    assert f"in `tasks/{NEW_TEAM}/`" not in context
+
+
+@pytest.mark.parametrize("source, sid", [("resume", OLD_SID), ("startup", _STARTUP_SID)])
+@pytest.mark.parametrize("lead, named", [(NEW_SID, False), (OLD_SID, True), (None, True)],
+                         ids=["another-lead", "own-lead", "no-config"])
+def test_a_recorded_team_counts_unless_another_session_leads_it(
+        tmp_path, monkeypatch, source, sid, lead, named):
+    """An earlier resume recorded the live team. On the next resume, and for the
+    session that starts after this one ended, the record alone is no proof that
+    the tasks in that team's folder are this session's."""
+    world = split_world(tmp_path, monkeypatch, saved_team=NEW_TEAM, claude_md=True,
+                        live_team=NEW_TEAM if lead else None, live_lead_sid=lead)
+    (world.tasks / NEW_TEAM).mkdir(exist_ok=True)
+    write_task(world.tasks / NEW_TEAM, {"id": "301", "status": "in_progress"})
+    context = _run(monkeypatch, world, _frame(world, source, session_id=sid))
+    assert _claimed_ids(context) == ({"301"} if named else set())
 
 
 def test_a_startup_never_reports_its_own_folders_as_the_predecessors(tmp_path, monkeypatch):
