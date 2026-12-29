@@ -6767,21 +6767,13 @@ def _compare_dependency_maps(old_pairs, new_pairs, *, strict_identity: bool = Fa
                 ):
                     major = True
                     break
-            if not major and old_has_none != new_has_none:
-                if old_has_none:
-                    versionless_sources = old_dep_sources.get(None, ())
-                    versioned_sources = [
-                        source
-                        for values in new_dep_sources.values()
-                        for source in values
-                    ]
-                else:
-                    versionless_sources = new_dep_sources.get(None, ())
-                    versioned_sources = [
-                        source
-                        for values in old_dep_sources.values()
-                        for source in values
-                    ]
+            if not major and old_has_none and not new_has_none:
+                versionless_sources = old_dep_sources.get(None, ())
+                versioned_sources = [
+                    source
+                    for values in new_dep_sources.values()
+                    for source in values
+                ]
                 if not _source_sets_match(
                     versionless_sources, versioned_sources
                 ):
@@ -8401,7 +8393,11 @@ def _parse_yarn_content(text: str):
             integrity_match = re.match(r"^integrity\s+(.+)$", stripped)
             checksum_match = re.match(r"^checksum\s*:\s*(.+)$", stripped)
             hash_match = integrity_match or checksum_match
-            value = hash_match.group(1).strip().strip("'\"") if hash_match else ""
+            value = (
+                _strip_pnpm_quotes(hash_match.group(1))
+                if hash_match
+                else ""
+            )
             if not value:
                 bad = True
             else:
@@ -8430,10 +8426,10 @@ def _parse_yarn_content(text: str):
 def _strip_pnpm_quotes(text: str) -> str:
     value = text.strip()
     if len(value) >= 2 and value[0] in ("'", '"') and value[-1] == value[0]:
-        inner = value[1:-1].strip()
+        inner = value[1:-1]
         if value[0] == '"':
             if _pnpm_double_quoted_escapes_ok(inner):
-                inner = _pnpm_unescape_double_quoted(inner).strip()
+                inner = _pnpm_unescape_double_quoted(inner)
             value = inner
         else:
             value = inner.replace("''", "'")
@@ -9399,7 +9395,7 @@ def _pnpm_map_entry_ok(stripped: str, *, allow_flow: bool = False) -> bool:
 
 
 def _pnpm_meta_scalar_text(raw: str) -> str:
-    return _strip_pnpm_quotes(raw.strip()).strip()
+    return _strip_pnpm_quotes(raw)
 
 
 def _pnpm_flow_map_raw_entries(raw: str):
@@ -9913,13 +9909,13 @@ def _pnpm_resolution_balance_ok(inner: str) -> bool:
                 balanced.append((index, end))
             index = end
             continue
-        if (
-            char == "#"
-            and not stack
-            and index > 0
-            and text[index - 1] == " "
-        ):
-            break
+        if char == "#" and index > 0:
+            if text[index - 1] == " ":
+                if stack:
+                    return False
+                break
+            if stack and text[index - 1] in ("{", "[", ","):
+                return False
         if char in "{[":
             if not stack:
                 flow_start = index
@@ -10290,7 +10286,7 @@ def _parse_pnpm_content(text: str):
                 if key == "snapshots":
                     saw_snapshots = True
                 if key == "lockfileversion":
-                    clean_version = value.strip().strip("'\"")
+                    clean_version = _strip_pnpm_quotes(value)
                     major_match = re.match(r"^(?:v)?(\d+)", clean_version)
                     if major_match is None:
                         bad = True
@@ -10806,11 +10802,11 @@ def _parse_pnpm_content(text: str):
                     continue
                 child_key = match.group(1).strip().lower()
                 child_value = match.group(3).strip()
-                plain_value = child_value.strip("'\"").strip()
+                plain_value = _strip_pnpm_quotes(child_value)
                 if (
                     child_key not in ("hash", "path")
                     or child_value.startswith(("{", "["))
-                    or not plain_value
+                    or not plain_value.strip()
                 ):
                     bad = True
                     continue
@@ -10842,12 +10838,12 @@ def _parse_pnpm_content(text: str):
                 bad = True
                 continue
             scalar_value = match.group(3).strip()
-            scalar_key = _strip_pnpm_quotes(match.group(1)).strip()
-            scalar_plain = scalar_value.strip("'\"").strip()
+            scalar_key = _strip_pnpm_quotes(match.group(1))
+            scalar_plain = _strip_pnpm_quotes(scalar_value)
             if (
-                not scalar_key
+                not scalar_key.strip()
                 or scalar_value.startswith(("{", "["))
-                or not scalar_plain
+                or not scalar_plain.strip()
             ):
                 bad = True
             elif scalar_key in patched_table:
@@ -12028,8 +12024,8 @@ def _parse_pnpm_workspace_content(text: str):
                 nonlocal_bad[0] = True
                 continue
             if isinstance(raw_entry, str):
-                path = raw_entry.strip()
-                if not path:
+                path = raw_entry
+                if not path.strip():
                     nonlocal_bad[0] = True
                     continue
                 table[patch_key] = {"hash": "", "path": path}
@@ -12052,7 +12048,7 @@ def _parse_pnpm_workspace_content(text: str):
                 ):
                     nonlocal_bad[0] = True
                     continue
-                fields[norm] = child_value.strip()
+                fields[norm] = child_value
             if "path" not in fields:
                 nonlocal_bad[0] = True
                 continue
@@ -14145,9 +14141,19 @@ def cmd_job(ctx: Context, args):
         and isinstance(args.item, str)
         and args.item.strip().startswith("pr:")
     ):
-        raise UsageError(
-            "--opens-pr cannot be used with a pr: item; a PR-attached job opens no new PR"
+        early_root = ctx.state_root()
+        existing_pr_item = next(
+            (
+                job
+                for job in open_jobs(read_ledger(early_root))
+                if job.get("item_key") == args.item
+            ),
+            None,
         )
+        if existing_pr_item is None:
+            raise UsageError(
+                "--opens-pr cannot be used with a pr: item; a PR-attached job opens no new PR"
+            )
     provided_base = None
     if args.base is not None:
         candidate = args.base.strip() if isinstance(args.base, str) else ""

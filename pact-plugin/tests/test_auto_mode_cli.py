@@ -6680,3 +6680,268 @@ class TestRound59RemediationCli:
         proc, payload = h.run("heartbeat", "--token", token)
         assert proc.returncode == 0, (proc.stdout, proc.stderr)
         assert lock_file.exists()
+
+
+class TestRound60BaseCli:
+    def _fixture(self, tmp_path):
+        repo, main_sha = _setup_repo(
+            tmp_path,
+            _policy_text(open_pr_cap=2, motions='["bugs", "backlog"]'),
+        )
+        h = Harness(tmp_path, repo, _state(main_sha))
+        token, _ = _begin(h)
+        return h, token
+
+    def test_round60_new60_1_pr_item_create_vs_update_ordering(self, tmp_path):
+        h, token = self._fixture(tmp_path)
+        create_detail = (
+            "--opens-pr cannot be used with a pr: item; "
+            "a PR-attached job opens no new PR"
+        )
+        update_detail = (
+            "--opens-pr cannot be used when updating a PR-attached job; "
+            "a PR-attached job opens no new PR"
+        )
+        before = h.ledger_rows()
+        for argv, policy_ref, label in (
+            (
+                (
+                    "job",
+                    "--token",
+                    token,
+                    "--item",
+                    "pr:5",
+                    "--motion",
+                    "backlog",
+                    "--title",
+                    "X",
+                    "--opens-pr",
+                ),
+                "main",
+                "valid",
+            ),
+            (
+                (
+                    "job",
+                    "--token",
+                    token,
+                    "--item",
+                    "pr:5",
+                    "--motion",
+                    "backlog",
+                    "--title",
+                    "X",
+                    "--opens-pr",
+                ),
+                "no-such-ref",
+                "bogus policy",
+            ),
+            (
+                (
+                    "job",
+                    "--token",
+                    "wrong-token-123",
+                    "--item",
+                    "pr:5",
+                    "--motion",
+                    "backlog",
+                    "--title",
+                    "X",
+                    "--opens-pr",
+                ),
+                "main",
+                "wrong token",
+            ),
+        ):
+            proc, payload = h.run(*argv, policy_ref=policy_ref)
+            assert proc.returncode == 2, (label, proc.stdout, proc.stderr)
+            assert payload == {
+                "error": "usage",
+                "detail": create_detail,
+            }, (label, payload)
+        assert h.ledger_rows() == before
+
+        proc, payload = h.run(
+            "job",
+            "--token",
+            token,
+            "--item",
+            "pr:8",
+            "--motion",
+            "backlog",
+            "--title",
+            "PR 8",
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+
+        proc, payload = h.run(
+            "job",
+            "--token",
+            "wrong-token-123",
+            "--item",
+            "pr:8",
+            "--opens-pr",
+        )
+        assert proc.returncode == 1, (proc.stdout, proc.stderr)
+        assert payload["reasons"] == ["lease_lost"], payload
+
+        proc, payload = h.run(
+            "job",
+            "--token",
+            token,
+            "--item",
+            "pr:8",
+            "--opens-pr",
+            policy_ref="no-such-ref",
+        )
+        assert proc.returncode == 3, (proc.stdout, proc.stderr)
+        assert payload["error"] == "policy_unreadable", payload
+
+        proc, payload = h.run(
+            "job", "--token", token, "--item", "pr:8", "--opens-pr"
+        )
+        assert proc.returncode == 2, (proc.stdout, proc.stderr)
+        assert payload == {
+            "error": "usage",
+            "detail": update_detail,
+        }, payload
+
+        proc, payload = h.run(
+            "job",
+            "--token",
+            token,
+            "--item",
+            "issue:5",
+            "--motion",
+            "backlog",
+            "--title",
+            "Rec",
+            "--pr",
+            "5",
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        proc, payload = h.run(
+            "job", "--token", token, "--item", "issue:5", "--opens-pr"
+        )
+        assert proc.returncode == 2, (proc.stdout, proc.stderr)
+        assert payload == {
+            "error": "usage",
+            "detail": update_detail,
+        }, payload
+
+        proc, payload = h.run(
+            "job",
+            "--token",
+            token,
+            "--item",
+            "issue:1",
+            "--motion",
+            "bugs",
+            "--title",
+            "Fix",
+            "--opens-pr",
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert payload["opens_pr"] is True, payload
+
+
+class TestRound60RemediationCli:
+    def _fixture(self, tmp_path, motions='["bugs", "backlog"]'):
+        policy = _policy_text(open_pr_cap=2, motions=motions)
+        repo, main_sha = _setup_repo(tmp_path, policy)
+        h = Harness(tmp_path, repo, _state(main_sha))
+        return h
+
+    def test_round60_new60_1_pr_keyed_update_ordering_and_detail(self, tmp_path):
+        update_detail = (
+            "--opens-pr cannot be used when updating a PR-attached job; "
+            "a PR-attached job opens no new PR"
+        )
+        create_detail = (
+            "--opens-pr cannot be used with a pr: item; "
+            "a PR-attached job opens no new PR"
+        )
+        h = self._fixture(tmp_path)
+        token, _ = _begin(h)
+        proc, created = h.run(
+            "job", "--token", token, "--item", "pr:5", "--motion",
+            "backlog", "--title", "PR 5",
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert created["opens_pr"] is False
+        before = h.ledger_rows()
+
+        # Wrong token on an existing pr:-keyed update reaches the lease check.
+        proc, payload = h.run(
+            "job", "--token", "wrong-token-123", "--item", "pr:5",
+            "--opens-pr",
+        )
+        assert proc.returncode == 1, (proc.stdout, proc.stderr)
+        assert payload["reasons"] == ["lease_lost"], payload
+        assert h.ledger_rows() == before
+
+        # Bogus policy ref on an existing pr:-keyed update fails policy load.
+        proc, payload = h.run(
+            "job", "--token", token, "--item", "pr:5", "--opens-pr",
+            policy_ref="does-not-exist",
+        )
+        assert proc.returncode == 3, (proc.stdout, proc.stderr)
+        assert payload["error"] == "policy_unreadable", payload
+        assert h.ledger_rows() == before
+
+        # Valid token reaches the update-path rejection detail.
+        proc, payload = h.run(
+            "job", "--token", token, "--item", "pr:5", "--opens-pr"
+        )
+        assert proc.returncode == 2, (proc.stdout, proc.stderr)
+        assert payload["error"] == "usage", payload
+        assert payload["detail"] == update_detail, payload
+        assert h.ledger_rows() == before
+
+        # Create path keeps exit 2 create detail before policy loading.
+        h_create = self._fixture(tmp_path / "create")
+        token_create, _ = _begin(h_create)
+        proc, payload = h_create.run(
+            "job", "--token", token_create, "--item", "pr:5", "--motion",
+            "backlog", "--title", "X", "--opens-pr",
+            policy_ref="does-not-exist",
+        )
+        assert proc.returncode == 2, (proc.stdout, proc.stderr)
+        assert payload["error"] == "usage", payload
+        assert payload["detail"] == create_detail, payload
+        assert not any(
+            row.get("event") == "job" for row in h_create.ledger_rows()
+        )
+        proc, created = h_create.run(
+            "job", "--token", token_create, "--item", "issue:1", "--motion",
+            "bugs", "--title", "Okay", "--opens-pr",
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert created["opens_pr"] is True, created
+
+        # Recorded-pr update rejection is unchanged.
+        h_recorded = self._fixture(tmp_path / "recorded")
+        h_recorded.state_dir.mkdir(parents=True, exist_ok=True)
+        row = {
+            "v": 1,
+            "event": "job",
+            "at": "2026-12-26T06:00:00Z",
+            "job_id": "j1",
+            "item_key": "issue:1",
+            "motion": "bugs",
+            "title": "T",
+            "opens_pr": False,
+            "stage": "implemented",
+            "pr": 5,
+        }
+        (h_recorded.state_dir / "ledger.jsonl").write_text(
+            json.dumps(row) + "\n", encoding="utf-8"
+        )
+        token_recorded, _ = _begin(h_recorded)
+        proc, payload = h_recorded.run(
+            "job", "--token", token_recorded, "--item", "issue:1",
+            "--opens-pr",
+        )
+        assert proc.returncode == 2, (proc.stdout, proc.stderr)
+        assert payload["error"] == "usage", payload
+        assert payload["detail"] == update_detail, payload

@@ -35119,7 +35119,6 @@ class TestRound57Remediation:
             field_header("[x]"),
             block_child("{a: 1}"),
             block_child("[x] # c"),
-            importer_entry("[x] # c"),
             importer_block("[x] # c"),
             field_header("{a: [b]}"),
         ):
@@ -35127,6 +35126,12 @@ class TestRound57Remediation:
             assert self._classify(
                 "pnpm-lock.yaml", good_doc, good_doc
             ) == [], good_doc
+        # A # comment nested inside an importer-entry flow map fails closed.
+        nested_comment_doc = importer_entry("[x] # c")
+        assert auto_mode._parse_pnpm_content(nested_comment_doc)[1] is True
+        assert self._classify(
+            "pnpm-lock.yaml", nested_comment_doc, nested_comment_doc
+        ) == ["unclassified"]
 
     def test_round57_read_ledger_shared_lock_and_mode(self, tmp_path):
         missing = tmp_path / "missing"
@@ -35919,7 +35924,6 @@ class TestRound58Remediation:
         good_values = (
             "'a': {b: 1}",
             "'a': [x]",
-            "[x] # c",
             "[x]",
             '"a": 1',
             "'a': 1",
@@ -35994,6 +35998,25 @@ class TestRound58Remediation:
                 assert self._classify(
                     "pnpm-lock.yaml", doc, doc
                 ) == [], (label, value)
+
+        # A # comment nested inside a flow map fails closed; a depth-0
+        # comment after a flow value stays clean.
+        for label, build in builders:
+            doc = build("[x] # c")
+            if label in (
+                "packages-flow-value",
+                "snapshots-flow-value",
+                "importer-entry",
+            ):
+                assert auto_mode._parse_pnpm_content(doc)[1] is True, label
+                assert self._classify(
+                    "pnpm-lock.yaml", doc, doc
+                ) == ["unclassified"], label
+            else:
+                assert auto_mode._parse_pnpm_content(doc)[1] is False, label
+                assert self._classify(
+                    "pnpm-lock.yaml", doc, doc
+                ) == [], label
 
         # Round42/43 flow-map controls stay clean.
         for resolution in (
@@ -36725,9 +36748,6 @@ class TestRound59Remediation:
             "a: [x], b: {c: 1}",
             "'a': [x],\t'b': 2",
             "'a': {b: 1}, 'b': 2",
-            "'a': # c",
-            "'a': {b: 1} # c",
-            "[x] # c",
             '"a:b": 1, "a:c": 2',
             "'a:b': 1, 'a:c': 2",
         )
@@ -36795,9 +36815,36 @@ class TestRound59Remediation:
                     "pnpm-lock.yaml", doc, doc
                 ) == [], (label, value)
 
-        # A field-header flow-map value (or a flow-map value) with a trailing
-        # # comment fails closed as unclassified; block/importer contexts and
-        # the balance helper keep it clean.
+        # A # comment nested inside a flow map fails closed; depth-0
+        # comments after a flow value stay clean.
+        for label, build in builders:
+            for value in ("'a': # c", "[x] # c", "'a': {b: 1} # c"):
+                doc = build(value)
+                if label in (
+                    "packages-flow-value",
+                    "snapshots-flow-value",
+                    "importer-entry",
+                ):
+                    assert auto_mode._parse_pnpm_content(doc)[1] is True, (
+                        label,
+                        value,
+                    )
+                    assert self._classify(
+                        "pnpm-lock.yaml", doc, doc
+                    ) == ["unclassified"], (label, value)
+                else:
+                    assert auto_mode._parse_pnpm_content(doc)[1] is False, (
+                        label,
+                        value,
+                    )
+                    assert self._classify(
+                        "pnpm-lock.yaml", doc, doc
+                    ) == [], (label, value)
+
+        # A field-header flow-map value (or a flow-map value), or an
+        # importer-entry flow map, with a nested trailing # comment fails
+        # closed as unclassified; block/importer-block contexts and the
+        # balance helper keep it clean.
         for label, build in builders:
             doc = build("{a: 1} # c")
             if label in (
@@ -36805,6 +36852,7 @@ class TestRound59Remediation:
                 "snapshots-field-header",
                 "packages-flow-value",
                 "snapshots-flow-value",
+                "importer-entry",
             ):
                 assert auto_mode._parse_pnpm_content(doc)[1] is True, label
                 assert self._classify(
@@ -37043,3 +37091,694 @@ class TestRound59Remediation:
         for doc in (entry(""), header("")):
             assert auto_mode._parse_pnpm_content(doc)[1] is False, doc
             assert self._classify("pnpm-lock.yaml", doc, doc) == [], doc
+
+
+class TestRound60Base:
+    def _classify(self, path, old, new):
+        return auto_mode.classify_boundary(
+            _content_facts(path, old, new), _policy()
+        )
+
+    def _lock(self, body):
+        return "lockfileVersion: '9.0'\n" + body
+
+    def test_round60_cold60_b1_quote_normalization_preserves_identity(self):
+        assert (
+            auto_mode._strip_pnpm_quotes("'patches/foo.patch '")
+            == "patches/foo.patch "
+        )
+        assert auto_mode._strip_pnpm_quotes('" /tmp/a "') == " /tmp/a "
+        assert (
+            auto_mode._strip_pnpm_quotes("'patches/foo.patch'")
+            == "patches/foo.patch"
+        )
+        assert (
+            auto_mode._strip_pnpm_quotes('"patches/foo.patch"')
+            == "patches/foo.patch"
+        )
+        assert (
+            auto_mode._strip_pnpm_quotes("patches/foo.patch'")
+            == "patches/foo.patch'"
+        )
+        assert (
+            auto_mode._strip_pnpm_quotes("'patches/foo.patch")
+            == "'patches/foo.patch"
+        )
+        assert auto_mode._pnpm_meta_scalar_text("'true '") == "true "
+
+        ws_scalar_old = (
+            "packages:\n  - 'packages/*'\npatchedDependencies:\n"
+            "  foo@1.0.0: 'patches/foo.patch'\n"
+        )
+        ws_scalar_bad = (
+            "packages:\n  - 'packages/*'\npatchedDependencies:\n"
+            "  foo@1.0.0: 'patches/foo.patch '\n",
+            "packages:\n  - 'packages/*'\npatchedDependencies:\n"
+            "  foo@1.0.0: patches/foo.patch'\n",
+        )
+        for new in ws_scalar_bad:
+            assert self._classify(
+                "pnpm-workspace.yaml", ws_scalar_old, new
+            ) == ["major_updates"], new
+        ws_block_old = (
+            "packages:\n  - 'packages/*'\npatchedDependencies:\n"
+            "  foo@1.0.0:\n    path: patches/foo.patch\n    hash: abc\n"
+        )
+        for new in (
+            ws_block_old.replace(
+                "path: patches/foo.patch", "path: 'patches/foo.patch '"
+            ),
+            ws_block_old.replace(
+                "path: patches/foo.patch", "path: patches/foo.patch'"
+            ),
+            ws_block_old.replace("hash: abc", "hash: 'abc '"),
+        ):
+            assert self._classify(
+                "pnpm-workspace.yaml", ws_block_old, new
+            ) == ["major_updates"], new
+
+        lock_base = self._lock("packages:\n  foo@1.0.0: {}\n")
+        lock_block_old = lock_base + (
+            "patchedDependencies:\n  foo@1.0.0:\n"
+            "    hash: abc\n    path: patches/foo.patch\n"
+        )
+        for new in (
+            lock_block_old.replace(
+                "path: patches/foo.patch", "path: 'patches/foo.patch '"
+            ),
+            lock_block_old.replace(
+                "path: patches/foo.patch", "path: patches/foo.patch'"
+            ),
+            lock_block_old.replace("hash: abc", "hash: abc'"),
+            lock_block_old.replace("hash: abc", "hash: 'abc '"),
+        ):
+            assert self._classify(
+                "pnpm-lock.yaml", lock_block_old, new
+            ) == ["major_updates"], new
+        lock_scalar_old = lock_base + (
+            "patchedDependencies:\n  foo@1.0.0: patches/foo.patch\n"
+        )
+        for new in (
+            lock_scalar_old.replace(
+                "foo@1.0.0: patches/foo.patch",
+                "foo@1.0.0: 'patches/foo.patch '",
+            ),
+            lock_scalar_old.replace(
+                "foo@1.0.0: patches/foo.patch",
+                "foo@1.0.0: patches/foo.patch'",
+            ),
+        ):
+            assert self._classify(
+                "pnpm-lock.yaml", lock_scalar_old, new
+            ) == ["major_updates"], new
+        settings_old = lock_base + "settings:\n  storeDir: '/tmp/a'\n"
+        assert self._classify(
+            "pnpm-lock.yaml",
+            settings_old,
+            lock_base + "settings:\n  storeDir: '/tmp/a '\n",
+        ) == ["major_updates"]
+        assert self._classify(
+            "pnpm-lock.yaml",
+            settings_old,
+            lock_base + "settings:\n  storeDir: /tmp/a'\n",
+        ) == ["major_updates"]
+        assert self._classify(
+            "pnpm-lock.yaml",
+            lock_base,
+            "lockfileVersion: '9.0 '\npackages:\n  foo@1.0.0: {}\n",
+        ) == ["major_updates"]
+        assert self._classify(
+            "pnpm-lock.yaml",
+            lock_base,
+            "lockfileVersion: 9.0'\npackages:\n  foo@1.0.0: {}\n",
+        ) == ["major_updates"]
+        yarn_old = (
+            'foo@1.0.0:\n  version "1.0.0"\n'
+            '  resolved "https://registry.example/foo"\n'
+            "  integrity sha512-abc\n"
+        )
+        for new in (
+            yarn_old.replace(
+                "integrity sha512-abc", "integrity 'sha512-abc '"
+            ),
+            yarn_old.replace(
+                "integrity sha512-abc", "integrity sha512-abc'"
+            ),
+        ):
+            assert self._classify(
+                "yarn.lock", yarn_old, new
+            ) == ["major_updates"], new
+
+        # Normal matched-quote and plain controls stay clean.
+        for path, old, new in (
+            (
+                "pnpm-workspace.yaml",
+                ws_scalar_old,
+                ws_scalar_old.replace(
+                    "'patches/foo.patch'", '"patches/foo.patch"'
+                ),
+            ),
+            (
+                "pnpm-workspace.yaml",
+                ws_scalar_old,
+                "packages:\n  - 'packages/*'\npatchedDependencies:\n"
+                "  foo@1.0.0: patches/foo.patch\n",
+            ),
+            (
+                "pnpm-lock.yaml",
+                lock_block_old,
+                lock_block_old.replace(
+                    "path: patches/foo.patch",
+                    'path: "patches/foo.patch"',
+                ),
+            ),
+            (
+                "pnpm-lock.yaml",
+                lock_scalar_old,
+                lock_scalar_old.replace(
+                    "foo@1.0.0: patches/foo.patch",
+                    "foo@1.0.0: 'patches/foo.patch'",
+                ),
+            ),
+            (
+                "pnpm-lock.yaml",
+                settings_old,
+                lock_base + 'settings:\n  storeDir: "/tmp/a"\n',
+            ),
+            (
+                "pnpm-lock.yaml",
+                lock_base,
+                'lockfileVersion: "9.0"\npackages:\n  foo@1.0.0: {}\n',
+            ),
+            (
+                "yarn.lock",
+                yarn_old,
+                yarn_old.replace(
+                    "integrity sha512-abc", "integrity 'sha512-abc'"
+                ),
+            ),
+        ):
+            assert self._classify(path, old, new) == [], (path, new)
+
+    def test_round60_f60_1_nested_flow_comments_fail_closed(self):
+        def field(value, section="packages"):
+            return self._lock(
+                f"{section}:\n  foo@1.0.0:\n    dependenciesMeta: {value}\n"
+            )
+
+        def flow_direct(value):
+            return self._lock(
+                "packages:\n  foo@1.0.0:\n"
+                f"    dependenciesMeta: {{bar: {value}}}\n"
+            )
+
+        def flow_nested(value):
+            return self._lock(
+                "packages:\n  foo@1.0.0:\n"
+                f"    dependenciesMeta: {{bar: {{injected: {value}}}}}\n"
+            )
+
+        def imp_entry_raw(value):
+            return self._lock(
+                "importers:\n  .:\n    dependencies:\n      foo:\n"
+                "        specifier: ^1.0.0\n        version: 1.0.0\n"
+                "    dependenciesMeta:\n"
+                f"      foo: {value}\n"
+                "packages:\n  foo@1.0.0: {}\n"
+            )
+
+        def imp_header(value):
+            return self._lock(
+                "importers:\n  .:\n    dependencies:\n      foo:\n"
+                "        specifier: ^1.0.0\n        version: 1.0.0\n"
+                f"    dependenciesMeta: {value}\n"
+                "packages:\n  foo@1.0.0: {}\n"
+            )
+
+        def block_child(value, section="packages"):
+            return self._lock(
+                f"{section}:\n  foo@1.0.0:\n    dependenciesMeta:\n"
+                f"      bar:\n        injected: {value}\n"
+            )
+
+        def imp_block(value):
+            return self._lock(
+                "importers:\n  .:\n    dependencies:\n      foo:\n"
+                "        specifier: ^1.0.0\n        version: 1.0.0\n"
+                "    dependenciesMeta:\n"
+                f"      foo:\n        injected: {value}\n"
+                "packages:\n  foo@1.0.0: {}\n"
+            )
+
+        nested_docs = (
+            field("{bar: [x] # c}"),
+            field("{bar: {injected: {a: 1} # c}}"),
+            field("{bar: {injected: [x] # c}}"),
+            flow_direct("{injected: {a: 1} # c}"),
+            flow_direct("[x] # c"),
+            flow_nested("{a: 1} # c"),
+            imp_entry_raw("{injected: {a: 1} # c}"),
+            imp_entry_raw("{injected: [x] # c}"),
+            imp_header("{foo: {injected: {a: 1} # c}}"),
+            field("{bar: [x] # c}", "snapshots"),
+        )
+        for doc in nested_docs:
+            assert auto_mode._parse_pnpm_content(doc)[1] is True, doc
+            assert self._classify("pnpm-lock.yaml", doc, doc) == [
+                "unclassified"
+            ], doc
+        assert auto_mode._pnpm_resolution_balance_ok("{bar: [x] # c}") is False
+        assert (
+            auto_mode._pnpm_resolution_balance_ok("{bar: {a: 1} # c}")
+            is False
+        )
+        for flow_hash in ("[# c]", "{# c}", "[a,#c]", "{a: [# c]}"):
+            assert (
+                auto_mode._pnpm_resolution_balance_ok(flow_hash) is False
+            ), flow_hash
+        assert (
+            auto_mode._pnpm_resolution_balance_ok(
+                "{tarball: https://host/x.tgz#rev1}"
+            )
+            is True
+        )
+
+        outer_docs = (
+            field("{bar: [x]} # c"),
+            field("{bar: [x]} # c", "snapshots"),
+            self._lock(
+                "packages:\n  foo@1.0.0:\n"
+                "    resolution: {integrity: X} # c\n"
+            ),
+            self._lock(
+                "snapshots:\n  foo@1.0.0:\n"
+                "    resolution: {integrity: X} # c\n"
+            ),
+            imp_entry_raw("{injected: true} # c"),
+            imp_header("{foo: {injected: true}} # c"),
+            field("{bar: {a: 1} # c}"),
+            flow_direct("{a: 1} # c"),
+            imp_header("{foo: {a: 1} # c}"),
+        )
+        for doc in outer_docs:
+            assert auto_mode._parse_pnpm_content(doc)[1] is True, doc
+            assert self._classify("pnpm-lock.yaml", doc, doc) == [
+                "unclassified"
+            ], doc
+
+        clean_docs = (
+            block_child("{a: 1} # c"),
+            block_child("[x] # c"),
+            imp_block("{a: 1} # c"),
+            field("{bar: [x]}"),
+            imp_entry_raw("{injected: true}"),
+            imp_header("{foo: {injected: true}}"),
+        )
+        for doc in clean_docs:
+            assert auto_mode._parse_pnpm_content(doc)[1] is False, doc
+            assert self._classify("pnpm-lock.yaml", doc, doc) == [], doc
+        assert auto_mode._pnpm_resolution_balance_ok("{a: 1} # c") is True
+        assert auto_mode._pnpm_resolution_balance_ok("[x] # c") is True
+
+    def test_round60_new60_1_reject_opens_pr_update_helper(self):
+        class Args:
+            opens_pr = True
+            stage = None
+
+        with pytest.raises(auto_mode.UsageError) as exc:
+            auto_mode._reject_opens_pr_update(
+                Args(),
+                {"opens_pr": False, "pr": None, "item_key": "pr:8"},
+            )
+        assert str(exc.value) == (
+            "--opens-pr cannot be used when updating a PR-attached job; "
+            "a PR-attached job opens no new PR"
+        )
+        with pytest.raises(auto_mode.UsageError) as exc:
+            auto_mode._reject_opens_pr_update(
+                Args(),
+                {"opens_pr": False, "pr": 5, "item_key": "issue:3"},
+            )
+        assert str(exc.value) == (
+            "--opens-pr cannot be used when updating a PR-attached job; "
+            "a PR-attached job opens no new PR"
+        )
+        auto_mode._reject_opens_pr_update(Args(), None)
+
+    def test_round60_cold60_n1_compare_map_versionless_transitions(self):
+        def pairs(values, source):
+            result = auto_mode._DependencyPairs()
+            result["dep"] = list(values)
+            for value in values:
+                result.record_source("dep", value, source)
+            return result
+
+        same_old = pairs([None], "https://example.test/a.tgz")
+        same_new = pairs(["1.0.0"], "https://example.test/a.tgz")
+        assert auto_mode._compare_dependency_maps(same_old, same_new) == (
+            False,
+            False,
+        )
+        assert auto_mode._compare_dependency_maps(same_new, same_old) == (
+            True,
+            False,
+        )
+        diff_new = pairs(["1.0.0"], "https://example.test/b.tgz")
+        assert auto_mode._compare_dependency_maps(same_old, diff_new) == (
+            True,
+            False,
+        )
+        same_again = pairs([None], "https://example.test/a.tgz")
+        assert auto_mode._compare_dependency_maps(same_old, same_again) == (
+            False,
+            False,
+        )
+
+
+class TestRound60Remediation:
+    def _classify(self, path, old, new):
+        return auto_mode.classify_boundary(
+            _content_facts(path, old, new), _policy()
+        )
+
+    def test_round60_cold60_b1_pnpm_normalization_collapses(self):
+        lock_base = "lockfileVersion: '9.0'\npackages:\n  foo@1.0.0: {}\n"
+        ws_base = "packages:\n  - 'packages/*'\n"
+        yarn_base = (
+            'foo@1.0.0:\n  version "1.0.0"\n'
+            '  resolved "https://registry.example/foo"\n'
+            '  integrity sha512-abc\n'
+        )
+        changes = (
+            (
+                "lock patch scalar quoted trailing space",
+                "pnpm-lock.yaml",
+                lock_base
+                + "patchedDependencies:\n  foo@1.0.0: 'patches/foo.patch'\n",
+                lock_base
+                + "patchedDependencies:\n  foo@1.0.0: 'patches/foo.patch '\n",
+            ),
+            (
+                "lock patch scalar unquoted trailing quote",
+                "pnpm-lock.yaml",
+                lock_base
+                + "patchedDependencies:\n  foo@1.0.0: patches/foo.patch\n",
+                lock_base
+                + "patchedDependencies:\n  foo@1.0.0: patches/foo.patch'\n",
+            ),
+            (
+                "lock patch block path trailing quote",
+                "pnpm-lock.yaml",
+                lock_base
+                + "patchedDependencies:\n  foo@1.0.0:\n"
+                "    hash: abc\n    path: patches/foo.patch\n",
+                lock_base
+                + "patchedDependencies:\n  foo@1.0.0:\n"
+                "    hash: abc\n    path: patches/foo.patch'\n",
+            ),
+            (
+                "lock patch block path quoted trailing space",
+                "pnpm-lock.yaml",
+                lock_base
+                + "patchedDependencies:\n  foo@1.0.0:\n"
+                "    hash: abc\n    path: patches/foo.patch\n",
+                lock_base
+                + "patchedDependencies:\n  foo@1.0.0:\n"
+                "    hash: abc\n    path: 'patches/foo.patch '\n",
+            ),
+            (
+                "workspace patch scalar quoted trailing space",
+                "pnpm-workspace.yaml",
+                ws_base + "patchedDependencies:\n  foo@1.0.0: 'patches/foo.patch'\n",
+                ws_base
+                + "patchedDependencies:\n  foo@1.0.0: 'patches/foo.patch '\n",
+            ),
+            (
+                "workspace patch block path quoted trailing space",
+                "pnpm-workspace.yaml",
+                ws_base
+                + "patchedDependencies:\n  foo@1.0.0:\n"
+                "    hash: abc\n    path: patches/foo.patch\n",
+                ws_base
+                + "patchedDependencies:\n  foo@1.0.0:\n"
+                "    hash: abc\n    path: 'patches/foo.patch '\n",
+            ),
+            (
+                "lock settings storeDir quoted trailing space",
+                "pnpm-lock.yaml",
+                lock_base + "settings:\n  storeDir: '/tmp/a'\n",
+                lock_base + "settings:\n  storeDir: '/tmp/a '\n",
+            ),
+            (
+                "yarn integrity trailing quote",
+                "yarn.lock",
+                yarn_base,
+                yarn_base.replace("sha512-abc", "sha512-abc'"),
+            ),
+            (
+                "yarn integrity leading quote",
+                "yarn.lock",
+                yarn_base,
+                yarn_base.replace("sha512-abc", "'sha512-abc"),
+            ),
+            (
+                "lockfileVersion trailing quote",
+                "pnpm-lock.yaml",
+                "lockfileVersion: 9.0\npackages:\n  foo@1.0.0: {}\n",
+                "lockfileVersion: 9.0'\npackages:\n  foo@1.0.0: {}\n",
+            ),
+        )
+        for label, path, old, new in changes:
+            classes = self._classify(path, old, new)
+            assert classes != [], (label, classes)
+            assert "major_updates" in classes or "unclassified" in classes, (
+                label,
+                classes,
+            )
+        lock_patch_scalar_quoted = (
+            lock_base
+            + "patchedDependencies:\n  foo@1.0.0: 'patches/foo.patch'\n"
+        )
+        lock_patch_scalar_plain = (
+            lock_base + "patchedDependencies:\n  foo@1.0.0: patches/foo.patch\n"
+        )
+        lock_patch_block = (
+            lock_base
+            + "patchedDependencies:\n  foo@1.0.0:\n"
+            "    hash: abc\n    path: patches/foo.patch\n"
+        )
+        lock_patch_block_quoted = (
+            lock_base
+            + "patchedDependencies:\n  foo@1.0.0:\n"
+            "    hash: abc\n    path: 'patches/foo.patch'\n"
+        )
+        ws_patch_scalar_quoted = (
+            ws_base + "patchedDependencies:\n  foo@1.0.0: 'patches/foo.patch'\n"
+        )
+        ws_patch_scalar_plain = (
+            ws_base + "patchedDependencies:\n  foo@1.0.0: patches/foo.patch\n"
+        )
+        ws_patch_block = (
+            ws_base
+            + "patchedDependencies:\n  foo@1.0.0:\n"
+            "    hash: abc\n    path: patches/foo.patch\n"
+        )
+        ws_patch_block_quoted = (
+            ws_base
+            + "patchedDependencies:\n  foo@1.0.0:\n"
+            "    hash: abc\n    path: 'patches/foo.patch'\n"
+        )
+        lock_settings_quoted = lock_base + "settings:\n  storeDir: '/tmp/a'\n"
+        lock_settings_plain = lock_base + "settings:\n  storeDir: /tmp/a\n"
+        yarn_integrity_quoted = yarn_base.replace(
+            "sha512-abc", "'sha512-abc'"
+        )
+        lock_version_quoted = (
+            "lockfileVersion: '9.0'\npackages:\n  foo@1.0.0: {}\n"
+        )
+        lock_version_plain = (
+            "lockfileVersion: 9.0\npackages:\n  foo@1.0.0: {}\n"
+        )
+        clean_controls = (
+            ("lock patch scalar matched quotes", "pnpm-lock.yaml",
+             lock_patch_scalar_quoted, lock_patch_scalar_quoted),
+            ("lock patch scalar quote vs plain", "pnpm-lock.yaml",
+             lock_patch_scalar_quoted, lock_patch_scalar_plain),
+            ("lock patch block matched", "pnpm-lock.yaml",
+             lock_patch_block, lock_patch_block),
+            ("lock patch block quoted vs plain", "pnpm-lock.yaml",
+             lock_patch_block, lock_patch_block_quoted),
+            ("ws patch scalar matched quotes", "pnpm-workspace.yaml",
+             ws_patch_scalar_quoted, ws_patch_scalar_quoted),
+            ("ws patch scalar quote vs plain", "pnpm-workspace.yaml",
+             ws_patch_scalar_quoted, ws_patch_scalar_plain),
+            ("ws patch block matched", "pnpm-workspace.yaml",
+             ws_patch_block, ws_patch_block),
+            ("ws patch block quoted vs plain", "pnpm-workspace.yaml",
+             ws_patch_block, ws_patch_block_quoted),
+            ("lock settings matched quotes", "pnpm-lock.yaml",
+             lock_settings_quoted, lock_settings_quoted),
+            ("lock settings quote vs plain", "pnpm-lock.yaml",
+             lock_settings_quoted, lock_settings_plain),
+            ("yarn integrity matched quotes", "yarn.lock",
+             yarn_base, yarn_integrity_quoted),
+            ("lockfileVersion matched quotes", "pnpm-lock.yaml",
+             lock_version_quoted, lock_version_quoted),
+            ("lockfileVersion quote vs plain", "pnpm-lock.yaml",
+             lock_version_quoted, lock_version_plain),
+        )
+        for label, path, old, new in clean_controls:
+            assert self._classify(path, old, new) == [], label
+
+    def test_round60_f60_1_nested_flow_map_comments(self):
+        lock_head = "lockfileVersion: '9.0'\n"
+
+        def field_header(section, value):
+            return lock_head + (
+                f"{section}:\n  foo@1.0.0:\n"
+                f"    dependenciesMeta: {{bar: {value}}}\n"
+            )
+
+        def flow_value(section, value):
+            return lock_head + (
+                f"{section}:\n  foo@1.0.0:\n"
+                f"    dependenciesMeta: {{bar: {{injected: {value}}}}}\n"
+            )
+
+        def block_child(section, value):
+            return lock_head + (
+                f"{section}:\n  foo@1.0.0:\n    dependenciesMeta:\n"
+                "      bar:\n"
+                f"        injected: {value}\n"
+            )
+
+        def importer_entry(value):
+            return lock_head + (
+                "importers:\n  .:\n    dependencies:\n      foo:\n"
+                "        specifier: ^1.0.0\n        version: 1.0.0\n"
+                "    dependenciesMeta:\n"
+                f"      foo: {{injected: {value}}}\n"
+                "packages:\n  foo@1.0.0: {}\n"
+            )
+
+        def importer_header(value):
+            return lock_head + (
+                "importers:\n  .:\n    dependencies:\n      foo:\n"
+                "        specifier: ^1.0.0\n        version: 1.0.0\n"
+                f"    dependenciesMeta: {{foo: {{injected: {value}}}}}\n"
+                "packages:\n  foo@1.0.0: {}\n"
+            )
+
+        def importer_block(value):
+            return lock_head + (
+                "importers:\n  .:\n    dependencies:\n      foo:\n"
+                "        specifier: ^1.0.0\n        version: 1.0.0\n"
+                "    dependenciesMeta:\n      foo:\n"
+                f"        injected: {value}\n"
+                "packages:\n  foo@1.0.0: {}\n"
+            )
+
+        nested_shapes = (
+            "[x] # c",
+            "[x, y] # c",
+            "{a: 1} # c",
+            "{a: 1, b: 2} # c",
+            "{injected: {a: 1} # c}",
+            "{injected: [x] # c}",
+            "{a: plain # c}",
+            "{a: true # c}",
+            "{a: [x] # c}",
+            "{a: {b: 1 # c}}",
+        )
+        builders = (
+            ("packages-field-header", lambda v: field_header("packages", v)),
+            ("snapshots-field-header", lambda v: field_header("snapshots", v)),
+            ("packages-flow-value", lambda v: flow_value("packages", v)),
+            ("snapshots-flow-value", lambda v: flow_value("snapshots", v)),
+            ("importer-entry", importer_entry),
+            ("importer-header", importer_header),
+        )
+        for label, build in builders:
+            for shape in nested_shapes:
+                doc = build(shape)
+                assert auto_mode._parse_pnpm_content(doc)[1] is True, (
+                    label,
+                    shape,
+                )
+                assert self._classify("pnpm-lock.yaml", doc, doc) == [
+                    "unclassified"
+                ], (label, shape)
+
+        # {bar: {a: 1} # c} remains bad; outer comments and blocks stay as
+        # documented.
+        outer_field = lock_head + (
+            "packages:\n  foo@1.0.0:\n"
+            "    dependenciesMeta: {bar: {a: 1} # c}\n"
+        )
+        assert auto_mode._parse_pnpm_content(outer_field)[1] is True
+        assert self._classify(
+            "pnpm-lock.yaml", outer_field, outer_field
+        ) == ["unclassified"]
+        outer_comment_docs = (
+            lock_head
+            + "packages:\n  foo@1.0.0:\n"
+            "    dependenciesMeta: {bar: [x]} # c\n",
+            lock_head
+            + "snapshots:\n  foo@1.0.0:\n"
+            "    dependenciesMeta: {bar: {a: 1}} # c\n",
+            lock_head
+            + "importers:\n  .:\n    dependencies:\n      foo:\n"
+            "        specifier: ^1.0.0\n        version: 1.0.0\n"
+            "    dependenciesMeta:\n"
+            "      foo: {injected: true} # c\n"
+            "packages:\n  foo@1.0.0: {}\n",
+            lock_head
+            + "importers:\n  .:\n    dependencies:\n      foo:\n"
+            "        specifier: ^1.0.0\n        version: 1.0.0\n"
+            "    dependenciesMeta: {foo: {injected: true}} # c\n"
+            "packages:\n  foo@1.0.0: {}\n",
+        )
+        for doc in outer_comment_docs:
+            assert auto_mode._parse_pnpm_content(doc)[1] is True, doc
+            assert self._classify("pnpm-lock.yaml", doc, doc) == [
+                "unclassified"
+            ], doc
+        for doc in (
+            block_child("packages", "{a: 1} # c"),
+            block_child("snapshots", "{a: 1} # c"),
+            importer_block("{a: 1} # c"),
+        ):
+            assert auto_mode._parse_pnpm_content(doc)[1] is False, doc
+            assert self._classify("pnpm-lock.yaml", doc, doc) == [], doc
+        for text in ("[x] # c", "{a: 1} # c"):
+            assert auto_mode._pnpm_resolution_balance_ok(text) is True, text
+        for doc in (
+            field_header("packages", "[x]"),
+            flow_value("snapshots", "{a: 1}"),
+            importer_entry("{a: 1}"),
+            importer_header("{a: 1}"),
+            block_child("packages", "{a: 1}"),
+            importer_block("{a: 1}"),
+        ):
+            assert auto_mode._parse_pnpm_content(doc)[1] is False, doc
+            assert self._classify("pnpm-lock.yaml", doc, doc) == [], doc
+
+    def test_round60_n1_dead_else_branch_removed(self):
+        source = Path(auto_mode.__file__).read_text(encoding="utf-8")
+        assert (
+            "versionless_sources = new_dep_sources.get(None, ())"
+            not in source
+        )
+        # No behavioural change: representative comparison still flags a
+        # major version bump and stays clean for an unchanged map.
+        old = (
+            "lockfileVersion: '9.0'\npackages:\n"
+            "  foo@1.0.0:\n    resolution: {integrity: x}\n"
+        )
+        new = (
+            "lockfileVersion: '9.0'\npackages:\n"
+            "  foo@2.0.0:\n    resolution: {integrity: x}\n"
+        )
+        assert self._classify("pnpm-lock.yaml", old, old) == []
+        classes = self._classify("pnpm-lock.yaml", old, new)
+        assert "major_updates" in classes, classes

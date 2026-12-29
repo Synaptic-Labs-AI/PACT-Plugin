@@ -82,7 +82,7 @@ STEP6_STATE_SPECIFIC_SENTENCE = (
 )
 STEP6_PLAN_LITERALS = (
     "record the existing plan file's path first with the same `job` call plus "
-    '`--stage planned --plan-path "<path>"` when one can be recorded',
+    '`--stage planned --plan-path \'<path>\'` when one can be recorded',
     STEP6_STATE_SPECIFIC_SENTENCE,
     "an unanswered parked item is skipped by `select` until the owner answers, and the answered run applies that answer first (or reuses the recorded plan when the answer matches no option)",
     "park at row 1 at this checkpoint",
@@ -121,7 +121,7 @@ ROW_SPECS = {
             "skips this question",
             "continues from the plan",
             "`plan_path` from a prior job",
-            "record the existing plan file's path with the same `job` call (`--stage planned --plan-path \"<path>\"`) before parking",
+            "record the existing plan file's path with the same `job` call (`--stage planned --plan-path '<path>'`) before parking",
             "the next run's `select` payload carries that `plan_path`",
             "when the latest `owner_answer` unambiguously matches one of the question's options, apply that answer instead of parking",
             ROW1_OWNER_ANSWER_FIRST_LITERAL,
@@ -766,13 +766,13 @@ class TestRound2CommandPins:
         block = _numbered_step(COMMAND.read_text(encoding="utf-8"), 8)
         assert (
             '--stage reviewed --pr <n> --head <reviewed-head> --base <reviewed-base> '
-            '--review-doc "<path>"'
+            '--review-doc \'<path>\''
             in block
         )
         assert (
             "review --token <t> --pr <n> --head <reviewed-head> "
             "--base <reviewed-base> "
-            '--verdict <merge-ready|changes-requested> --review-doc "<path>"'
+            '--verdict <merge-ready|changes-requested> --review-doc \'<path>\''
         ) in block
         assert (
             "A `moved_head` or `moved_base` exit 1 means the live PR head or "
@@ -917,7 +917,7 @@ class TestRound3CommandPins:
     def test_row1_plan_recording_and_owner_answer_red_on_delete(self):
         text = COMMAND.read_text(encoding="utf-8")
         for literal in (
-            "record the existing plan file's path with the same `job` call (`--stage planned --plan-path \"<path>\"`) before parking",
+            "record the existing plan file's path with the same `job` call (`--stage planned --plan-path '<path>'`) before parking",
             "when the latest `owner_answer` unambiguously matches one of the question's options, apply that answer instead of parking",
             ROW1_OWNER_ANSWER_FIRST_LITERAL,
             *ROW1_STATE_OPTION_LITERALS,
@@ -949,7 +949,7 @@ class TestRound3CommandPins:
         assert _step6_duplicate_violations(text) == []
         literal = (
             "record the existing plan file's path first with the same `job` call plus "
-            '`--stage planned --plan-path "<path>"` when one can be recorded'
+            '`--stage planned --plan-path \'<path>\'` when one can be recorded'
         )
         assert literal in _numbered_step(text, 6)
         mutated = text.replace(literal, "", 1)
@@ -1001,13 +1001,13 @@ MOVED_BASE_SUFFIX = (
     "when the base moved during the review (`moved_base`), capture the new base tip "
     "as `<reviewed-base>`, re-run peer-review against the new base tip, record the job "
     "again with `--stage reviewed --pr <n> --head <reviewed-head> --base "
-    "<reviewed-base> --review-doc \"<path>\"`, then `check` and `review` again"
+    "<reviewed-base> --review-doc '<path>'`, then `check` and `review` again"
 )
 MOVED_BASE_DENY_CLAUSE = (
     "on a moved base, capture the new base tip as `<reviewed-base>`, re-run "
     "peer-review against the new base tip, record the job again with `--stage "
     "reviewed --pr <n> --head <reviewed-head> --base <reviewed-base> --review-doc "
-    "\"<path>\"`, and re-run the review with `--base <reviewed-base>`"
+    "'<path>'`, and re-run the review with `--base <reviewed-base>`"
 )
 RESUME_REVIEWED_BASE_POINTER = (
     "`<reviewed-base>` is the job's recorded `base_sha` (not a fresh read of the "
@@ -1018,7 +1018,7 @@ RESUME_MOVED_BASE_CLAUSE = (
     "from the live base tip — treat it as `moved_base`: capture the new base tip as "
     "`<reviewed-base>`, re-run peer-review against the new base tip, record the job "
     "again with `--stage reviewed --pr <n> --head <reviewed-head> --base "
-    "<reviewed-base> --review-doc \"<path>\"`, then re-run `check` and `review` "
+    "<reviewed-base> --review-doc '<path>'`, then re-run `check` and `review` "
     "passing `--base <reviewed-base>`"
 )
 
@@ -1100,7 +1100,7 @@ def _step6_duplicate_violations(text: str) -> list[str]:
     problems: list[str] = []
     if not block.endswith("park without recording only when no plan path can be found."):
         problems.append("step 6 does not end at the row-1 parking sentence")
-    if block.count('--stage planned --plan-path "<path>"') != 2:
+    if block.count('--stage planned --plan-path \'<path>\'') != 2:
         problems.append("step 6 --plan-path count is not 2")
     if "Record the plan path with the same" in block:
         problems.append("duplicate step-6 sentence present")
@@ -1225,7 +1225,7 @@ class TestRound4CommandPins:
             "park without recording only when no plan path can be found.\n",
             "park without recording only when no plan path can be found. "
             "Record the plan path with the same `job` call plus "
-            '`--stage planned --plan-path "<path>"`.\n',
+            '`--stage planned --plan-path \'<path>\'`.\n',
             1,
         )
         assert mutated != text
@@ -1293,8 +1293,8 @@ LEASE_RENEWAL_SENTENCE = (
 OLD_EXIT3_LEASE_LOST = "the error is not `lease_lost` or `state_unwritable`"
 OLD_LEASE_ATTRIBUTION = "step 1's `heartbeat`"
 QUOTED_PATH_LITERALS = (
-    '--stage planned --plan-path "<path>"',
-    '--review-doc "<path>"',
+    '--stage planned --plan-path \'<path>\'',
+    '--review-doc \'<path>\'',
     '--worktree "<abs path>"',
     '--pr <n> --stage implemented --worktree "<abs path>"',
     'git -C "<path>" checkout --detach <head_sha>',
@@ -1380,12 +1380,18 @@ def _quoted_path_violations(text: str) -> list[str]:
     for token in UNQUOTED_PATH_FORMS:
         if token in text:
             problems.append(f"unquoted path placeholder present: {token!r}")
-    if text.count('--review-doc "<path>"') != 11:
-        problems.append("--review-doc quoted placeholder count is not 11")
+    if text.count("--review-doc '<path>'") != 12:
+        problems.append("--review-doc quoted placeholder count is not 12")
     if text.count('--worktree "<abs path>"') != 2:
         problems.append("--worktree quoted placeholder count is not 2")
-    if text.count('--stage planned --plan-path "<path>"') != 3:
+    if text.count("--stage planned --plan-path '<path>'") != 3:
         problems.append("--plan-path quoted placeholder count is not 3")
+    if text.count("--plan-path '<path>'") != 4:
+        problems.append("--plan-path single-quoted placeholder count is not 4")
+    if '--review-doc "<path>"' in text:
+        problems.append("old double-quoted --review-doc placeholder present")
+    if '--stage planned --plan-path "<path>"' in text:
+        problems.append("old double-quoted --plan-path placeholder present")
     return problems
 
 
@@ -1540,9 +1546,9 @@ class TestRound5CommandPins:
         problems = _quoted_path_violations(unquoted_cat)
         assert '--title="$(cat "<path>")"' in problems
         assert any("cat <path>" in p for p in problems)
-        unquoted_review_doc = text.replace('--review-doc "<path>"', "--review-doc <path>")
+        unquoted_review_doc = text.replace('--review-doc \'<path>\'', "--review-doc <path>")
         problems = _quoted_path_violations(unquoted_review_doc)
-        assert '--review-doc "<path>"' in problems
+        assert '--review-doc \'<path>\'' in problems
         assert any("unquoted path placeholder present" in p for p in problems)
 
 
@@ -1612,19 +1618,19 @@ class TestRound8CommandPins:
 
 ROUND9_STEP6_PRODUCED_LITERAL = (
     "When plan-mode produces a plan, record that plan file's path with the same "
-    "`job` call plus `--stage planned --plan-path \"<path>\"` as soon as the plan "
+    "`job` call plus `--stage planned --plan-path '<path>'` as soon as the plan "
     "exists, before continuing to step 7."
 )
 ROUND9_STEP8_RECORD_LITERAL = (
     "Record `stage: reviewed`, the PR number, the reviewed head, the reviewed base "
     "and the review document path with the same `job` call plus `--stage reviewed "
-    "--pr <n> --head <reviewed-head> --base <reviewed-base> --review-doc \"<path>\"`."
+    "--pr <n> --head <reviewed-head> --base <reviewed-base> --review-doc '<path>'`."
 )
 ROUND9_STEP8_RECORD_RESUME_CLAUSE = (
     "so the recorded `head_sha`, `base_sha` and `review_doc` stay current for resume"
 )
 OLD_REVIEWED_RECORD_NO_BASE = (
-    '--stage reviewed --pr <n> --head <reviewed-head> --review-doc "<path>"'
+    '--stage reviewed --pr <n> --head <reviewed-head> --review-doc \'<path>\''
 )
 ROUND9_RESUME_PLANNED_LITERAL = (
     "- `planned` — with a recorded `plan_path`, continue at step 7 with that plan; "
@@ -1634,15 +1640,15 @@ ROUND9_RESUME_PLANNED_LITERAL = (
 OLD_RESUME_PLANNED_LITERAL = "- `planned` — continue at step 7 with the recorded plan."
 ROUND9_RESUME_REVIEWED_RECORD_LITERALS = (
     "record the new reviewed head and base with `job --stage reviewed --pr <n> "
-    "--head <reviewed-head> --base <reviewed-base> --review-doc \"<path>\"`",
+    "--head <reviewed-head> --base <reviewed-base> --review-doc '<path>'`",
     "and record the review again with `job --stage reviewed --pr <n> --head "
-    "<reviewed-head> --base <reviewed-base> --review-doc \"<path>\"`",
+    "<reviewed-head> --base <reviewed-base> --review-doc '<path>'`",
 )
 OLD_RESUME_REVIEWED_RECORD_LITERALS = (
     "record the new reviewed head with `job --stage reviewed --pr <n> "
-    "--head <reviewed-head> --review-doc \"<path>\"`",
+    "--head <reviewed-head> --review-doc '<path>'`",
     "and record the review again with `job --stage reviewed --pr <n> "
-    "--head <reviewed-head> --review-doc \"<path>\"`",
+    "--head <reviewed-head> --review-doc '<path>'`",
 )
 OLD_RESUME_REVIEWED_BASE_POINTER = (
     "`<reviewed-base>` is the base tip captured as in step 8"
@@ -1869,9 +1875,9 @@ class TestRound9CommandPins:
 
 
 ROUND16_RECORDED_BASE_STEP8_LITERALS = (
-    "`check --pr` exit 1 with `moved_base` — the resolved recorded reviewed base differs from the live base tip, and no receipt is written: mirror the moved-base recovery — capture the new base tip as `<reviewed-base>`, re-run peer-review against the new base tip, record the job again with `--stage reviewed --pr <n> --head <reviewed-head> --base <reviewed-base> --review-doc \"<path>\"`, then re-run `check` and `review`.",
-    "`check --pr` exit 1 with `missing_recorded_base` — the PR has job rows but no unambiguous valid 40-hex recorded base: capture the base branch's live tip as `<reviewed-base>` and record the job with `--stage reviewed --pr <n> --head <reviewed-head> --base <reviewed-base> --review-doc \"<path>\"` using the reviewed head from the last review, then re-run `check` and `review`; when no review has run yet, capture the base tip, run peer-review at the live PR head, then record the job and re-run `check` and `review`; when no valid base can be recorded (for example conflicting recorded bases across open jobs), park the item with `--needs owner` (see the park branch below).",
-    "`review --head` exit 1 with `missing_recorded_base` — no receipt is written: record the reviewed base on the job — capture the base branch's live tip as `<reviewed-base>` and record the job with `--stage reviewed --pr <n> --head <reviewed-head> --base <reviewed-base> --review-doc \"<path>\"` using the reviewed head from the last review (when no review has run yet, capture the base tip, run peer-review at the live PR head, then record) — then re-run `check` and `review`; when no valid base can be recorded (for example conflicting recorded bases across open jobs), park the item with `--needs owner` (see the park branch below).",
+    "`check --pr` exit 1 with `moved_base` — the resolved recorded reviewed base differs from the live base tip, and no receipt is written: mirror the moved-base recovery — capture the new base tip as `<reviewed-base>`, re-run peer-review against the new base tip, record the job again with `--stage reviewed --pr <n> --head <reviewed-head> --base <reviewed-base> --review-doc '<path>'`, then re-run `check` and `review`.",
+    "`check --pr` exit 1 with `missing_recorded_base` — the PR has job rows but no unambiguous valid 40-hex recorded base: capture the base branch's live tip as `<reviewed-base>` and record the job with `--stage reviewed --pr <n> --head <reviewed-head> --base <reviewed-base> --review-doc '<path>'` using the reviewed head from the last review, then re-run `check` and `review`; when no review has run yet, capture the base tip, run peer-review at the live PR head, then record the job and re-run `check` and `review`; when no valid base can be recorded (for example conflicting recorded bases across open jobs), park the item with `--needs owner` (see the park branch below).",
+    "`review --head` exit 1 with `missing_recorded_base` — no receipt is written: record the reviewed base on the job — capture the base branch's live tip as `<reviewed-base>` and record the job with `--stage reviewed --pr <n> --head <reviewed-head> --base <reviewed-base> --review-doc '<path>'` using the reviewed head from the last review (when no review has run yet, capture the base tip, run peer-review at the live PR head, then record) — then re-run `check` and `review`; when no valid base can be recorded (for example conflicting recorded bases across open jobs), park the item with `--needs owner` (see the park branch below).",
 )
 ROUND16_RECORDED_BASE_OUTPUT_LITERALS = (
     "A `moved_base` or `missing_recorded_base` exit 1 writes no receipt: recover as in step 8 — capture or record the reviewed base on the job and re-run `check` and `review`, parking with `--needs owner` when no valid base can be recorded.",
@@ -2183,7 +2189,7 @@ ROUND29_LEASE_RELEASE_LITERALS = (
     "- Any other argument, or a usage error (exit 2) — report the `detail`, release the lease with `end --token <t>` when one is held, and stop.",
     "- exit 2 — command-line misuse; `error: \"usage\"` and `detail`: report them, release the lease with `end --token <t>` when one is held, and stop.",
 )
-ROUND29_RESUME_FETCH_CHECKOUT_LITERAL = '- `reviewed` — continue at step 8 from the publish step, then `check`; the recorded `head_sha` is the reviewed head (the live PR head recorded at the last review) and `<reviewed-base>` is the job\'s recorded `base_sha` (not a fresh read of the live base tip). If the worktree HEAD is ahead of the live PR head (a local unpublished commit), publish it as in step 8, re-run peer-review at the new head, then `check` and `review`, then record the new reviewed head and base with `job --stage reviewed --pr <n> --head <reviewed-head> --base <reviewed-base> --review-doc "<path>"`. When `review` must be re-run after a moved head or base: push a local unpublished worktree HEAD first, re-run peer-review at the new head, and re-run `check` and `review`; when the live PR head is a commit the worktree lacks, fetch the live PR head as in step 4 (`git fetch origin refs/pull/<n>/head` or the PR\'s head ref); check `git merge-base --is-ancestor HEAD "$live_head"`: when it succeeds (the worktree HEAD is behind the live head; a fast-forward), for a new-PR item keep the job branch checked out and move it to the live head (`git -C "<worktree>" checkout auto-mode/<motion>-<item-slug>`, then `git -C "<worktree>" reset --hard <live_head>`), while for a PR-sourced item check out the detached worktree at the live head (`git -C "<worktree>" checkout --detach <live_head>`), then re-run peer-review at the live PR head (publishing any commits it makes); when it fails (the histories diverged), do not reset --hard or discard local commits — park the item with `--needs owner`, or rebase/cherry-pick the local commits onto the fetched live head and re-run peer-review at the live PR head and `check` and `review` again; when the base moved — including when the job\'s recorded `base_sha` differs from the live base tip — treat it as `moved_base`: capture the new base tip as `<reviewed-base>`, re-run peer-review against the new base tip, record the job again with `--stage reviewed --pr <n> --head <reviewed-head> --base <reviewed-base> --review-doc "<path>"`, then re-run `check` and `review` passing `--base <reviewed-base>`; reuse the review-doc path from the job\'s `review_doc` field unless peer-review writes a new document, and record the review again with `job --stage reviewed --pr <n> --head <reviewed-head> --base <reviewed-base> --review-doc "<path>"`. Every reviewed-stage `job` record in this bullet omits `--opens-pr` and `--branch` (it updates the existing job and keeps its recorded `opens_pr`: true for a new-PR job, false for a PR-sourced job).'
+ROUND29_RESUME_FETCH_CHECKOUT_LITERAL = '- `reviewed` — continue at step 8 from the publish step, then `check`; the recorded `head_sha` is the reviewed head (the live PR head recorded at the last review) and `<reviewed-base>` is the job\'s recorded `base_sha` (not a fresh read of the live base tip). If the worktree HEAD is ahead of the live PR head (a local unpublished commit), publish it as in step 8, re-run peer-review at the new head, then `check` and `review`, then record the new reviewed head and base with `job --stage reviewed --pr <n> --head <reviewed-head> --base <reviewed-base> --review-doc \'<path>\'`. When `review` must be re-run after a moved head or base: push a local unpublished worktree HEAD first, re-run peer-review at the new head, and re-run `check` and `review`; when the live PR head is a commit the worktree lacks, fetch the live PR head as in step 4 (`git fetch origin refs/pull/<n>/head` or the PR\'s head ref); check `git merge-base --is-ancestor HEAD "$live_head"`: when it succeeds (the worktree HEAD is behind the live head; a fast-forward), for a new-PR item keep the job branch checked out and move it to the live head (`git -C "<worktree>" checkout auto-mode/<motion>-<item-slug>`, then `git -C "<worktree>" reset --hard <live_head>`), while for a PR-sourced item check out the detached worktree at the live head (`git -C "<worktree>" checkout --detach <live_head>`), then re-run peer-review at the live PR head (publishing any commits it makes); when it fails (the histories diverged), do not reset --hard or discard local commits — park the item with `--needs owner`, or rebase/cherry-pick the local commits onto the fetched live head and re-run peer-review at the live PR head and `check` and `review` again; when the base moved — including when the job\'s recorded `base_sha` differs from the live base tip — treat it as `moved_base`: capture the new base tip as `<reviewed-base>`, re-run peer-review against the new base tip, record the job again with `--stage reviewed --pr <n> --head <reviewed-head> --base <reviewed-base> --review-doc \'<path>\'`, then re-run `check` and `review` passing `--base <reviewed-base>`; reuse the review-doc path from the job\'s `review_doc` field unless peer-review writes a new document, and record the review again with `job --stage reviewed --pr <n> --head <reviewed-head> --base <reviewed-base> --review-doc \'<path>\'`. Every reviewed-stage `job` record in this bullet omits `--opens-pr` and `--branch` (it updates the existing job and keeps its recorded `opens_pr`: true for a new-PR job, false for a PR-sourced job).'
 ROUND29_LEASE_RELEASE_CLAUSE = "release the lease with `end --token <t>` when one is held"
 ROUND29_FETCH_CHECKOUT_CLAUSE = 'fetch the live PR head as in step 4 (`git fetch origin refs/pull/<n>/head` or the PR\'s head ref); check `git merge-base --is-ancestor HEAD "$live_head"`: when it succeeds (the worktree HEAD is behind the live head; a fast-forward), for a new-PR item keep the job branch checked out and move it to the live head (`git -C "<worktree>" checkout auto-mode/<motion>-<item-slug>`, then `git -C "<worktree>" reset --hard <live_head>`), while for a PR-sourced item check out the detached worktree at the live head (`git -C "<worktree>" checkout --detach <live_head>`)'
 ROUND29_FETCH_CHECKOUT_CLAUSE_RUN = 'fetch the live PR head as in step 4 (`git fetch origin refs/pull/<n>/head` or the PR\'s head ref); run `git merge-base --is-ancestor HEAD "$live_head"`: when it succeeds (the worktree HEAD is behind the live head; a fast-forward), for a new-PR item keep the job branch checked out and move it to the live head (`git -C "<worktree>" checkout auto-mode/<motion>-<item-slug>`, then `git -C "<worktree>" reset --hard <live_head>`), while for a PR-sourced item check out the detached worktree at the live head (`git -C "<worktree>" checkout --detach <live_head>`)'
@@ -2985,4 +2991,112 @@ class TestRound59CommandPins:
             assert any(
                 "old R59 prose literal present" in problem
                 for problem in _round59_command_prose_violations(mutated)
+            ), old
+
+
+ROUND60_SAFE_CHARSET_LITERAL = "Name plan and review files using only `[A-Za-z0-9._/-]` characters (replace any other character with `-`), and pass their paths single-quoted (`--plan-path '<path>'`, `--review-doc '<path>'`)."
+
+ROUND60_OLD_DOUBLE_QUOTED_PATH_LITERALS = (
+    '--review-doc "<path>"',
+    '--stage planned --plan-path "<path>"',
+)
+
+def _round60_command_violations(text: str) -> list[str]:
+    problems: list[str] = []
+    if text.count(ROUND60_SAFE_CHARSET_LITERAL) != 1:
+        problems.append("round60 safe-charset sentence missing or repeated")
+    if text.count("--review-doc '<path>'") != 12:
+        problems.append("round60 --review-doc single-quoted count is not 12")
+    if text.count("--plan-path '<path>'") != 4:
+        problems.append("round60 --plan-path single-quoted count is not 4")
+    if text.count("--stage planned --plan-path '<path>'") != 3:
+        problems.append("round60 --stage planned plan-path count is not 3")
+    if text.count('--worktree "<abs path>"') != 2:
+        problems.append("round60 --worktree quoted placeholder count is not 2")
+    for old in ROUND60_OLD_DOUBLE_QUOTED_PATH_LITERALS:
+        if old in text:
+            problems.append(
+                f"old double-quoted path placeholder present: {old!r}"
+            )
+    return problems
+
+
+class TestRound60CommandPins:
+    def test_round60_safe_charset_and_path_literals_are_pinned(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        assert _round60_command_violations(text) == []
+
+    def test_deleting_round60_safe_charset_sentence_reds(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace(ROUND60_SAFE_CHARSET_LITERAL, "", 1)
+        assert mutated != text
+        assert "round60 safe-charset sentence missing or repeated" in (
+            _round60_command_violations(mutated)
+        )
+
+    @pytest.mark.parametrize("old", ROUND60_OLD_DOUBLE_QUOTED_PATH_LITERALS)
+    def test_restoring_double_quoted_path_placeholder_reds(self, old):
+        text = COMMAND.read_text(encoding="utf-8")
+        if old.startswith("--review-doc"):
+            mutated = text.replace("--review-doc '<path>'", old, 1)
+        else:
+            mutated = text.replace(
+                "--stage planned --plan-path '<path>'", old, 1
+            )
+        assert mutated != text
+        problems = _round60_command_violations(mutated)
+        assert any(
+            "old double-quoted path placeholder present" in p
+            for p in problems
+        )
+
+
+ROUND60_CHANGELOG_CLAIMS = (
+    "round 60 A makes the quote handling for identity-bearing pnpm metadata values quote-aware: only a matching outer quote pair is removed and inner content is not trimmed, while unmatched quote characters are preserved rather than stripped, so a block or scalar `patchedDependencies` path (lockfile or workspace), a simple-map `settings` value, a yarn `integrity` value or `lockfileVersion` that differs by an inner trailing space or an unmatched quote character parses as a distinct value and flags `major_updates` (or fails closed as `unclassified`) instead of staying clean (matched-quote equivalents such as `'x'` vs `x` stay clean; a leading unmatched `lockfileVersion` quote fails closed as `unclassified` while a trailing unmatched quote flags `major_updates`);",
+    'round 60 A also fails closed as `unclassified` on a `#` at nesting depth greater than zero inside a scanned pnpm flow collection when preceded by a space or a `{`, `[` or `,` delimiter (for example `dependenciesMeta: {bar: [x] # c}`, `dependenciesMeta: {bar: {injected: {a: 1} # c}}`, an importer entry `foo: {injected: {a: 1} # c}` or an importer header `dependenciesMeta: {foo: {injected: {a: 1} # c}}`), while outer-brace comment behavior and the block-child `injected: {a: 1} # c` clean control stay as documented)',
+    'a `Pipfile` `[[source]]` table is recorded and compared when an empty `[packages]` or `[dev-packages]` section is present, so a source URL or `verify_ssl` change still flags `major_updates`, while a `[[source]]`-only `Pipfile` with neither section fails closed as `unclassified`',
+    'the create-side check runs only when no open job exists for that `pr:` item, so an existing `pr:`-keyed job update with `--opens-pr` is checked on the update path after the read-only policy and lease checks with the update-path detail `--opens-pr cannot be used when updating a PR-attached job; a PR-attached job opens no new PR` (round 60 A).',
+)
+ROUND60_OLD_CHANGELOG_LITERALS = (
+    'a `Pipfile` `[[source]]` table is recorded and compared even when there are no dependency entries, so a source URL or `verify_ssl` change still flags `major_updates`',
+    'before policy loading or state changes.',
+)
+
+
+def _round60_changelog_violations(text: str) -> list[str]:
+    problems = [
+        f"R60 CHANGELOG claim missing or repeated: {literal}"
+        for literal in ROUND60_CHANGELOG_CLAIMS
+        if text.count(literal) != 1
+    ]
+    problems.extend(
+        f"old R60 CHANGELOG literal present: {literal}"
+        for literal in ROUND60_OLD_CHANGELOG_LITERALS
+        if literal in text
+    )
+    return problems
+
+
+class TestRound60ChangelogPins:
+    def test_round60_changelog_claims_are_pinned(self):
+        changelog = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+        assert _round60_changelog_violations(changelog) == []
+
+    @pytest.mark.parametrize("literal", ROUND60_CHANGELOG_CLAIMS)
+    def test_deleting_round60_changelog_claim_reds(self, literal):
+        changelog = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+        mutated = changelog.replace(literal, "", 1)
+        assert mutated != changelog
+        assert any(
+            literal in problem
+            for problem in _round60_changelog_violations(mutated)
+        )
+
+    def test_restoring_old_round60_changelog_literal_reds(self):
+        changelog = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+        for old in ROUND60_OLD_CHANGELOG_LITERALS:
+            mutated = changelog + "\n" + old + "\n"
+            assert any(
+                old in problem
+                for problem in _round60_changelog_violations(mutated)
             ), old
