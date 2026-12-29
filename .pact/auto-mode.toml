@@ -39,8 +39,8 @@ stack = ["dependencies"]
 [[checks]]
 name = "lint-gate"
 # Needs ruff on PATH: the main checkout's .venv is symlinked into the
-# fresh check worktree when present and put first on PATH, so it works
-# without a global ruff; with no .venv and no other ruff on PATH,
+# fresh check worktree when present, and this check's own run command
+# prepends .venv/bin to PATH; with no .venv and no other ruff on PATH,
 # verify-local-lint-gate.sh exits 2 (recorded as check_failed).
 run = "PATH=\"$PWD/.venv/bin:$PATH\" bash scripts/verify-local-lint-gate.sh"
 paths = ["scripts/**", "pact-plugin/**"]

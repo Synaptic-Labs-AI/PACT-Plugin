@@ -42742,3 +42742,173 @@ class TestRound67IndependentBase:
         assert result["action"] == "start", result
         assert result["item"]["item_key"] == "issue:1", result
         assert result["item"]["motion"] == "bugs", result
+
+
+class TestRound68Remediation:
+    CARGO_OLD = 'version = 3\n\n[[package]]\nname = "foo"\nversion = "1.0.0"\n'
+    CARGO_EMPTY = "version = 3\n"
+    PIPFILE_LOCK_OLD = json.dumps(
+        {"default": {"requests": {"version": "==2.31.0"}}, "develop": {}}
+    )
+    PIPFILE_LOCK_EMPTY = json.dumps({"default": {}, "develop": {}})
+    PIPFILE_OLD = '[packages]\nrequests = "*"\n'
+    PIPFILE_EMPTY = "[packages]\n"
+
+    def _classify(self, path, old, new):
+        return auto_mode.classify_boundary(
+            _content_facts(path, old, new), _policy()
+        )
+
+    def test_round68_emptied_cargo_lock_fails_closed_unclassified(self):
+        classes = self._classify(
+            "Cargo.lock", self.CARGO_OLD, self.CARGO_EMPTY
+        )
+        assert classes == ["unclassified"], classes
+
+    def test_round68_emptied_pipfile_lock_fails_closed_unclassified(self):
+        classes = self._classify(
+            "Pipfile.lock", self.PIPFILE_LOCK_OLD, self.PIPFILE_LOCK_EMPTY
+        )
+        assert classes == ["unclassified"], classes
+
+    def test_round68_emptied_pipfile_fails_closed_unclassified(self):
+        classes = self._classify(
+            "Pipfile", self.PIPFILE_OLD, self.PIPFILE_EMPTY
+        )
+        assert classes == ["unclassified"], classes
+
+    def test_round68_emptied_stubs_parse_valid_and_empty(self):
+        for kind, old, new in (
+            ("cargo_lock", self.CARGO_OLD, self.CARGO_EMPTY),
+            ("pipfile_lock", self.PIPFILE_LOCK_OLD, self.PIPFILE_LOCK_EMPTY),
+            ("pipfile", self.PIPFILE_OLD, self.PIPFILE_EMPTY),
+        ):
+            old_pairs, old_bad = auto_mode._parse_manifest_content(old, kind)
+            new_pairs, new_bad = auto_mode._parse_manifest_content(new, kind)
+            assert old_pairs and not old_bad, (kind, old_pairs, old_bad)
+            assert not new_pairs and not new_bad, (kind, new_pairs, new_bad)
+
+    def test_round68_emptied_lockfile_controls_unchanged(self):
+        npm3_old = json.dumps(
+            {
+                "name": "app",
+                "version": "1.0.0",
+                "lockfileVersion": 3,
+                "packages": {
+                    "": {"name": "app", "version": "1.0.0"},
+                    "node_modules/foo": {"version": "1.0.0"},
+                },
+            }
+        )
+        npm3_empty = json.dumps({"lockfileVersion": 3, "packages": {}})
+        assert self._classify("package-lock.json", npm3_old, npm3_empty) == []
+
+        npm1_old = json.dumps(
+            {
+                "lockfileVersion": 1,
+                "dependencies": {"foo": {"version": "1.0.0"}},
+            }
+        )
+        npm1_empty = json.dumps({"lockfileVersion": 1, "dependencies": {}})
+        assert self._classify("package-lock.json", npm1_old, npm1_empty) == []
+
+        for path, old, empty in (
+            ("Cargo.lock", self.CARGO_OLD, self.CARGO_EMPTY),
+            ("Pipfile.lock", self.PIPFILE_LOCK_OLD, self.PIPFILE_LOCK_EMPTY),
+            ("Pipfile", self.PIPFILE_OLD, self.PIPFILE_EMPTY),
+        ):
+            assert self._classify(path, old, old) == [], path
+            assert self._classify(path, empty, empty) == [], path
+
+        poetry = self._classify(
+            "poetry.lock",
+            '[[package]]\nname = "foo"\nversion = "1.0.0"\n',
+            "package = []\n",
+        )
+        assert "unclassified" in poetry, poetry
+        uv = self._classify(
+            "uv.lock",
+            'version = 1\n[[package]]\nname = "foo"\nversion = "1.0.0"\n',
+            "version = 1\npackage = []\n",
+        )
+        assert "unclassified" in uv, uv
+
+
+class TestRound68Independent:
+    def _classify(self, path, old, new):
+        return auto_mode.classify_boundary(
+            _content_facts(path, old, new), _policy()
+        )
+
+    def test_round68_independent_emptied_cargo_pipfile_lock_pipfile_unclassified(
+        self,
+    ):
+        cases = (
+            (
+                "Cargo.lock",
+                'version = 3\n[[package]]\nname = "foo"\nversion = "1.0.0"\n',
+                "version = 3\n",
+            ),
+            (
+                "Pipfile.lock",
+                '{"default": {"django": {"version": "==4.2"}}, "develop": {}}\n',
+                '{"default":{},"develop":{}}',
+            ),
+            ("Pipfile", '[packages]\ndjango = "==4.2"\n', "[packages]\n"),
+        )
+        for path, old, new in cases:
+            classes = self._classify(path, old, new)
+            assert "unclassified" in classes, (path, classes)
+            assert "major_updates" not in classes, (path, classes)
+
+    def test_round68_independent_emptied_poetry_uv_still_unclassified(self):
+        cases = (
+            (
+                "poetry.lock",
+                '[[package]]\nname = "django"\nversion = "4.2"\n',
+                "package = []\n",
+            ),
+            (
+                "uv.lock",
+                'version = 1\n[[package]]\nname = "django"\n'
+                'version = "4.2"\n'
+                'source = { registry = "https://pypi.org/simple" }\n',
+                "version = 1\npackage = []\n",
+            ),
+        )
+        for path, old, new in cases:
+            classes = self._classify(path, old, new)
+            assert "unclassified" in classes, (path, classes)
+            assert "major_updates" not in classes, (path, classes)
+
+    def test_round68_independent_unchanged_nonempty_lock_docs_stay_clean(self):
+        docs = (
+            (
+                "Cargo.lock",
+                'version = 3\n[[package]]\nname = "foo"\nversion = "1.0.0"\n',
+            ),
+            (
+                "Pipfile.lock",
+                '{"default": {"django": {"version": "==4.2"}}, "develop": {}}\n',
+            ),
+            ("Pipfile", '[packages]\ndjango = "==4.2"\n'),
+            (
+                "poetry.lock",
+                '[[package]]\nname = "django"\nversion = "4.2"\n',
+            ),
+            (
+                "uv.lock",
+                'version = 1\n[[package]]\nname = "django"\n'
+                'version = "4.2"\n'
+                'source = { registry = "https://pypi.org/simple" }\n',
+            ),
+        )
+        for path, doc in docs:
+            assert self._classify(path, doc, doc) == [], (path, doc)
+
+    def test_round68_independent_npm_empty_stubs_stay_clean(self):
+        for doc in (
+            '{"lockfileVersion": 3, "packages": {}}',
+            '{"lockfileVersion": 1, "dependencies": {}}',
+        ):
+            assert self._classify("package-lock.json", doc, doc) == [], doc

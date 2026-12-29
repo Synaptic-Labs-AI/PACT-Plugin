@@ -13715,7 +13715,12 @@ def _analyse_manifest_content_pair(
         new_pairs,
         strict_identity=kind in ("go_mod", "go_sum", "npm_lock"),
     )
-    if kind in ("poetry_lock", "uv_lock") and old_pairs and not new_pairs:
+    if (
+        kind
+        in ("cargo_lock", "pipfile", "pipfile_lock", "poetry_lock", "uv_lock")
+        and old_pairs
+        and not new_pairs
+    ):
         bad = True
     if (
         kind == "requirements"

@@ -62,11 +62,7 @@ ROW14_SLUG_LITERAL = (
     "which lands here as an existing branch"
 )
 ROW14_CHECKOUT_LITERAL = (
-    "when the question fires for this item's own prior auto-mode branch "
-    "(a closed-unmerged retry whose worktree is gone), answer **Check out existing "
-    "branch** and continue; **park** only for an unexpected collision (an existing "
-    "branch that is not this item's own prior auto-mode branch), including a slug "
-    "collision."
+    'when the question fires, run `status`, read `state_dir` from its JSON, and read `<state_dir>/ledger.jsonl` read-only (never write it): a ledger row with `event: "job"`, `item_key` equal to this item\'s key and recorded `branch` equal to `auto-mode/<motion>-<item-slug>` means the branch is this item\'s own prior auto-mode branch (a closed-unmerged retry whose worktree is gone) — answer **Check out existing branch** and continue; no matching row means an unexpected collision (an existing branch that is not this item\'s own prior auto-mode branch), including a slug collision — **park**.'
 )
 ROW1_STATE_OPTION_LITERALS = (
     "`PENDING APPROVAL` offers `Overwrite existing plan` / `Rename new plan` / `Cancel`",
@@ -985,12 +981,7 @@ ITEM_SLUG_LITERALS = (
     "`--opens-pr --stage planned --branch auto-mode/<motion>-<item-slug>`",
 )
 STEP4_BRANCH_EXISTS_LITERAL = (
-    "A deterministic branch name per item means a retry reuses the prior attempt's "
-    "branch: when branch `auto-mode/<motion>-<item-slug>` already exists for this item "
-    "(a closed-unmerged retry whose prior worktree is gone), answer worktree-setup's "
-    "branch-already-exists question with **Check out existing branch** and continue "
-    "in the resulting worktree; park the item only for an unexpected collision — an "
-    "existing branch that is not this item's own prior auto-mode branch (answer table row 14)."
+    'A deterministic branch name per item means a retry reuses the prior attempt\'s branch: when branch `auto-mode/<motion>-<item-slug>` already exists, decide whether it is this item\'s own prior auto-mode branch by running `status`, reading `state_dir` from its JSON, and reading `<state_dir>/ledger.jsonl` read-only (never write it): a ledger row with `event: "job"`, `item_key` equal to this item\'s key and recorded `branch` equal to `auto-mode/<motion>-<item-slug>` means it is this item\'s own prior auto-mode branch (a closed-unmerged retry whose prior worktree is gone) — answer worktree-setup\'s branch-already-exists question with **Check out existing branch** and continue in the resulting worktree; no matching row means an unexpected collision — an existing branch that is not this item\'s own prior auto-mode branch — park the item (answer table row 14).'
 )
 ORCHESTRATOR_AUTHORED_LITERALS = (
     "Text passed as an option value — `select --proposal=`, `park --tried=` and `park --recommendation=` — is orchestrator-authored",
@@ -2835,7 +2826,7 @@ ROUND59_CHANGELOG_CLAIMS = (
     'the ledger reader takes a shared `flock(LOCK_SH)` on `lock` (re-checking and retrying when a first writer creates it) and fails closed as exit 3 `state_unwritable` when opening or locking `lock` raises a non-ENOENT error instead of reading unlocked',
     'the depth-0 gap after a balanced token accepts only `:`/`,` separators that continue a valid key or value sequence or a whitespace-separated `#` comment, so dangling separators (`\'a\': [x]:`, `\'a\': {b: 1}:`, `a: [x]:`, `\'a\': [x]::`), colon-branch trailing content (`\'a\': {b: 1}: x`, `\'a\': [x]: [y]`, `\'a\': "x": "y"`), comma-branch `#` or `:` next tokens (`\'a\': [x], # c`, `\'a\': [x],: [y]`), and quoted-key separator-plus-trailing-content forms (for example `\'a\': {b: 1} x`, `\'a\': [x] y`, `\'a\': {b: 1} {c: 2}`, `\'a\': "x" y`, `\'a\', y` or `"a": [x] x`) fail closed as `unclassified` while quoted-key separator forms such as `\'a\': [x]` or `"a": {b: 1}` and the benign tab gap after the comma (`\'a\': [x],` followed by a tab then `\'b\': 2`) stay clean; trailing whitespace or a whitespace-separated `#` comment after a balanced flow or quoted value stays clean',
     'npm `lockfileVersion: 2` locks must carry both `packages` and `dependencies`, `lockfileVersion: 1` locks must carry `dependencies` and no `packages`, and `lockfileVersion: 3` locks must carry `packages` and no truthy top-level `dependencies`, so an empty v1 or v3 lock such as `{"lockfileVersion": 1}` or `{"lockfileVersion": 3}` (or a v1 lock with `packages`, or a v3 lock with `dependencies`) fails closed as `unclassified` while `{"lockfileVersion": 1, "dependencies": {}}` and `{"lockfileVersion": 3, "packages": {}}` stay clean',
-    'option-like dependency entries (strings starting with `-`) in pyproject dependency lists are not accepted as requirements, so entries such as `--hash=bbb`, `-x` or `--flag` fail closed as `unclassified` while recognized requirements option lines keep routing through the requirements option parser',
+    'option-like dependency entries (strings starting with `-`) in pyproject dependency lists are not accepted as requirements, so entries such as `--hash=bbb`, `-x` or `--flag` fail closed as `unclassified`',
     'a call with a rejected token (`end`, `heartbeat`, `park`, `job-end`) validates the lease read-only before taking the state lock, so it creates no state',
     'on create, `--opens-pr` with a `pr:` item (such as `--item pr:5`) exits 2 `usage` with detail `--opens-pr cannot be used with a pr: item; a PR-attached job opens no new PR` before policy loading or state changes',
 )
@@ -3335,13 +3326,13 @@ ROUND64_COMMAND_CLAIMS = (ROUND64_STEP4_LITERAL,)
 # `PATH`; the round-64 precondition claim stays pinned on the current wording
 # here and in the round-66 pins below.
 ROUND64_README_VENV_LITERAL = (
-    "The shipped `lint-gate` check needs `ruff` on `PATH`: the fresh detached check worktree symlinks the main checkout's `.venv` in when present and puts `.venv/bin` first on `PATH`, so it works without a global `ruff`; with no `.venv` and no other `ruff` on `PATH`, `verify-local-lint-gate.sh` exits 2 (recorded as `check_failed`)."
+    "The shipped `lint-gate` check needs `ruff` on `PATH`: the fresh detached check worktree symlinks the main checkout's `.venv` in when present, and the shipped `lint-gate` check's own run command prepends `.venv/bin` to `PATH`, so it works without a global `ruff`; with no `.venv` and no other `ruff` on `PATH`, `verify-local-lint-gate.sh` exits 2 (recorded as `check_failed`)."
 )
 ROUND64_POLICY_VENV_COMMENT_LINES = (
     "# Needs ruff on PATH: the main checkout's .venv is symlinked into the",
-    "# fresh check worktree when present and put first on PATH, so it works",
-    "# without a global ruff; with no .venv and no other ruff on PATH,",
-    "# verify-local-lint-gate.sh exits 2 (recorded as check_failed).",
+    "# fresh check worktree when present, and this check's own run command",
+    '# prepends .venv/bin to PATH; with no .venv and no other ruff on PATH,',
+    '# verify-local-lint-gate.sh exits 2 (recorded as check_failed).',
 )
 ROUND64_CHANGELOG_CLAIMS = (
     "A non-issue origin item (`main-red:`, `climb:`, `create:`, `security:alert:`) "
@@ -3511,24 +3502,24 @@ class TestRound65ChangelogPins:
 
 
 ROUND66_CHANGELOG_CLAIMS = (
-    "Round 66 A requires a job's recorded positive-integer `pr` for `job-end --outcome merge-ready`: a job with no recorded `pr` is refused with exit 1, `reasons: [\"missing_recorded_pr\"]`, payload `job_id` and `detail` `merge-ready requires a recorded PR on the job`, appending no row; `merge_ready_prs_by_item` ignores merge-ready jobs with no recorded `pr`, and `select_next` no longer treats an empty `merge_prs` list as settled, so an item whose only merge-ready job has `pr: null` stays selectable; `missing_recorded_pr` joins the module docstring exit-1 reasons.",
-    "Round 66 A makes `_pr_item_key_map` pick the newest job mapping the PR (ledger job rows are walked in order, so a later job row for the same PR overwrites an earlier one) for `status`/`digest` PR-to-item lookups.",
-    "Round 66 A extends structural dependency-edge comparison to the non-pnpm lockfiles: npm `package-lock.json` package entries (`dependencies`, `optionalDependencies`, `peerDependencies`), `Cargo.lock` `[[package]]` `dependencies`, `yarn.lock` package-block dependency maps (classic and Berry), `poetry.lock` `package.dependencies` and `uv.lock` package dependency tables are recorded as dependency-name/constraint maps per package (dependency names normalized per ecosystem), and `Pipfile.lock` records per-version package names; a dependency-edge map change for the same package version (or between the paired versions of a bump) flags `major_updates`, a same-version `Pipfile.lock` package rename flags `major_updates` when the overall versioned-name sets still overlap (a wholly disjoint versioned-name set fails closed as `unclassified`), malformed or unparsed edge entries fail closed as `unclassified`, and unchanged edges on ordinary patch or minor bumps stay clean.",
-    "Round 66 A also makes the major-version check symmetric: a major-version change in either direction (upgrade or downgrade, for example `2.0.0` \u2192 `1.9.0`) flags `major_updates`, while same-major patch and minor changes stay clean (`_version_major_increases` and `_versions_have_major_increase` are renamed `_version_major_changes` and `_versions_have_major_change`);",
+    'Round 66 A requires a job\'s recorded positive-integer `pr` for `job-end --outcome merge-ready`: a job with no recorded `pr` is refused with exit 1, `reasons: ["missing_recorded_pr"]`, payload `job_id` and `detail` `merge-ready requires a recorded PR on the job`, appending no row; `merge_ready_prs_by_item` ignores merge-ready jobs with no recorded `pr`, and `select_next` no longer treats an empty `merge_prs` list as settled, so an item whose only merge-ready job has `pr: null` stays selectable; `missing_recorded_pr` joins the module docstring exit-1 reasons.',
+    'Round 66 A makes `_pr_item_key_map` pick the newest job mapping the PR (ledger job rows are walked in order, so a later job row for the same PR overwrites an earlier one) for `status`/`digest` PR-to-item lookups.',
+    'Round 66 A extends structural dependency-edge comparison to the non-pnpm lockfiles: npm `package-lock.json` package entries (`dependencies`, `optionalDependencies`, `peerDependencies`), `Cargo.lock` `[[package]]` `dependencies`, `yarn.lock` package-block dependency maps (classic and Berry), `poetry.lock` `package.dependencies` and `uv.lock` package dependency tables are recorded as dependency-name/constraint maps per package (dependency names normalized per ecosystem), and `Pipfile.lock` records per-version package names; a dependency-edge map change for the same package version (or between the paired versions of a bump) flags `major_updates`, a same-version `Pipfile.lock` package rename flags `major_updates` when the overall versioned-name sets still overlap (a wholly disjoint versioned-name set fails closed as `unclassified`), malformed or unparsed edge entries fail closed as `unclassified`, and unchanged edges on ordinary patch or minor bumps stay clean.',
+    'Round 66 A also makes the major-version check symmetric: a major-version change in either direction (upgrade or downgrade, for example `2.0.0` → `1.9.0`) flags `major_updates`, while same-major patch and minor changes stay clean (`_version_major_increases` and `_versions_have_major_increase` are renamed `_version_major_changes` and `_versions_have_major_change`);',
     "round 66 A also strips inline YAML comments quote-aware, so `lockfileVersion: '9.0' # pinned` parses clean while `#` inside quoted scalars stays content and an unterminated quoted scalar, a comment on a block-header line, or a flow-bracket line keeps the existing fail-closed behavior",
-    "The shipped `lint-gate` check needs `ruff` on `PATH`: the main checkout's `.venv` is symlinked into the fresh detached check worktree when present and `.venv/bin` is put first on `PATH`, so it works without a global `ruff`; with no `.venv` and no other `ruff` on `PATH`, `verify-local-lint-gate.sh` exits 2 (recorded as `check_failed`; round 66 C).",
+    "The shipped `lint-gate` check needs `ruff` on `PATH`: the main checkout's `.venv` is symlinked into the fresh detached check worktree when present, and the shipped `lint-gate` check's own run command prepends `.venv/bin` to `PATH`, so it works without a global `ruff`; with no `.venv` and no other `ruff` on `PATH`, `verify-local-lint-gate.sh` exits 2 (recorded as `check_failed`; round 66 C; round 68 C).",
 )
 ROUND66_COMMAND_CLAIMS = (
     "When that path already exists (a stale re-gate), first check whether it is a registered worktree of this repository and whether it is this item's own `auto-mode-pr-<n>` path: for a registered worktree, reuse it \u2014 `git -C \"<path>\" checkout --detach <head_sha>` (or remove and re-add it: `git worktree remove --force \"<path>\"` then `git worktree add --detach \"<path>\" <head_sha>`); for an unregistered leftover at this item's own `auto-mode-pr-<n>` path (for example a leftover directory with a missing or stale `.git` link), run `git worktree prune`, remove the leftover directory, then create the worktree with `git worktree add --detach \"<path>\" <head_sha>`; if the leftover cannot be removed, park the item with `--needs owner` (or `--needs access` when a permission or access error prevents removing it), and never clobber a path that is not this item's own worktree directory.",
 )
 ROUND66_README_RUFF_LITERAL = (
-    "The shipped `lint-gate` check needs `ruff` on `PATH`: the fresh detached check worktree symlinks the main checkout's `.venv` in when present and puts `.venv/bin` first on `PATH`, so it works without a global `ruff`; with no `.venv` and no other `ruff` on `PATH`, `verify-local-lint-gate.sh` exits 2 (recorded as `check_failed`)."
+    "The shipped `lint-gate` check needs `ruff` on `PATH`: the fresh detached check worktree symlinks the main checkout's `.venv` in when present, and the shipped `lint-gate` check's own run command prepends `.venv/bin` to `PATH`, so it works without a global `ruff`; with no `.venv` and no other `ruff` on `PATH`, `verify-local-lint-gate.sh` exits 2 (recorded as `check_failed`)."
 )
 ROUND66_POLICY_RUFF_COMMENT_LINES = (
     "# Needs ruff on PATH: the main checkout's .venv is symlinked into the",
-    "# fresh check worktree when present and put first on PATH, so it works",
-    "# without a global ruff; with no .venv and no other ruff on PATH,",
-    "# verify-local-lint-gate.sh exits 2 (recorded as check_failed).",
+    "# fresh check worktree when present, and this check's own run command",
+    '# prepends .venv/bin to PATH; with no .venv and no other ruff on PATH,',
+    '# verify-local-lint-gate.sh exits 2 (recorded as check_failed).',
 )
 
 
@@ -3650,11 +3641,11 @@ class TestRound66ChangelogPins:
 ROUND67_COMMAND_CLAIMS = (
     "Pass the item single-quoted in the equals form (`--item='<item>'`, like `--plan-path '<path>'`), never inside a double-quoted string, so a quote, backtick or `$(...)` is not shell-expanded and a leading `-` is not parsed as an option.",
     'python3 "{plugin_root}/scripts/auto_mode.py" answer --item=\'<item>\' --text="$(cat <<\'PACT_AUTO_MODE_ANSWER_EOF\'',
-    "a merge-ready item's PR (any non-`pr:` item key)",
+    'which leaves a merge-ready `issue:<n>` item unsettled and retryable rather than denying while a non-issue merge-ready item (`main-red:`, `climb:`, `create:`, `security:alert:`) stays settled on `UNKNOWN` and is released only by an explicit `CLOSED` state.',
 )
 ROUND67_CHANGELOG_CLAIMS = (
-    "Round 67 A adds `merge_ready_job_item_keys` (item keys whose latest `job-end` outcome is `merge-ready`, with or without a recorded `pr`) and uses it for the `all_job_keys` veto in the `climb` and `create` loops, so an item whose only merge-ready job has `pr: null` stays selectable across item kinds; the settled branch still requires a recorded positive-integer `pr`.",
-    "Round 67 A records two accepted limits: non-Pipfile lockfiles compare dependency-edge maps and versions by package name, so a same-version package identity rename reads as a removal plus an addition and classifies clean (`Pipfile.lock` is the only lockfile comparing per-version name sets, where overlapping versioned-name sets flag `major_updates` and a wholly disjoint set fails closed as `unclassified`); and npm/yarn package edge maps merge `dependencies`, `optionalDependencies` and `peerDependencies` into one normalized name\u2192constraint map per package, so moving an identical edge between those sections classifies clean.",
+    'Round 67 A adds `merge_ready_job_item_keys` (item keys whose latest `job-end` outcome is `merge-ready`, with or without a recorded `pr`) and uses it for the `all_job_keys` veto in the `climb` and `create` loops, so an item whose only merge-ready job has `pr: null` stays selectable across item kinds; the settled branch still requires a recorded positive-integer `pr`.',
+    'Round 67 A records two accepted limits (corrected round 68 C): non-Pipfile lockfiles compare dependency-edge maps and versions by package name, so a same-version package identity rename reads as a removal plus an addition and classifies clean for yarn, Cargo.lock, poetry, uv and pnpm when the versioned-name sets still overlap, while npm `package-lock.json`/`npm-shrinkwrap.json` are strict-identity and an unpaired same-version package identity rename (overlapping or lone) classifies `unclassified`, and a wholly disjoint versioned-name set fails closed as `unclassified` for every lockfile kind; `Pipfile.lock` is the only lockfile comparing per-version name sets, where overlapping versioned-name sets flag `major_updates`; and npm/yarn package edge maps merge `dependencies`, `optionalDependencies` and `peerDependencies` into one normalized name→constraint map per package, so moving an identical edge between those sections classifies clean.',
 )
 
 
@@ -3717,3 +3708,136 @@ class TestRound67ChangelogPins:
             literal in problem
             for problem in _round67_changelog_violations(mutated)
         )
+
+ROUND68_COMMAND_CLAIMS = (
+    'which leaves a merge-ready `issue:<n>` item unsettled and retryable rather than denying while a non-issue merge-ready item (`main-red:`, `climb:`, `create:`, `security:alert:`) stays settled on `UNKNOWN` and is released only by an explicit `CLOSED` state.',
+    'A deterministic branch name per item means a retry reuses the prior attempt\'s branch: when branch `auto-mode/<motion>-<item-slug>` already exists, decide whether it is this item\'s own prior auto-mode branch by running `status`, reading `state_dir` from its JSON, and reading `<state_dir>/ledger.jsonl` read-only (never write it): a ledger row with `event: "job"`, `item_key` equal to this item\'s key and recorded `branch` equal to `auto-mode/<motion>-<item-slug>` means it is this item\'s own prior auto-mode branch (a closed-unmerged retry whose prior worktree is gone) — answer worktree-setup\'s branch-already-exists question with **Check out existing branch** and continue in the resulting worktree; no matching row means an unexpected collision — an existing branch that is not this item\'s own prior auto-mode branch — park the item (answer table row 14).',
+    '| 14 | worktree-setup branch-already-exists question | Avoided in practice by deterministic branch names (`auto-mode/<motion>-<slug>`) — the slug appends an 8-hex SHA-256 of `item_key` to its readable form (step 4), so distinct item keys differ except on a low-probability 8-hex prefix collision, which lands here as an existing branch — for a new item; when the question fires, run `status`, read `state_dir` from its JSON, and read `<state_dir>/ledger.jsonl` read-only (never write it): a ledger row with `event: "job"`, `item_key` equal to this item\'s key and recorded `branch` equal to `auto-mode/<motion>-<item-slug>` means the branch is this item\'s own prior auto-mode branch (a closed-unmerged retry whose worktree is gone) — answer **Check out existing branch** and continue; no matching row means an unexpected collision (an existing branch that is not this item\'s own prior auto-mode branch), including a slug collision — **park**. |',
+)
+ROUND68_CHANGELOG_CLAIMS = (
+    'Round 67 A records two accepted limits (corrected round 68 C): non-Pipfile lockfiles compare dependency-edge maps and versions by package name, so a same-version package identity rename reads as a removal plus an addition and classifies clean for yarn, Cargo.lock, poetry, uv and pnpm when the versioned-name sets still overlap, while npm `package-lock.json`/`npm-shrinkwrap.json` are strict-identity and an unpaired same-version package identity rename (overlapping or lone) classifies `unclassified`, and a wholly disjoint versioned-name set fails closed as `unclassified` for every lockfile kind; `Pipfile.lock` is the only lockfile comparing per-version name sets, where overlapping versioned-name sets flag `major_updates`; and npm/yarn package edge maps merge `dependencies`, `optionalDependencies` and `peerDependencies` into one normalized name→constraint map per package, so moving an identical edge between those sections classifies clean.',
+    "pip-compile per-requirement trailing options (`--hash=sha256:...` repeated, `--global-option=...` or `--global-option <value>`, `--install-option=...` or `--install-option <value>`) are accepted and ignored for version comparison, option-like dependency entries (strings starting with `-`) in pyproject dependency lists are not accepted as requirements, so entries such as `--hash=bbb`, `-x` or `--flag` fail closed as `unclassified`, while standalone option lines in a requirements file — known or unknown well-formed syntax (for example `--flag` or `-x`) — are recorded as `requirements.options` tokens, so any added, removed or changed option line flags `major_updates` and a brand-new requirements file carrying options fails closed as `unclassified`; backslash-wrapped continuation lines are joined per pip semantics before validation and parse so wrapped options validate like same-line options and a patch bump with a refreshed hash stays clean, while malformed option lines and unknown or malformed trailing options (such as a bare `--`, `--flag=`, a value-taking option with no value, `--hash=`, `--hash sha256:abc`, a bare `--global-option` or extra trailing text), including malformed option-shaped text after a `;` environment marker (such as `; python_version >= '3.8' --hash=` or `--no-binary=:all:`), fail closed as `unclassified` while legitimate marker text and valid trailing options stay accepted, and line-based manifests strip only one leading UTF-8 BOM so a double leading BOM fails closed as `unclassified`;",
+    'Emptied or comment-only `yarn.lock`, requirements files, `go.mod`, `Cargo.toml`, `Cargo.lock`, `Pipfile.lock` and `Pipfile` fail closed as `unclassified`, including an emptied lockfile reduced to a valid empty stub for `Cargo.lock`, `Pipfile.lock` and `Pipfile` (round 68 C; npm `package-lock.json` v3 `{"lockfileVersion":3,"packages":{}}` and v1 `{"lockfileVersion":1,"dependencies":{}}` empty stubs stay clean per the round-59 rule);',
+    "The shipped `lint-gate` check needs `ruff` on `PATH`: the main checkout's `.venv` is symlinked into the fresh detached check worktree when present, and the shipped `lint-gate` check's own run command prepends `.venv/bin` to `PATH`, so it works without a global `ruff`; with no `.venv` and no other `ruff` on `PATH`, `verify-local-lint-gate.sh` exits 2 (recorded as `check_failed`; round 66 C; round 68 C).",
+)
+ROUND68_README_VENV_LITERAL = (
+    "The shipped `lint-gate` check needs `ruff` on `PATH`: the fresh detached check worktree symlinks the main checkout's `.venv` in when present, and the shipped `lint-gate` check's own run command prepends `.venv/bin` to `PATH`, so it works without a global `ruff`; with no `.venv` and no other `ruff` on `PATH`, `verify-local-lint-gate.sh` exits 2 (recorded as `check_failed`)."
+)
+ROUND68_POLICY_VENV_COMMENT_LINES = (
+    "# Needs ruff on PATH: the main checkout's .venv is symlinked into the",
+    "# fresh check worktree when present, and this check's own run command",
+    '# prepends .venv/bin to PATH; with no .venv and no other ruff on PATH,',
+    '# verify-local-lint-gate.sh exits 2 (recorded as check_failed).',
+)
+
+
+def _round68_command_violations(text: str) -> list[str]:
+    problems = [
+        f"R68 COMMAND claim missing or repeated: {literal}"
+        for literal in ROUND68_COMMAND_CLAIMS
+        if text.count(literal) != 1
+    ]
+    if ROUND68_COMMAND_CLAIMS[1] not in _numbered_step(text, 4):
+        problems.append("R68 step 4 prior-branch decision sentence missing")
+    return problems
+
+
+def _round68_changelog_violations(text: str) -> list[str]:
+    return [
+        f"R68 CHANGELOG claim missing or repeated: {literal}"
+        for literal in ROUND68_CHANGELOG_CLAIMS
+        if text.count(literal) != 1
+    ]
+
+
+def _round68_readme_venv_violations(
+    readme_text: str, plugin_readme_text: str, policy_text: str
+) -> list[str]:
+    problems: list[str] = []
+    for label, text in (
+        ("README.md", readme_text),
+        ("pact-plugin/README.md", plugin_readme_text),
+    ):
+        if text.count(ROUND68_README_VENV_LITERAL) != 1:
+            problems.append(
+                f"R68 {label} .venv run-command wording missing or repeated"
+            )
+    for line in ROUND68_POLICY_VENV_COMMENT_LINES:
+        if policy_text.count(line) != 1:
+            problems.append(
+                f"R68 .pact/auto-mode.toml comment line missing: {line}"
+            )
+    return problems
+
+
+class TestRound68CommandPins:
+    def test_round68_command_readme_and_policy_wording_is_pinned(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        assert _round68_command_violations(text) == []
+        assert (
+            _round68_readme_venv_violations(
+                (REPO_ROOT / "README.md").read_text(encoding="utf-8"),
+                (PLUGIN_ROOT / "README.md").read_text(encoding="utf-8"),
+                (REPO_ROOT / ".pact" / "auto-mode.toml").read_text(
+                    encoding="utf-8"
+                ),
+            )
+            == []
+        )
+
+    @pytest.mark.parametrize("literal", ROUND68_COMMAND_CLAIMS)
+    def test_deleting_round68_command_claim_reds(self, literal):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace(literal, "", 1)
+        assert mutated != text
+        assert any(
+            literal in problem
+            for problem in _round68_command_violations(mutated)
+        )
+
+    def test_deleting_round68_readme_venv_literal_reds(self):
+        readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+        mutated = readme.replace(ROUND68_README_VENV_LITERAL, "", 1)
+        assert mutated != readme
+        assert (
+            _round68_readme_venv_violations(
+                mutated,
+                (PLUGIN_ROOT / "README.md").read_text(encoding="utf-8"),
+                (REPO_ROOT / ".pact" / "auto-mode.toml").read_text(
+                    encoding="utf-8"
+                ),
+            )
+            != []
+        )
+
+    def test_deleting_round68_policy_comment_line_reds(self):
+        policy = (REPO_ROOT / ".pact" / "auto-mode.toml").read_text(
+            encoding="utf-8"
+        )
+        mutated = policy.replace(ROUND68_POLICY_VENV_COMMENT_LINES[0], "", 1)
+        assert mutated != policy
+        assert (
+            _round68_readme_venv_violations(
+                (REPO_ROOT / "README.md").read_text(encoding="utf-8"),
+                (PLUGIN_ROOT / "README.md").read_text(encoding="utf-8"),
+                mutated,
+            )
+            != []
+        )
+
+
+class TestRound68ChangelogPins:
+    def test_round68_changelog_claims_are_pinned(self):
+        changelog = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+        assert _round68_changelog_violations(changelog) == []
+
+    @pytest.mark.parametrize("literal", ROUND68_CHANGELOG_CLAIMS)
+    def test_deleting_round68_changelog_claim_reds(self, literal):
+        changelog = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+        mutated = changelog.replace(literal, "", 1)
+        assert mutated != changelog
+        assert any(
+            literal in problem
+            for problem in _round68_changelog_violations(mutated)
+        )
+
