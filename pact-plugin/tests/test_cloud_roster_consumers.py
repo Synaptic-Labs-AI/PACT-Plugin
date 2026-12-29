@@ -34,7 +34,7 @@ from fixtures.roster_frames import (
     tool_use_id,
     write_roster,
 )
-from shared import actor_identity, cloud_roster, intentional_wait
+from shared import actor_identity, cloud_roster, dispatch_helpers, intentional_wait
 from shared.actor_identity import (
     ROLE_TEAMMATE,
     SOURCE_ROSTER,
@@ -501,3 +501,40 @@ class TestTaskClaimGateCloud:
         _bound(gate, "coder", "pact-backend-coder")
         self._seed(gate, self._pending("5", "coder"))
         assert task_claim_gate._evaluate(self._frame(gate)) is None
+
+
+# =============================================================================
+# dispatch_helpers: the owner lookup of the dispatch_site record
+# =============================================================================
+
+
+class TestDispatchSiteOwnerLeg:
+    """is_pact_specialist_owner(..., cloud_roster_leg=True). The whole path,
+    through real hooks, is in test_spawn_dispatch_record_seam.py."""
+
+    @pytest.fixture(autouse=True)
+    def registry(self, monkeypatch):
+        monkeypatch.setattr(
+            dispatch_helpers, "is_registered_pact_specialist",
+            {"pact-backend-coder", "pact-secretary", "pact-orchestrator"}.__contains__)
+
+    @pytest.mark.parametrize("types,expected", [
+        (["pact-backend-coder"], True),
+        (["PACT:pact-backend-coder"], True),
+        (["pact-backend-coder", "PACT:pact-backend-coder"], True),
+        (["pact-backend-coder", "general-purpose"], False),
+        (["PACT:pact-orchestrator"], False),
+        ([], False),
+    ])
+    def test_every_recorded_type_must_be_a_specialist(self, cloud, types, expected):
+        write_roster(cloud, TEAM, [intent(tool_use_id(9), "other", "pact-backend-coder")] + [
+            intent(tool_use_id(i), "coder", t) for i, t in enumerate(types, 1)])
+        ask = dispatch_helpers.is_pact_specialist_owner
+        assert ask("coder", TEAM, cloud_roster_leg=True) is expected
+        assert ask("coder", TEAM) is False, "the leg is off unless asked for"
+
+    def test_a_config_answers_alone(self, cloud):
+        write_roster(cloud, TEAM, [intent(TU1, "coder", "pact-backend-coder")])
+        write_team_config(cloud, TEAM, [{"name": "lead", "agentType": "team-lead"}])
+        assert not dispatch_helpers.is_pact_specialist_owner(
+            "coder", TEAM, cloud_roster_leg=True)

@@ -869,3 +869,86 @@ class TestCloudFirstDispatch:
         assert world.sites == []
         world.spawned()
         assert world.recorded == ["4"]
+
+
+class TestCloudFollowUps:
+    """A further task for a teammate that is already running. No Agent event
+    comes, so the owner's type has to come from the roster of the lead's own
+    spawns. The type given to spawn() is what the roster records."""
+
+    @pytest.fixture(params=[TEAM, SID], ids=["one-name", "two-names"])
+    def cloud(self, request, tmp_path):
+        return World(tmp_path, cloud=True, store=request.param)
+
+    def spawn_with_task(self, world, name, agent_type, task_id):
+        world.task(task_id, owner=name, metadata={"variety": STAMP})
+        assert refused(world.spawn(name, agent_type)) == []
+
+    def follow_up(self, world, name, task_id="9", **change):
+        world.task(task_id, metadata={"variety": STAMP})
+        assert refused(world.update(task_id, owner=name, **change)) == []
+        return task_id in world.recorded
+
+    @SPELLINGS
+    def test_recorded_once(self, cloud, ns):
+        self.spawn_with_task(cloud, CODER, ns + CODER_TYPE, "4")
+        assert self.follow_up(cloud, CODER)
+        cloud.update("9", owner=CODER)
+        assert cloud.sites == [("4", NUMBERS), ("9", NUMBERS)]
+        assert cloud.advice == []
+
+    @SPELLINGS
+    def test_unstamped_is_told_and_not_refused(self, cloud, ns):
+        """Also with blockers in the same write: no new refusal in the cloud."""
+        self.spawn_with_task(cloud, CODER, ns + CODER_TYPE, "4")
+        cloud.task("8", owner=CODER, subject=f"{CODER}: TEACHBACK for more")
+        cloud.task("9")
+        assert refused(cloud.update("9", owner=CODER, addBlockedBy=["8"])) == []
+        assert cloud.sites == [("4", NUMBERS), ("9", None)]
+        assert cloud.advice == [advice_text(NO_STAMP, task_id="9")]
+
+    @pytest.mark.parametrize("agent_type", [
+        "pact-secretary", "PACT:pact-secretary", "pact-orchestrator",
+        "PACT:pact-orchestrator", "general-purpose",
+    ])
+    def test_another_type_is_not_recorded(self, cloud, agent_type):
+        cloud.task("4", owner="other")
+        cloud.spawn("other", agent_type)
+        assert not self.follow_up(cloud, "other")
+        self.spawn_with_task(cloud, CODER, CODER_TYPE, "5")
+        assert self.follow_up(cloud, CODER, "10")
+
+    def test_a_name_spawned_with_two_types_is_not_recorded(self, cloud):
+        self.spawn_with_task(cloud, CODER, CODER_TYPE, "4")
+        assert self.follow_up(cloud, CODER)
+        self.spawn_with_task(cloud, CODER, "general-purpose", "5")
+        assert not self.follow_up(cloud, CODER, "10")
+
+    def test_a_name_spawned_twice_as_a_specialist_is_recorded(self, cloud):
+        self.spawn_with_task(cloud, CODER, CODER_TYPE, "4")
+        self.spawn_with_task(cloud, CODER, "PACT:pact-test-engineer", "5")
+        assert self.follow_up(cloud, CODER)
+
+    def test_a_name_with_no_spawn_on_the_roster_is_not_recorded(self, cloud):
+        self.spawn_with_task(cloud, CODER, CODER_TYPE, "4")
+        assert not self.follow_up(cloud, "test-engineer")
+        assert self.follow_up(cloud, CODER, "10")
+
+    def test_a_bare_type_that_a_project_agent_shadows_is_not_recorded(self, cloud):
+        agents = cloud.project / ".claude" / "agents"
+        agents.mkdir(parents=True)
+        (agents / f"{CODER_TYPE}.md").write_text(
+            f"---\nname: {CODER_TYPE}\n---\n", encoding="utf-8")
+        self.spawn_with_task(cloud, CODER, CODER_TYPE, "4")
+        assert not self.follow_up(cloud, CODER)
+        self.spawn_with_task(cloud, "coder-2", f"PACT:{CODER_TYPE}", "5")
+        assert self.follow_up(cloud, "coder-2", "10")
+
+    def test_a_local_team_does_not_read_a_roster(self, cloud):
+        """The same roster with a config.json beside it that lacks the member."""
+        self.spawn_with_task(cloud, CODER, CODER_TYPE, "4")
+        assert self.follow_up(cloud, CODER)
+        cloud.cloud = False
+        cloud.members = [("team-lead", "team-lead")]
+        cloud.save_members()
+        assert not self.follow_up(cloud, CODER, "10")

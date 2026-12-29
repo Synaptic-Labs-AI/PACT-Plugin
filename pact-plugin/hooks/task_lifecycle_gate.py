@@ -930,24 +930,10 @@ def _emit_dispatch_site(
         if not pact_context.is_canonical_journal_frame(input_data):
             return []
         # (2) team_name resolvable and non-empty — BEFORE the exemption legs.
-        #     FOR AN OWNER WRITE, SUBSUMED TODAY BY STEP (4), AND PINNED ANYWAY:
-        #     step (4)'s is_pact_specialist_owner also fails closed on an empty
-        #     or non-str team_name, so no owner write is rejected only by this
-        #     line. A spawn does not look the owner up in step (4); this line
-        #     is its only team check, and its caller passes a resolved store
-        #     name. For an owner write, the crater §5.2 describes — an
-        #     unresolvable team making is_teachback_exempt return "not exempt"
-        #     and admitting every secretary task as an un-stamped site — is
-        #     therefore already unreachable by that second route.
-        #     DO NOT "SIMPLIFY" IT AWAY. It is guarded by a test that forces
-        #     the subsuming leg open and then asserts this one still stops the
-        #     emit, so deleting this line reddens the suite rather than passing
-        #     silently — and that test also pins the subsumption itself: if
-        #     is_pact_specialist_owner ever stops failing closed, the guard and
-        #     its cover do not go quiet together.
-        #     WHAT MAKES IT LOAD-BEARING RATHER THAN REDUNDANT: any change
-        #     letting step (4) pass on an unresolvable team — loosening that
-        #     predicate to fail open, or reordering the exemption ahead of it.
+        #     team_name is the STORE name. NOTHING BELOW REPEATS THIS CHECK:
+        #     step (4) asks about the membership team, which can resolve while
+        #     the store does not (an ambiguous store gives ""), and the marker
+        #     would then be claimed under an empty name.
         #     team_name is also the one marker component with no str()
         #     coercion behind it: a non-str value fails with AttributeError at
         #     .lower() inside the marker path, BEFORE any sanitize call, which
@@ -958,8 +944,11 @@ def _emit_dispatch_site(
         if not task_id:
             return []
         # (4) The owner-BEARING write shape, then, for an owner write, the owner
-        #     resolving through team config to a pact specialist. Owners are BARE names, so this
-        #     is a config resolution and never a `pact-` prefix test.
+        #     resolving to a pact specialist through the team config or, in a
+        #     cloud session, the roster of the lead's spawns. Owners are BARE
+        #     names, so this is never a `pact-` prefix test. Both are filed
+        #     under the MEMBERSHIP team. Its name is the store's name in the
+        #     cloud, but can differ in a config-less session outside it.
         #     Deliberately NOT the composite is_owner_wiring_shape (owner AND
         #     addBlockedBy in the same write): live dispatch practice wires
         #     owners in SPLIT writes — owner set in one update, blockers at
@@ -971,7 +960,10 @@ def _emit_dispatch_site(
         if not is_owner_bearing_write(tool_input):
             return []
         owner = tool_input.get("owner", "")
-        if not spawned and not is_pact_specialist_owner(owner, team_name):
+        member_team = pact_context.get_team_name() or team_name
+        if not spawned and not is_pact_specialist_owner(
+            owner, member_team, cloud_roster_leg=True
+        ):
             return []
         # (5) NOT a teachback Task-A gate (by subject).
         subject = task.get("subject") or "" if isinstance(task, dict) else ""
@@ -983,7 +975,7 @@ def _emit_dispatch_site(
         #     question ("may this owner self-complete?"), and the two policies
         #     are forbidden from being recoupled; see the frozenset comments in
         #     shared/intentional_wait.py.
-        if not spawned and is_teachback_exempt(owner, team_name):
+        if not spawned and is_teachback_exempt(owner, member_team):
             return []
         # (7) O_EXCL dedup claim on (team, task_id).
         if _dispatch_site_already_emitted(team_name, task_id):

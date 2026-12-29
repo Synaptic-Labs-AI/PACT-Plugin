@@ -10,7 +10,8 @@ Exposes:
     or ``PACT:``-prefixed, that is not the lead's
   - is_pact_specialist_owner(owner, team_name) — bare-owner → team-config
     agentType → registry resolution (one leg of the dispatch recognition);
-    False for the lead
+    False for the lead. With cloud_roster_leg, a cloud team's own spawn
+    roster answers for a name no config lists
   - is_owner_bearing_write(tool_input) — pure structural recognition of an
     owner-BEARING TaskUpdate's SHAPE (the dispatch_site population's
     membership leg; broader than the composite wiring shape, because live
@@ -172,8 +173,36 @@ def is_dispatchable_specialist_type(raw: object) -> bool:
     )
 
 
+def _cloud_owner_is_specialist(
+    owner: str, team_name: str, teams_dir: str | None
+) -> bool:
+    """True iff a cloud team's roster of the lead's own spawns holds ``owner``,
+    and every type it was spawned with is a dispatchable specialist.
+
+    Reads the raw type of each intent, not ``Roster.types_for_name``: that one
+    strips the ``PACT:`` prefix, and ``typed_without_frame`` needs it to tell a
+    plugin type from a project agent that shadows its bare spelling.
+    ``load_roster`` gives None for a team that has a config. Errors go to the
+    caller, which answers False.
+    """
+    from shared import cloud_roster
+    from shared.actor_identity import typed_without_frame
+
+    roster = cloud_roster.load_roster(team_name, teams_dir)
+    if roster is None:
+        return False
+    types = [i.type for i in roster.intents.values() if i.name == owner]
+    return bool(types) and all(
+        is_dispatchable_specialist_type(typed_without_frame(t)) for t in types
+    )
+
+
 def is_pact_specialist_owner(
-    owner: str, team_name: str, teams_dir: str | None = None
+    owner: str,
+    team_name: str,
+    teams_dir: str | None = None,
+    *,
+    cloud_roster_leg: bool = False,
 ) -> bool:
     """True iff ``owner`` names a team member whose agentType is a registered
     pact specialist (``agents/pact-*.md``) and not the lead.
@@ -185,6 +214,13 @@ def is_pact_specialist_owner(
     config to its agentType (``pact_context.member_agent_type``, which
     ``intentional_wait._is_exempt_agent_type`` also uses), then checking it with
     ``is_dispatchable_specialist_type``.
+
+    ``cloud_roster_leg``: a cloud session has no team config. When this is True
+    and the config gives no type, the roster of the lead's own spawns is asked
+    (``_cloud_owner_is_specialist``). ``team_name`` must then be the MEMBERSHIP
+    team, which the roster is filed under. In the cloud the task store has the
+    same name; in a config-less session outside it, it can have another. Off by
+    default, so the ordering gate refuses nothing new.
 
     Fail-CLOSED to ``False`` on every unresolvable path (empty owner/team_name,
     missing/malformed config, member-not-found, missing/non-str agentType, OR
@@ -203,8 +239,11 @@ def is_pact_specialist_owner(
     if not isinstance(team_name, str) or not team_name:
         return False
     try:
-        return is_dispatchable_specialist_type(
-            pact_context.member_agent_type(team_name, owner, teams_dir)
+        agent_type = pact_context.member_agent_type(team_name, owner, teams_dir)
+        if agent_type is not None:
+            return is_dispatchable_specialist_type(agent_type)
+        return cloud_roster_leg and _cloud_owner_is_specialist(
+            owner, team_name, teams_dir
         )
     except Exception:
         return False  # fail-closed → gate fail-OPEN (never strands a dispatch)

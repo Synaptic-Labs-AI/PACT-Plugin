@@ -384,21 +384,10 @@ class TestEvaluationOrderNegations:
     def test_team_name_gate_holds_when_the_leg_that_subsumes_it_stops_blocking(
         self, env, events, monkeypatch
     ):
-        """PINS A GUARD THAT IS OTHERWISE UNOBSERVABLE, by mutating what
-        subsumes it.
-
-        Step (2) — the team_name precondition — is strictly subsumed today by
-        step (4)'s is_pact_specialist_owner, which also fails closed on an
-        empty team. No ordinary input exists where step 2 rejects and step 4
-        accepts, so simply deleting step 2 reddens nothing and a future reader
-        sees a guard no test defends. Annotating that asks them to believe a
-        comment; this makes the suite disagree with them instead.
-
-        Forcing the SUBSUMING leg open isolates step 2 as the only thing left
-        standing, so the arm reddens if step 2 is deleted AND it pins the
-        subsumption assumption itself — if is_pact_specialist_owner ever stops
-        failing closed, this keeps the guard honest rather than both going
-        quiet together.
+        """Isolates step (2), the store-name precondition. With no team name
+        anywhere, step (4)'s is_pact_specialist_owner fails closed too, so it is
+        forced open here and step 2 is the only thing left standing. The
+        arm below covers the input that needs no stub.
 
         The positive control matters: without it, an assertion of 'no emit'
         would pass even if the fixture could never emit at all."""
@@ -425,6 +414,17 @@ class TestEvaluationOrderNegations:
             "an unresolvable team_name must stop the emit even when the "
             "specialist leg no longer blocks it"
         )
+
+    def test_an_ambiguous_store_does_not_emit(self, env, events, monkeypatch):
+        """The membership team resolves and the store does not, so step (4)
+        accepts the owner and only step (2) stops the emit."""
+        seed(env, metadata={"variety": STAMP})
+        with monkeypatch.context() as m:
+            m.setattr(tlg, "resolve_task_dir", lambda *_a, **_k: None)
+            tlg.evaluate_lifecycle(wiring())
+        assert sites(events) == []
+        tlg.evaluate_lifecycle(wiring())
+        assert len(sites(events)) == 1, "control: the same write is recordable"
 
     def test_partial_wiring_blockers_only_does_not_emit(self, env, events):
         """No owner named → no witness, whatever the lane: membership is
