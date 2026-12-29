@@ -5936,7 +5936,7 @@ class TestRound51RemediationB:
             repo, main_sha = _setup_repo(
                 case, _policy_text(motions=motions)
             )
-            pr = self._pr_entry(9, "h" * 40, main_sha)
+            pr = self._pr_entry(9, "a" * 40, main_sha)
             state = _state(
                 main_sha,
                 api_extra={files_key: [{"filename": "package.json"}]},
@@ -7929,3 +7929,321 @@ class TestRound62IndependentBaseCli:
                 if line.strip()
             ]
             assert all(row.get("event") != "job" for row in rows), rows
+
+
+class TestRound63RemediationCli:
+    HEAD_UPPER = "ABCDEF0123456789ABCDEF0123456789ABCDEF01"
+    HEAD_LOWER = HEAD_UPPER.lower()
+
+    def _seed_ledger(self, h, rows):
+        h.state_dir.mkdir(parents=True, exist_ok=True)
+        (h.state_dir / "ledger.jsonl").write_text(
+            "".join(json.dumps(row) + "\n" for row in rows),
+            encoding="utf-8",
+        )
+
+    def test_round63_select_owned_pr_item_has_lowercased_head_sha(
+        self, tmp_path
+    ):
+        policy = _policy_text(
+            motions='["climb"]',
+            extra='[[climb_targets]]\nid = "perf"\ntitle = "Perf"\n',
+        )
+        repo, main_sha = _setup_repo(tmp_path, policy)
+        pr = _open_pr_entry(7, self.HEAD_UPPER, main_sha)
+        h = Harness(tmp_path, repo, _state(main_sha, pr_list=[pr]))
+        at = "2026-12-26T00:00:00Z"
+        self._seed_ledger(
+            h,
+            [
+                {
+                    "v": 1,
+                    "event": "job",
+                    "at": at,
+                    "job_id": "j1",
+                    "run_id": "r1",
+                    "item_key": "climb:perf",
+                    "motion": "climb",
+                    "title": "Perf",
+                    "opens_pr": True,
+                    "stage": "planned",
+                    "branch": None,
+                    "worktree": None,
+                    "plan_path": None,
+                    "pr": 7,
+                    "head_sha": None,
+                    "base_sha": None,
+                },
+                {
+                    "v": 1,
+                    "event": "job-end",
+                    "at": at,
+                    "job_id": "j1",
+                    "outcome": "abandoned",
+                },
+                {
+                    "v": 1,
+                    "event": "park",
+                    "at": at,
+                    "item_key": "climb:perf",
+                    "needs": "owner",
+                    "tried": "t",
+                    "recommendation": "r",
+                },
+                {
+                    "v": 1,
+                    "event": "answer",
+                    "at": at,
+                    "item_key": "climb:perf",
+                    "text": "proceed",
+                },
+            ],
+        )
+        proc, payload = h.run("select")
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert payload["action"] == "start", payload
+        assert payload["item"]["item_key"] == "climb:perf", payload
+        assert payload["item"]["pr_number"] == 7, payload
+        assert payload["item"]["head_sha"] == self.HEAD_LOWER, payload
+
+    def test_round63_select_rejects_invalid_head_ref_oid(self, tmp_path):
+        missing = _open_pr_entry(7, "a" * 40, "b" * 40)
+        missing.pop("headRefOid")
+        cases = (
+            ("missing", missing),
+            ("non_string", _open_pr_entry(7, 123, "b" * 40)),
+            ("non_hex", _open_pr_entry(7, "h" * 40, "b" * 40)),
+            ("short", _open_pr_entry(7, "a" * 39, "b" * 40)),
+        )
+        for label, pr in cases:
+            case = tmp_path / label
+            case.mkdir()
+            repo, main_sha = _setup_repo(
+                case, _policy_text(motions='["bugs"]')
+            )
+            h = Harness(case, repo, _state(main_sha, pr_list=[pr]))
+            proc, payload = h.run("select")
+            assert proc.returncode == 3, (label, proc.stdout, proc.stderr)
+            assert payload == {
+                "error": "gh_unreadable",
+                "detail": "gh pr list entry has no valid headRefOid",
+            }, label
+
+    def test_round63_digest_stale_merge_ready_includes_url(self, tmp_path):
+        repo, base_sha, head_sha = _feat_repo(tmp_path)
+        state = _pr_state(base_sha, head_sha)
+        state["pr_list"] = [_open_pr_entry(12, head_sha, base_sha)]
+        h = Harness(tmp_path, repo, state)
+        token, _ = _begin(h)
+        proc, payload = h.run("check", "--token", token, "--pr", 12)
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        review_doc = tmp_path / "review.md"
+        review_doc.write_text("Reviewed.\n", encoding="utf-8")
+        proc, payload = h.run(
+            "review", "--token", token, "--pr", 12,
+            "--head", head_sha, "--base", base_sha,
+            "--verdict", "merge-ready", "--review-doc", str(review_doc),
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        proc, payload = h.run("gate", "--token", token, "--pr", 12)
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert payload["decision"] == "allow"
+
+        _write(repo, "src/a.txt", "moved head\n")
+        new_head = _commit(repo, "move head")
+        moved_state = _pr_state(base_sha, new_head)
+        moved_state["pr_list"] = [_open_pr_entry(12, new_head, base_sha)]
+        moved_state["api"][
+            "repos/owner/repo/pulls/12/files?per_page=100&page=1"
+        ] = [{"filename": "src/a.txt"}]
+        h.set_state(moved_state)
+        proc, digest = h.run("digest")
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        url = "https://github.com/owner/repo/pull/12"
+        assert digest["stale_merge_ready"][0]["reasons"] == ["moved_head"]
+        assert digest["stale_merge_ready"][0]["url"] == url
+        stale_line = next(
+            line
+            for line in digest["text"].splitlines()
+            if line.startswith("- STALE PR #12:")
+        )
+        assert stale_line == (
+            f"- STALE PR #12: Feature PR — pr:12 {url} — re-gate needed "
+            f"(gated head {head_sha}, base {base_sha}, "
+            f"policy {digest['policy_sha']}; reasons: moved_head)"
+        )
+
+
+class TestRound63IndependentCli:
+    HEAD_SHA = "AbCdEf0123" * 4
+
+    def _pr(self, pr=7):
+        return {
+            "number": pr,
+            "title": f"PR {pr}",
+            "author": {"login": "michael-wojcik"},
+            "labels": [],
+            "headRefOid": self.HEAD_SHA,
+            "headRefName": "feat",
+            "baseRefName": "main",
+        }
+
+    def _seed_owned_parked_ledger(self, h, key, motion, pr=7):
+        rows = [
+            {
+                "v": 1,
+                "event": "job",
+                "at": "2026-12-26T12:00:00Z",
+                "job_id": "j1",
+                "run_id": "r1",
+                "item_key": key,
+                "motion": motion,
+                "title": "t",
+                "opens_pr": True,
+                "stage": "planned",
+                "branch": None,
+                "worktree": None,
+                "plan_path": None,
+                "pr": pr,
+                "head_sha": None,
+                "base_sha": None,
+            },
+            {
+                "v": 1,
+                "event": "job-end",
+                "at": "2026-12-26T12:01:00Z",
+                "job_id": "j1",
+                "outcome": "parked",
+            },
+            {
+                "v": 1,
+                "event": "park",
+                "at": "2026-12-26T12:02:00Z",
+                "item_key": key,
+                "needs": "owner",
+                "tried": "t",
+                "recommendation": "r",
+            },
+            {
+                "v": 1,
+                "event": "answer",
+                "at": "2026-12-26T12:03:00Z",
+                "item_key": key,
+                "text": "proceed",
+            },
+        ]
+        h.state_dir.mkdir(parents=True, exist_ok=True)
+        (h.state_dir / "ledger.jsonl").write_text(
+            "\n".join(json.dumps(row) for row in rows) + "\n",
+            encoding="utf-8",
+        )
+
+    def test_round63_b1_cli_select_non_issue_owned_pr_returns_head_sha(
+        self, tmp_path
+    ):
+        import auto_mode
+
+        expected = self.HEAD_SHA.lower()
+        failing = [
+            {
+                "name": "ci",
+                "status": "completed",
+                "conclusion": "failure",
+                "completed_at": "2026-12-26T00:00:00Z",
+                "id": 1,
+            }
+        ]
+        alert = {
+            "number": 11,
+            "id": 11,
+            "security_advisory": {"summary": "D"},
+        }
+        cases = [
+            (
+                "climb",
+                _policy_text(
+                    motions='["climb"]',
+                    extra='[[climb_targets]]\nid = "perf"\ntitle = "Perf"\n',
+                ),
+                "climb",
+                lambda main_sha: "climb:perf",
+                None,
+                None,
+                None,
+            ),
+            (
+                "create",
+                _policy_text(motions='["create"]'),
+                "create",
+                lambda main_sha: auto_mode.create_item_key("Add widget"),
+                "Add widget",
+                None,
+                None,
+            ),
+            (
+                "main-red",
+                _policy_text(motions='["main-red"]'),
+                "main-red",
+                lambda main_sha: f"main-red:{main_sha}",
+                None,
+                failing,
+                None,
+            ),
+            (
+                "security-alert",
+                _policy_text(
+                    motions='["security"]',
+                    extra='security_source = "alerts"\n',
+                ),
+                "security",
+                lambda main_sha: "security:alert:dependabot:11",
+                None,
+                None,
+                [alert],
+            ),
+        ]
+        for (
+            label,
+            policy,
+            motion,
+            key_for,
+            proposal,
+            check_runs,
+            alerts,
+        ) in cases:
+            base = tmp_path / label
+            base.mkdir(parents=True, exist_ok=True)
+            repo, main_sha = _setup_repo(base, policy)
+            api_extra = {}
+            if check_runs is not None:
+                api_extra[
+                    f"repos/owner/repo/commits/{main_sha}"
+                    "/check-runs?per_page=100&page=1"
+                ] = {"total_count": len(check_runs), "check_runs": check_runs}
+            if alerts is not None:
+                api_extra[
+                    "repos/owner/repo/dependabot/alerts"
+                    "?state=open&per_page=100&page=1"
+                ] = alerts
+                api_extra[
+                    "repos/owner/repo/code-scanning/alerts"
+                    "?state=open&per_page=100&page=1"
+                ] = []
+            state = _state(
+                main_sha, api_extra=api_extra, pr_list=[self._pr()]
+            )
+            h = Harness(base, repo, state)
+            h.env["HOME"] = str(base / "home")
+            (base / "home").mkdir(exist_ok=True)
+            key = key_for(main_sha)
+            self._seed_owned_parked_ledger(h, key, motion)
+            args = ["select"]
+            if proposal is not None:
+                args += ["--proposal", proposal]
+            proc, payload = h.run(*args, policy_ref="main", state_dir=True)
+            assert proc.returncode == 0, (label, proc.stdout, proc.stderr)
+            assert payload["action"] == "start", (label, payload)
+            assert payload["item"]["item_key"] == key, (label, payload)
+            assert payload["item"]["motion"] == motion, (label, payload)
+            assert payload["item"]["pr_number"] == 7, (label, payload)
+            assert payload["item"]["head_sha"] == expected, (label, payload)

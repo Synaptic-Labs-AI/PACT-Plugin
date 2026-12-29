@@ -2384,7 +2384,12 @@ class TestCapAndLedgerReaders:
             with pytest.raises(auto_mode.FactError) as exc:
                 auto_mode._fetch_open_prs(Path("."))
             assert exc.value.code == "gh_unreadable", raw
-        valid = {"number": 1, "title": "T", "baseRefName": "main"}
+        valid = {
+            "number": 1,
+            "title": "T",
+            "baseRefName": "main",
+            "headRefOid": "a" * 40,
+        }
         monkeypatch.setattr(auto_mode, "_gh_json", lambda *a, **k: [valid])
         prs = auto_mode._fetch_open_prs(Path("."))
         assert prs[0]["baseRefName"] == "main"
@@ -29009,7 +29014,7 @@ class TestRound49Remediation:
                     "title": "Fix",
                     "author": {"login": "michael-wojcik"},
                     "labels": [],
-                    "headRefOid": "h" * 40,
+                    "headRefOid": "a" * 40,
                     "baseRefOid": "b" * 40,
                     "headRefName": "feat",
                     "baseRefName": "main",
@@ -29537,7 +29542,7 @@ class TestRound49RemediationB:
                         "title": "PR 1",
                         "author": {"login": "michael-wojcik"},
                         "labels": [],
-                        "headRefOid": "h" * 40,
+                        "headRefOid": "a" * 40,
                         "baseRefOid": "b" * 40,
                         "headRefName": "feat",
                         "baseRefName": "main",
@@ -39408,3 +39413,729 @@ class TestRound62IndependentRemediation:
             entry["item_key"] == "issue:3" and entry["reason"] == "parked_skip"
             for entry in result["skipped"]
         ), result
+
+
+class TestRound63Base:
+    HEAD_UPPER = "ABCDEF0123456789ABCDEF0123456789ABCDEF01"
+    HEAD_LOWER = HEAD_UPPER.lower()
+    BASE_SHA = "b" * 40
+    POLICY_SHA = "c" * 40
+
+    def _pr(self, number, head=None, base="main", author="michael-wojcik"):
+        return {
+            "number": number,
+            "title": f"PR {number}",
+            "author": author,
+            "labels": [],
+            "headRefOid": head or self.HEAD_UPPER,
+            "baseRefName": base,
+        }
+
+    def _owned_ledger(self, item_key, motion, pr, *, park=False):
+        rows = [
+            _job(job_id="j1", item_key=item_key, motion=motion, pr=pr),
+            _row("job-end", job_id="j1", outcome="abandoned"),
+        ]
+        if park:
+            rows += [
+                _row(
+                    "park",
+                    item_key=item_key,
+                    needs="owner",
+                    tried="t",
+                    recommendation="r",
+                ),
+                _row("answer", item_key=item_key, text="proceed", at=T1),
+            ]
+        return rows
+
+    def _select(
+        self,
+        policy,
+        ledger,
+        prs,
+        *,
+        main_health=None,
+        issues=None,
+        alerts=None,
+        proposal=None,
+        default_branch="main",
+    ):
+        return auto_mode.select_next(
+            policy,
+            main_health or _main_health(),
+            self.BASE_SHA,
+            issues or [],
+            prs,
+            alerts or [],
+            {},
+            ledger,
+            proposal=proposal,
+            policy_sha=self.POLICY_SHA,
+            default_branch=default_branch,
+        )
+
+    def test_round63_b1_owned_pr_attaches_head_sha_for_non_issue_items(self):
+        alert = {"source": "dependabot", "number": 5, "title": "Alert"}
+        cases = [
+            (
+                "main-red",
+                _policy(motions=["main-red"]),
+                {"main_health": _main_health("red", "tip1")},
+                "main-red:tip1",
+                "main-red",
+                False,
+            ),
+            (
+                "climb",
+                _policy(
+                    motions=["climb"],
+                    climb_targets=[{"id": "perf", "title": "Perf"}],
+                ),
+                {},
+                "climb:perf",
+                "climb",
+                True,
+            ),
+            (
+                "create",
+                _policy(motions=["create"]),
+                {"proposal": "Add a widget"},
+                auto_mode.create_item_key("Add a widget"),
+                "create",
+                True,
+            ),
+            (
+                "security-alert",
+                _policy(motions=["security"], security_source="alerts"),
+                {"alerts": [alert]},
+                "security:alert:dependabot:5",
+                "security",
+                False,
+            ),
+        ]
+        for index, (label, policy, kwargs, item_key, motion, park) in enumerate(
+            cases
+        ):
+            pr_number = 20 + index
+            pr = self._pr(pr_number)
+            ledger = self._owned_ledger(
+                item_key, motion, pr_number, park=park
+            )
+            result = self._select(policy, ledger, [pr], **kwargs)
+            assert result["action"] == "start", (label, result)
+            assert result["item"]["item_key"] == item_key, (label, result)
+            assert result["item"]["pr_number"] == pr_number, (label, result)
+            assert result["item"]["head_sha"] == self.HEAD_LOWER, (
+                label,
+                result,
+            )
+
+            control = self._select(policy, [], [pr], **kwargs)
+            assert control["action"] == "start", (label, control)
+            assert control["item"]["item_key"] == item_key, (label, control)
+            assert control["item"]["pr_number"] is None, (label, control)
+            assert control["item"]["head_sha"] is None, (label, control)
+
+    def test_round63_b1_issue_and_pr_items_unchanged(self):
+        issue_policy = _policy(motions=["bugs"])
+        issue_pr = self._pr(31)
+        issue_ledger = self._owned_ledger("issue:1", "bugs", 31)
+        result = self._select(
+            issue_policy,
+            issue_ledger,
+            [issue_pr],
+            issues=[{"number": 1, "title": "Bug", "labels": ["bug"]}],
+        )
+        assert result["action"] == "start", result
+        assert result["item"]["item_key"] == "issue:1", result
+        assert result["item"]["pr_number"] == 31, result
+        assert result["item"]["head_sha"] == self.HEAD_LOWER, result
+
+        pr_policy = _policy(motions=["backlog"])
+        result = self._select(pr_policy, [], [self._pr(32)])
+        assert result["action"] == "start", result
+        assert result["item"]["item_key"] == "pr:32", result
+        assert result["item"]["pr_number"] == 32, result
+        assert result["item"]["head_sha"] == self.HEAD_LOWER, result
+
+    def test_round63_b1_non_default_base_control_unchanged(self):
+        policy = _policy(motions=["main-red"])
+        pr = self._pr(41, base="release/x")
+        ledger = self._owned_ledger("main-red:tip1", "main-red", 41)
+        result = self._select(
+            policy,
+            ledger,
+            [pr],
+            main_health=_main_health("red", "tip1"),
+        )
+        assert result["action"] == "none", result
+        assert result["item"] is None, result
+        assert any(
+            entry["item_key"] == "main-red:tip1"
+            and entry["reason"] == "non_default_base"
+            for entry in result["skipped"]
+        ), result
+
+    def test_round63_fetch_open_prs_head_ref_oid_validation(
+        self, monkeypatch
+    ):
+        base = {"number": 1, "title": "T", "baseRefName": "main"}
+        invalid = (
+            ("missing", dict(base)),
+            ("none", {**base, "headRefOid": None}),
+            ("int", {**base, "headRefOid": 123}),
+            ("bool", {**base, "headRefOid": True}),
+            ("list", {**base, "headRefOid": ["a" * 40]}),
+            ("dict", {**base, "headRefOid": {"sha": "a" * 40}}),
+            ("empty", {**base, "headRefOid": ""}),
+            ("short", {**base, "headRefOid": "a" * 39}),
+            ("long", {**base, "headRefOid": "a" * 41}),
+            ("non_hex", {**base, "headRefOid": "g" * 40}),
+            ("h_prefix", {**base, "headRefOid": "h" * 40}),
+            ("space", {**base, "headRefOid": " " * 40}),
+            ("newline", {**base, "headRefOid": "a" * 40 + "\n"}),
+        )
+        for label, raw in invalid:
+            monkeypatch.setattr(
+                auto_mode, "_gh_json", lambda *a, _raw=raw, **k: [_raw]
+            )
+            with pytest.raises(auto_mode.FactError) as exc:
+                auto_mode._fetch_open_prs(Path("."))
+            assert exc.value.code == "gh_unreadable", label
+            assert exc.value.detail == (
+                "gh pr list entry has no valid headRefOid"
+            ), label
+
+        monkeypatch.setattr(
+            auto_mode,
+            "_gh_json",
+            lambda *a, **k: [{"number": 1, "title": "T"}],
+        )
+        with pytest.raises(auto_mode.FactError) as exc:
+            auto_mode._fetch_open_prs(Path("."))
+        assert exc.value.detail == "gh pr list entry has no baseRefName"
+
+        for label, head in (
+            ("lower", "a" * 40),
+            ("upper", self.HEAD_UPPER),
+        ):
+            raw = {**base, "headRefOid": head}
+            monkeypatch.setattr(
+                auto_mode, "_gh_json", lambda *a, _raw=raw, **k: [_raw]
+            )
+            prs = auto_mode._fetch_open_prs(Path("."))
+            assert len(prs) == 1, label
+            assert prs[0]["headRefOid"] == head, label
+
+    def test_round63_render_digest_stale_merge_ready_includes_url(self):
+        base = {
+            "generated_at": T0,
+            "policy_sha": "p" * 40,
+            "policy_tip": "pt",
+        }
+        gated_head = "1" * 40
+        gated_base = "2" * 40
+        gated_policy = "3" * 40
+        url = "https://github.com/owner/repo/pull/6"
+        stale = {
+            "pr": 6,
+            "item_key": "pr:6",
+            "title": "Stale  PR",
+            "url": url,
+            "reasons": ["moved_head"],
+            "gated_head_sha": gated_head,
+            "gated_base_sha": gated_base,
+            "gated_policy_sha": gated_policy,
+        }
+        fresh = {
+            "pr": 5,
+            "item_key": "pr:5",
+            "title": "Fresh",
+            "url": "https://github.com/owner/repo/pull/5",
+        }
+        text = auto_mode.render_digest(
+            {**base, "merge_ready": [fresh], "stale_merge_ready": [stale]}
+        )
+        assert (
+            "- PR #5: Fresh — pr:5 https://github.com/owner/repo/pull/5"
+            in text
+        )
+        stale_line = next(
+            line
+            for line in text.splitlines()
+            if line.startswith("- STALE PR #6:")
+        )
+        gated = (
+            f"(gated head {gated_head}, base {gated_base}, policy "
+            f"{gated_policy}; reasons: moved_head)"
+        )
+        assert stale_line == (
+            f"- STALE PR #6: Stale PR — pr:6 {url} — re-gate needed "
+            f"{gated}"
+        )
+
+        no_url = {key: value for key, value in stale.items() if key != "url"}
+        text = auto_mode.render_digest(
+            {**base, "stale_merge_ready": [no_url]}
+        )
+        stale_line = next(
+            line
+            for line in text.splitlines()
+            if line.startswith("- STALE PR #6:")
+        )
+        assert stale_line == (
+            f"- STALE PR #6: Stale PR — pr:6 — re-gate needed {gated}"
+        )
+
+        empty_url = {**stale, "url": ""}
+        text = auto_mode.render_digest(
+            {**base, "stale_merge_ready": [empty_url]}
+        )
+        stale_line = next(
+            line
+            for line in text.splitlines()
+            if line.startswith("- STALE PR #6:")
+        )
+        assert "— pr:6 — re-gate needed " in stale_line, stale_line
+
+    def test_round63_merge_ready_item_parked_pr_reports_parked_skip(self):
+        policy = _policy(
+            motions=["climb"],
+            climb_targets=[{"id": "perf", "title": "Perf"}],
+        )
+        pr = self._pr(9)
+        ledger = [
+            _job(
+                job_id="j1",
+                item_key="climb:perf",
+                motion="climb",
+                title="Perf",
+                pr=9,
+            ),
+            _row("job-end", job_id="j1", outcome="merge-ready"),
+            _row(
+                "park",
+                item_key="pr:9",
+                needs="owner",
+                tried="t",
+                recommendation="r",
+            ),
+        ]
+        result = self._select(policy, ledger, [pr])
+        assert result["action"] == "none", result
+        assert result["reason"] == "parked_skip", result
+        assert any(
+            entry["item_key"] == "climb:perf"
+            and entry["reason"] == "parked_skip"
+            for entry in result["skipped"]
+        ), result
+
+        control = self._select(policy, ledger[:2], [pr])
+        assert control["action"] == "none", control
+        assert control["reason"] != "parked_skip", control
+        assert not any(
+            entry["reason"] == "parked_skip"
+            for entry in control["skipped"]
+        ), control
+
+
+class TestRound63IndependentBase:
+    HEAD_SHA = "AbCdEf0123" * 4
+    BASE_SHA = "0123456789abcdef" * 2 + "01234567"
+
+    def _owned_parked_ledger(self, key, motion, pr=7):
+        return [
+            _job(job_id="j1", item_key=key, motion=motion, pr=pr),
+            _row("job-end", job_id="j1", outcome="parked"),
+            _row(
+                "park",
+                item_key=key,
+                needs="owner",
+                tried="t",
+                recommendation="r",
+            ),
+            _row("answer", item_key=key, text="proceed"),
+        ]
+
+    def _pr(self, pr=7):
+        return {
+            "number": pr,
+            "title": f"PR {pr}",
+            "author": "michael-wojcik",
+            "headRefOid": self.HEAD_SHA,
+            "baseRefOid": self.BASE_SHA,
+            "headRefName": "feat",
+            "baseRefName": "main",
+        }
+
+    def test_round63_b1_non_issue_owned_pr_sets_lowercased_head_sha(self):
+        expected = self.HEAD_SHA.lower()
+        pr = self._pr()
+        proposal = "Add widget"
+        create_key = auto_mode.create_item_key(proposal)
+        alert = {"id": "11", "source": "dependabot", "title": "D"}
+        cases = (
+            (
+                "main-red",
+                _policy(motions=["main-red"]),
+                _main_health(state="red", tip="tip1", failing=["ci"]),
+                "main-red:tip1",
+                "main-red",
+                [],
+                None,
+            ),
+            (
+                "climb",
+                _policy(
+                    motions=["climb"],
+                    climb_targets=[{"id": "perf", "title": "Perf"}],
+                ),
+                _main_health(),
+                "climb:perf",
+                "climb",
+                [],
+                None,
+            ),
+            (
+                "create",
+                _policy(motions=["create"]),
+                _main_health(),
+                create_key,
+                "create",
+                [],
+                proposal,
+            ),
+            (
+                "security:alert",
+                _policy(motions=["security"], security_source="alerts"),
+                _main_health(),
+                "security:alert:dependabot:11",
+                "security",
+                [alert],
+                None,
+            ),
+        )
+        for label, policy, health, key, motion, alerts, prop in cases:
+            result = auto_mode.select_next(
+                policy,
+                health,
+                "tip1",
+                [],
+                [pr],
+                alerts,
+                {7: ["src/a.py"]},
+                self._owned_parked_ledger(key, motion),
+                proposal=prop,
+                policy_sha="p" * 40,
+                default_branch="main",
+            )
+            assert result["action"] == "start", (label, result)
+            assert result["item"]["item_key"] == key, (label, result)
+            assert result["item"]["pr_number"] == 7, (label, result)
+            assert result["item"]["head_sha"] == expected, (label, result)
+
+            # Control: without an owned PR the same item starts head_sha None.
+            control = auto_mode.select_next(
+                policy,
+                health,
+                "tip1",
+                [],
+                [pr],
+                alerts,
+                {7: ["src/a.py"]},
+                [],
+                proposal=prop,
+                policy_sha="p" * 40,
+                default_branch="main",
+            )
+            assert control["action"] == "start", (label, control)
+            assert control["item"]["pr_number"] is None, (label, control)
+            assert control["item"]["head_sha"] is None, (label, control)
+
+    def test_round63_b1_issue_and_pr_head_sha_controls_unchanged(self):
+        expected = self.HEAD_SHA.lower()
+        pr = self._pr()
+        issue = {"number": 3, "title": "Bug", "labels": ["bug"]}
+        issue_result = auto_mode.select_next(
+            _policy(motions=["bugs"]),
+            _main_health(),
+            "tip1",
+            [issue],
+            [pr],
+            [],
+            {},
+            self._owned_parked_ledger("issue:3", "bugs"),
+            policy_sha="p" * 40,
+            default_branch="main",
+        )
+        assert issue_result["action"] == "start"
+        assert issue_result["item"]["pr_number"] == 7
+        assert issue_result["item"]["head_sha"] == expected
+
+        # A stale-allow pr: item is selected with its own lowercased head.
+        stale_ledger = [
+            _job(job_id="j1", item_key="pr:7", motion="backlog", pr=7),
+            _row("job-end", job_id="j1", outcome="merge-ready"),
+            _row(
+                "gate",
+                pr=7,
+                decision="allow",
+                head_sha="1" * 40,
+                base_sha=self.BASE_SHA,
+                policy_sha="p" * 40,
+            ),
+        ]
+        pr_result = auto_mode.select_next(
+            _policy(motions=["backlog"]),
+            _main_health(),
+            self.BASE_SHA,
+            [],
+            [pr],
+            [],
+            {7: ["src/a.py"]},
+            stale_ledger,
+            policy_sha="p" * 40,
+            default_branch="main",
+        )
+        assert pr_result["action"] == "start", pr_result
+        assert pr_result["item"]["item_key"] == "pr:7"
+        assert pr_result["item"]["pr_number"] == 7
+        assert pr_result["item"]["head_sha"] == expected
+
+    def test_round63_oq2_fetch_open_prs_headrefoid_fail_closed(
+        self, monkeypatch
+    ):
+        for raw in (
+            {"number": 1, "title": "T", "baseRefName": "main"},
+            {"number": 1, "title": "T", "baseRefName": "main", "headRefOid": None},
+            {"number": 1, "title": "T", "baseRefName": "main", "headRefOid": 123},
+            {"number": 1, "title": "T", "baseRefName": "main", "headRefOid": ""},
+            {
+                "number": 1,
+                "title": "T",
+                "baseRefName": "main",
+                "headRefOid": "a" * 39,
+            },
+            {
+                "number": 1,
+                "title": "T",
+                "baseRefName": "main",
+                "headRefOid": "a" * 41,
+            },
+            {
+                "number": 1,
+                "title": "T",
+                "baseRefName": "main",
+                "headRefOid": "g" * 40,
+            },
+            {
+                "number": 1,
+                "title": "T",
+                "baseRefName": "main",
+                "headRefOid": "a" * 39 + " ",
+            },
+            {
+                "number": 1,
+                "title": "T",
+                "baseRefName": "main",
+                "headRefOid": " " + "a" * 40,
+            },
+        ):
+            monkeypatch.setattr(
+                auto_mode, "_gh_json", lambda *a, _raw=raw, **k: [_raw]
+            )
+            with pytest.raises(auto_mode.FactError) as exc:
+                auto_mode._fetch_open_prs(Path("."))
+            assert exc.value.code == "gh_unreadable", raw
+            assert "headRefOid" in exc.value.detail, raw
+        for value in (
+            "0123456789abcdef" * 2 + "01234567",
+            "ABCDEF0123" * 4,
+        ):
+            raw = {
+                "number": 2,
+                "title": "T",
+                "baseRefName": "main",
+                "headRefOid": value,
+            }
+            monkeypatch.setattr(
+                auto_mode, "_gh_json", lambda *a, _raw=raw, **k: [_raw]
+            )
+            prs = auto_mode._fetch_open_prs(Path("."))
+            assert prs[0]["number"] == 2
+            assert prs[0]["headRefOid"] == value
+
+    def test_round63_n1_stale_digest_line_includes_url(self):
+        base = {
+            "generated_at": T0,
+            "policy_sha": "a" * 40,
+            "policy_tip": "b" * 40,
+            "merge_ready": [],
+            "parked_for_other": [],
+            "in_flight": [],
+            "main_health": {
+                "state": "green",
+                "tip": "c" * 40,
+                "failing_checks": [],
+            },
+        }
+        url = "https://github.com/Owner/Repo/pull/6"
+        stale = {
+            "pr": 6,
+            "item_key": "pr:6",
+            "title": "Stale",
+            "url": url,
+            "reasons": ["moved_head"],
+            "gated_head_sha": "h" * 40,
+            "gated_base_sha": "g" * 40,
+            "gated_policy_sha": "p" * 40,
+        }
+        fresh = {
+            "pr": 5,
+            "item_key": "issue:1",
+            "title": "Fresh",
+            "url": "https://github.com/Owner/Repo/pull/5",
+        }
+        text = auto_mode.render_digest(
+            {**base, "merge_ready": [fresh], "stale_merge_ready": [stale]}
+        )
+        assert (
+            "- STALE PR #6: Stale — pr:6 " + url + " — re-gate needed "
+            in text
+        ), text
+        assert (
+            "- PR #5: Fresh — issue:1 "
+            "https://github.com/Owner/Repo/pull/5"
+            in text
+        ), text
+        stale_no_url = {k: v for k, v in stale.items() if k != "url"}
+        stale_no_url["pr"] = 7
+        stale_no_url["item_key"] = "pr:7"
+        stale_no_url["title"] = "NoUrl"
+        text_no_url = auto_mode.render_digest(
+            {**base, "stale_merge_ready": [stale_no_url]}
+        )
+        assert (
+            "- STALE PR #7: NoUrl — pr:7 — re-gate needed "
+            in text_no_url
+        ), text_no_url
+        assert "/pull/7" not in text_no_url
+
+    def test_round63_s1_state_root_docstrings_and_origin_first_behavior(
+        self, monkeypatch, tmp_path
+    ):
+        origin_doc = " ".join(
+            (auto_mode._origin_state_identity.__doc__ or "").split()
+        )
+        default_doc = " ".join(
+            (auto_mode._default_state_root_for.__doc__ or "").split()
+        )
+        for name, doc in (
+            ("_origin_state_identity", origin_doc),
+            ("_default_state_root_for", default_doc),
+        ):
+            assert "origin" in doc.lower(), name
+            assert "state root" in doc.lower(), name
+            assert "gh repo view" in doc.lower(), name
+            assert "GH_REPO" in doc, name
+            assert "policy and observation follow gh" in doc.lower(), name
+            assert "different repository" in doc.lower(), name
+
+        class StubCtx:
+            def __init__(self):
+                self.repo = tmp_path
+                self.state_dir_override = None
+                self.calls = 0
+
+            def repo_info(self):
+                self.calls += 1
+                return {
+                    "host": "github.com",
+                    "owner": "GhOwner",
+                    "repo": "GhRepo",
+                }
+
+        monkeypatch.setattr(
+            auto_mode, "get_auto_mode_dir", lambda: tmp_path / "state"
+        )
+        monkeypatch.setattr(
+            auto_mode,
+            "_remote_url",
+            lambda repo: "git@github.com:OriginOwner/OriginRepo.git",
+        )
+        ctx = StubCtx()
+        root = auto_mode._default_state_root_for(ctx)
+        assert root == (
+            tmp_path / "state" / "github.com" / "originowner" / "originrepo"
+        )
+        assert ctx.calls == 0
+
+    def test_round63_merge_ready_parked_pr_reports_parked_skip(self):
+        policy = _policy(
+            motions=["climb"],
+            climb_targets=[{"id": "perf", "title": "Perf"}],
+        )
+        pr = self._pr()
+        base = [
+            _job(job_id="j1", item_key="climb:perf", motion="climb", pr=7),
+            _row("job-end", job_id="j1", outcome="merge-ready"),
+        ]
+        parked = base + [
+            _row(
+                "park",
+                item_key="pr:7",
+                needs="owner",
+                tried="t",
+                recommendation="r",
+            )
+        ]
+        result = auto_mode.select_next(
+            policy,
+            _main_health(),
+            "tip1",
+            [],
+            [pr],
+            [],
+            {},
+            parked,
+            policy_sha="p" * 40,
+            default_branch="main",
+        )
+        assert result["action"] == "none", result
+        assert result["reason"] == "parked_skip", result
+        assert {
+            "item_key": "climb:perf",
+            "motion": "climb",
+            "reason": "parked_skip",
+        } in result["skipped"], result
+
+        # Control: answered park on pr:7 settles the merge-ready item instead.
+        answered = base + [
+            _row(
+                "park",
+                item_key="pr:7",
+                needs="owner",
+                tried="t",
+                recommendation="r",
+            ),
+            _row("answer", item_key="pr:7", text="proceed"),
+        ]
+        settled = auto_mode.select_next(
+            policy,
+            _main_health(),
+            "tip1",
+            [],
+            [pr],
+            [],
+            {},
+            answered,
+            policy_sha="p" * 40,
+            default_branch="main",
+        )
+        assert settled["action"] == "none", settled
+        assert settled["reason"] == "nothing_actionable", settled
+        assert not any(
+            entry.get("reason") == "parked_skip"
+            for entry in settled.get("skipped", [])
+        ), settled

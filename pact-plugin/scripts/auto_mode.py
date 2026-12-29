@@ -1277,6 +1277,13 @@ def _load_policy_ref(ctx: "Context", ref: str) -> dict:
 def _origin_state_identity(ctx: "Context"):
     """Validate the origin URL identity used for the state root.
 
+    The origin URL identity is authoritative for the state root even when
+    `gh repo view` resolves a different repository (for example `GH_REPO` or
+    a gh default repository differing from origin). Policy and observation
+    follow gh, so the lease and ledger stay under the origin-keyed state root
+    while gh reads target the other repository; keep the origin remote and
+    the gh target aligned.
+
     Returns (identity, parsed) where identity is the normalized
     (host, owner, name) tuple when the parsed origin has a valid slug and
     host, else None; parsed is the raw `_parse_remote_url` result. Shared by
@@ -1301,7 +1308,12 @@ def _default_state_root_for(ctx: "Context") -> Path:
 
     A parseable origin whose slug and host validate wins over gh repo info;
     otherwise the gh path runs, with the legacy origin-URL fallback and exact
-    error messages preserved when repo_info fails.
+    error messages preserved when repo_info fails. Origin-first is accepted
+    even when `gh repo view` resolves a different repository (for example
+    `GH_REPO` or a gh default repository differing from origin): policy and
+    observation follow gh, so the lease and ledger stay under the
+    origin-keyed state root while gh reads target the other repository; keep
+    the origin remote and the gh target aligned.
     """
     identity, parsed = _origin_state_identity(ctx)
     if identity is not None:
@@ -2157,6 +2169,11 @@ def _fetch_open_prs(repo: Path) -> list[dict]:
         base_ref = raw.get("baseRefName")
         if not isinstance(base_ref, str) or not base_ref.strip():
             raise FactError("gh_unreadable", "gh pr list entry has no baseRefName")
+        head_ref_oid = raw.get("headRefOid")
+        if not _is_sha(head_ref_oid):
+            raise FactError(
+                "gh_unreadable", "gh pr list entry has no valid headRefOid"
+            )
         out.append(
             {
                 "number": number,
@@ -2910,6 +2927,9 @@ def select_next(
             existing_pr = owned_open_pr_for_item(item["item_key"])
             if existing_pr is not None:
                 item["pr_number"] = existing_pr
+                item["head_sha"] = pr_head_sha(
+                    pr_by_number.get(existing_pr)
+                )
         item["plan_path"] = latest_plan_path(item["item_key"], ledger)
         answer = latest_answer_row(item["item_key"], ledger)
         if answer is not None:
@@ -13572,9 +13592,10 @@ def render_digest(data: dict) -> str:
         lines.append("## Stale merge-ready (re-gate needed)")
         for entry in stale:
             reasons = ", ".join(entry.get("reasons") or [])
+            suffix = f" {entry['url']}" if entry.get("url") else ""
             lines.append(
                 f"- STALE PR #{entry.get('pr')}: {digest_title(entry)} — "
-                f"{entry.get('item_key')} — re-gate needed "
+                f"{entry.get('item_key')}{suffix} — re-gate needed "
                 f"(gated head {entry.get('gated_head_sha')}, base "
                 f"{entry.get('gated_base_sha')}, policy {entry.get('gated_policy_sha')}; "
                 f"reasons: {reasons})"
