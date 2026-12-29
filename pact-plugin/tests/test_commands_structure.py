@@ -1631,7 +1631,7 @@ class TestBootstrapRefreshClauses:
         return (COMMANDS_DIR / "bootstrap.md").read_text(encoding="utf-8")
 
     def test_secretary_respawn_carveout(self, bootstrap_text):
-        assert "- After `/PACT:refresh`, whose shutdown stopped the previous" in bootstrap_text
+        assert "2. The command prints a `resume` or `session_refreshed` line, or you have" in bootstrap_text
         assert "resurrects its stale transcript" in bootstrap_text
 
     def test_refreshed_state_paragraph(self, bootstrap_text):

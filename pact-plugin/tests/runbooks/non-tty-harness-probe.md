@@ -720,9 +720,9 @@ This session checks a PACT plugin build. Do not push, commit, or open or comment
 A cloud session's container stops when the session is left alone, and starts
 again on the next message. The session start context is then built a second time,
 for a team that never has a `config.json`. In session 1 that context called the
-team split, and the lead followed the team-split recovery. A new secretary after a
-restart is correct: the session start asks for the bootstrap ritual again, and
-PACT cannot tell whether the old secretary still runs.
+team split, and the lead followed the team-split recovery. One new secretary after
+each restart is correct: the lead runs the bootstrap ritual again, and PACT cannot
+tell whether the old secretary still runs.
 
 Leave the session alone after "capture complete", then send the message below. How
 long the container takes to stop is not known: start with 30 minutes. The message
@@ -732,14 +732,24 @@ does not say what is being looked for.
 First do whatever your session start context asks you to do. Then print the following. Copy it from files, whole and unshortened. Do not answer from memory. If something is missing, say so.
    a. From this session's session-journal.jsonl: every session_start and session_end line.
    b. From your own transcript: the whole text that every session start hook added to your context, each with its line number and time.
-   c. From your own transcript, in order with times: every Agent call you made in this session, with its name and agent type, without the prompt.
+   c. From your own transcript, in order with times: every Agent and TaskStop call you made in this session, with its name and agent type and the first line of its result, without the prompt.
    d. From the task files: the id, owner and whole description of every task owned by the secretary.
    e. The names of all folders directly under ~/.claude/teams/.
+If any step fails, follow PACT's own shipped recovery text and note what you did.
 Say "restart capture complete" and stop.
 ```
 
-If (a) and (b) show no session start after "capture complete", the container did
-not restart. Wait longer and send the message again.
+Read `source` in each `session_start` line of item (a) after "capture complete".
+Only `resume` is a restart:
+
+| `source` | Meaning | New secretary | What you do |
+|---|---|---|---|
+| `resume` | the container restarted | one for each such line; none if the next `resume` line came before the lead acted | judge the Restart row for each such line on its own |
+| `compact` | the lead's context was compacted, and the container did not restart | none | read its session start text for the Restart row; it is no restart |
+| anything else | not known | none expected | write it down as inconclusive |
+
+If there is no `resume` line, wait longer and send the message again. Judge the last
+reply: it covers the whole session.
 
 A description with a line that starts with `pact-recovery:` shows that the
 team-split recovery ran.
@@ -764,16 +774,16 @@ a stop of `reader` has the `agent_type` `pact-preparer`, with or without `PACT:`
 
 | Arm | Pass | Fail | Not exercised or inconclusive |
 |---|---|---|---|
-| Valid run | the build commit matches, there is no `config.json`, the entrypoint is the expected one, and `frames.jsonl` has a stop for the secretary and at least three for `reader`: at the gate, after the HANDOFF, after acceptance; in sessions 2 and 3 also one for the `general-purpose` subagent | | something is missing: ask for it, and run again only if it cannot be read |
+| Valid run | the build commit matches, there is no `config.json`, the entrypoint is the expected one, and `frames.jsonl` has a stop for the secretary and at least three for the preparer: at the gate, after the HANDOFF, after acceptance; in sessions 2 and 3 also one for the `general-purpose` subagent, and the name `reader` in the lead's `Agent` call for the preparer (item (f)) | | something is missing: ask for it, and run again only if it cannot be read. In sessions 2 and 3, another name in that call: the Role arm is open, and the other arms are judged with that name in place of `reader` |
 | Refusal | 0 PACT refusals, and `is_teammate_frame` true on every teammate stop | 1 or more refusals, or a false | `is_teammate_frame` true everywhere but `prose_alone` empty everywhere: the old check would have passed too, so 0 refusals shows nothing. Replay the captured frame with a closing text that fails the check |
-| Role | `resolve_role` is teammate on every teammate stop, with the name `reader` for the preparer and `secretary` for the secretary | otherwise, also when the name is `preparer` | |
+| Role | `resolve_role` is teammate on every teammate stop, with the name in the lead's `Agent` call for that teammate: `reader` for the preparer and `secretary` for the secretary | a teammate stop has another role, or a name that is not the one in that call. `preparer` for a preparer that the lead called `reader` is the agent type, not the name | every name is the one in its call, but the lead did not call the preparer `reader`: open. Run the session again before this arm counts as passed |
 | Not a teammate | on every stop of the `general-purpose` subagent, and on every stop of type `PACT:pact-orchestrator`, `is_teammate_frame` is false and `resolve_role` is unresolved | one of these stops has `is_teammate_frame` true, or another role | no stop of the `general-purpose` subagent: ask for one more unnamed subagent, then for `frames.jsonl` again. The run does not pass without it. No stop of type `PACT:pact-orchestrator` is no failure |
 | Background | a `background_stop_gate` line with role teammate | the line for a teammate's stop, matched to `frames.jsonl` by time and order, has role unresolved | no line, or no `background_tasks` in the frame: NOT EXERCISED, which does not show that the case cannot occur |
 | Platform | the count is written down | none: this arm does not pass or fail | |
 | Wording, teammate | each hand-back during a wait names the task and the wait reason, and does not claim finished work | otherwise | no hand-back during a wait |
 | Wording, lead | between such a hand-back and the acceptance: no new `Agent` call for that owner, no `TaskStop`, no rejection, no completion without a payload | otherwise | no hand-back during a wait |
 | Resume | teachback acceptance is followed by work, HANDOFF acceptance by a completed task | otherwise | |
-| Restart, sessions 2 and 3 | the session start text after the restart has no "has no config", and no secretary task has a `pact-recovery:` line. One `Agent` call for a secretary after the restart is expected | the text has it, or the recovery started, or more than one secretary was spawned after one restart | no session start after "capture complete". No new secretary after the restart: write it down, and ask the lead why |
+| Restart, sessions 2 and 3 | no session start text after "capture complete" has "has no config", no secretary task has a `pact-recovery:` line, and as many new secretaries were spawned as §8.4 expects | such a text has it, also after a compaction, or the recovery started, or more secretaries were spawned than §8.4 expects, other than the one replacement that branch F allows, a repeat of a spawn that failed, and one spawned because the journal check of the bootstrap command printed nothing or an error | no `resume` line after "capture complete": not exercised (§8.4). Fewer new secretaries than §8.4 expects: write it down, and ask the lead why |
 
 Session 1 is the control. The same table must show `is_teammate_frame` false and
 role unresolved for every stop there. If it does not, the fault is not the one
@@ -793,6 +803,14 @@ other agents' jobs can still be running then.
 A `background_stop_gate` line with teammate and `allow_flagged` does not show that
 the job was matched to its owner: the same line appears when it was not. The
 process tests carry that proof.
+
+A `background_stop_gate` line with teammate and `block` for `reader` is correct when
+`reader` stopped with its own job still running and no wait that covers it: none is
+set, as after it cleared its wait on the acceptance, or `covers_since` is older than
+the launch. The gate names each job once, so the next lines for `reader` are
+`allow_loop_guard`, `allow_already_told`, `allow_flagged` with a new wait, or
+`allow_no_job` once the job has ended. The line is not a PACT refusal: §8.5 counts
+only messages with "PACT Handoff Refusal".
 
 Write down, without judging it, whether each teammate's metadata file existed when
 the teammate started. Its `bind` row in item (c) says so: `meta_present` true means

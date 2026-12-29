@@ -595,9 +595,10 @@ def _journal_decision(decision: str, reason: str | None, rule: str | None,
         # so a lost dispatch_decision leaves a durable trace rather than
         # vanishing.
         # ONE READER: commands/bootstrap.md has the lead compare the last ALLOW
-        # for the secretary with the last resume. It greps for `decision` with
-        # `subagent_type` straight after it, so keep that order and put no
-        # field between them on an ALLOW. No hook or script reads this event.
+        # or WARN for the secretary with the last resume, refresh, pause or
+        # session_end. It greps one line for `decision`, then `subagent_type`,
+        # so keep that order; fields between them are fine. No hook or script
+        # reads this event.
         append_event_checked(event, "dispatch_decision")
     except Exception:
         # Journal is best-effort; gate decision stands regardless.

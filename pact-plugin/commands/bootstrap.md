@@ -28,19 +28,20 @@ Spawn the session secretary using single-task dispatch — the `pact-secretary` 
 
 The secretary delivers the session briefing at spawn, answers memory queries during the session, and processes HANDOFFs at workflow boundaries. The briefing task is a discrete deliverable: the secretary MUST self-complete it (`TaskUpdate(status="completed")`) as the final act of delivering the briefing — you do NOT complete it, and you MUST NOT expect to. One exception: when the secretary still lacks Task tools and branch G of the persona's First-spawn verification applies, complete the briefing task yourself once the briefing arrives. Completing the task does NOT end the secretary's role; it continues as memory consultant and HANDOFF harvester for the rest of the session. Memory queries from any other agent are blocked until the secretary is alive.
 
-Spawn the secretary **only once per session**, except for the one replacement that branch F of the persona's First-spawn verification allows — reuse the same secretary for any subsequent memory queries or HANDOFF harvesting, also when this ritual runs again. Respawn it only in these cases:
-
-- After `/PACT:refresh`, whose shutdown stopped the previous secretary process.
-- After the session has resumed, with `claude --resume` or after a cloud container restart: once per resume, on the first run of this ritual after it.
-- When a team config exists without a `secretary` entry in its `members[]`.
-
-A compaction or a missing team config is no reason to respawn. To see whether the last resume is already handled, run:
+Spawn the secretary **only once per session**, except for the one replacement that branch F of the persona's First-spawn verification allows — reuse the same secretary for any subsequent memory queries or HANDOFF harvesting, also when this ritual runs again. To see whether a respawn is due, run:
 
 ```bash
-grep -oE '"source":"resume"|"decision":"ALLOW","subagent_type":"(PACT:)?pact-secretary"' "{session_dir}/session-journal.jsonl" | tail -1
+grep -oE '"source":"resume"|"type":"session_(refreshed|paused|end)"|"decision":"(ALLOW|WARN)".*"subagent_type":"(PACT:)?pact-secretary"' "{session_dir}/session-journal.jsonl" | tail -1
 ```
 
-If it prints the `resume` line, respawn. If it prints the `ALLOW` line, reuse the secretary. If it prints nothing or fails, reuse a secretary that owns an `in_progress` task, otherwise respawn.
+Take the first case that applies:
+
+1. A team config exists without a `secretary` entry in its `members[]`: respawn. A missing config does not count.
+2. The command prints a `resume` or `session_refreshed` line, or you have stopped the secretary and not spawned it again: respawn.
+3. It prints a `pact-secretary` line: reuse the secretary. If that `Agent` call returned an error, respawn instead.
+4. Anything else, also when it prints nothing or an error: reuse a secretary that owns an `in_progress` task; if there is none, respawn.
+
+Never message the secretary to find out whether it still runs. A spawn that the gate let through with a warning has started: do not repeat it.
 
 To respawn, first stop the old secretary by name with `TaskStop`; an answer that it is not found or not running counts as stopped. Then do steps 1 to 3 above, with the same name. In every case the respawn is MANDATORY BEFORE any `SendMessage` to the secretary name: a send to the stopped name resurrects its stale transcript instead of starting fresh.
 

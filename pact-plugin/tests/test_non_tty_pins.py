@@ -150,7 +150,8 @@ _SUBAGENT_TYPE_OUTSIDE_CALLS = {
     ("agents/pact-orchestrator.md", 'subagent_type="pact-secretary"'): 1,
     ("commands/bootstrap.md", 'subagent_type="pact-secretary"'): 1,
     ("commands/bootstrap.md",
-     """'"source":"resume"|"decision":"ALLOW","subagent_type":"(PACT:)?pact-secretary"'"""): 1,
+     """'"source":"resume"|"type":"session_(refreshed|paused|end)"|"decision":"(ALLOW|WARN)".*"""
+     """"subagent_type":"(PACT:)?pact-secretary"'"""): 1,
     ("commands/peer-review.md", "subagent_type"): 1,
 }
 
@@ -957,8 +958,15 @@ def test_a_failed_pin_shows_where_the_text_parts(text, shown):
      "First-spawn verification applies, complete the briefing task yourself once the briefing arrives."),
     ("agents/pact-orchestrator.md",
      "Re-invoke Skill(\"PACT:bootstrap\") when: - The session has just resumed, with claude "
-     "--resume or after a cloud container restart. The first run after a resume also respawns "
-     "the secretary. - The team config"),
+     "--resume or after a cloud container restart, or /PACT:refresh or /PACT:pause has stopped "
+     "your teammates and work goes on. The first run after either also respawns the secretary. "
+     "- The team config"),
+    ("agents/pact-orchestrator.md",
+     "In a cloud session, a teammate follows every rule for an in-process teammate, in this file "
+     "and in every other PACT text."),
+    ("skills/pact-agent-teams/SKILL.md",
+     "In a cloud session, where your lead's address is main, you follow every rule for an "
+     "in-process teammate, in this skill and in every other PACT text."),
     ("agents/pact-orchestrator.md",
      "- The team config ({config_dir}/teams/{team_name}/config.json) exists, but its members[] "
      "contains no secretary entry. The bootstrap ritual is the only path that re-establishes the "
@@ -1210,15 +1218,41 @@ def test_a_failed_pin_shows_where_the_text_parts(text, shown):
      'Session 1 ran an earlier message. It gave the preparer no name, so the lead called it '
      'preparer, and it had no step 3.'),
     ("tests/runbooks/non-tty-harness-probe.md",
-     '| Valid run | the build commit matches, there is no config.json, the entrypoint is the '
-     'expected one, and frames.jsonl has a stop for the secretary and at least three for '
-     'reader: at the gate, after the HANDOFF, after acceptance; in sessions 2 and 3 also one '
-     'for the general-purpose subagent | | something is missing: ask for it, and run again '
-     'only if it cannot be read |'),
+     '| Valid run | the build commit matches, there is no config.json, the entrypoint is '
+     'the expected one, and frames.jsonl has a stop for the secretary and at least three '
+     'for the preparer: at the gate, after the HANDOFF, after acceptance; in sessions 2 '
+     "and 3 also one for the general-purpose subagent, and the name reader in the lead's "
+     'Agent call for the preparer (item (f)) | | something is missing: ask for it, and '
+     'run again only if it cannot be read. In sessions 2 and 3, another name in that '
+     'call: the Role arm is open, and the other arms are judged with that name in place '
+     'of reader |'),
     ("tests/runbooks/non-tty-harness-probe.md",
-     '| Role | resolve_role is teammate on every teammate stop, with the name reader for the '
-     'preparer and secretary for the secretary | otherwise, also when the name is preparer | '
-     '|'),
+     '| Role | resolve_role is teammate on every teammate stop, with the name in the '
+     "lead's Agent call for that teammate: reader for the preparer and secretary for the "
+     'secretary | a teammate stop has another role, or a name that is not the one in '
+     'that call. preparer for a preparer that the lead called reader is the agent type, '
+     'not the name | every name is the one in its call, but the lead did not call the '
+     'preparer reader: open. Run the session again before this arm counts as passed |'),
+    ("tests/runbooks/non-tty-harness-probe.md",
+     'Read source in each session_start line of item (a) after "capture complete". Only '
+     'resume is a restart: | source | Meaning | New secretary | What you do | '
+     '|---|---|---|---| | resume | the container restarted | one for each such line; '
+     'none if the next resume line came before the lead acted | judge the Restart row '
+     "for each such line on its own | | compact | the lead's context was compacted, and "
+     'the container did not restart | none | read its session start text for the Restart '
+     'row; it is no restart | | anything else | not known | none expected | write it '
+     'down as inconclusive | If there is no resume line, wait longer and send the '
+     'message again. Judge the last reply: it covers the whole session.'),
+    ("tests/runbooks/non-tty-harness-probe.md",
+     '| Restart, sessions 2 and 3 | no session start text after "capture complete" has '
+     '"has no config", no secretary task has a pact-recovery: line, and as many new '
+     'secretaries were spawned as §8.4 expects | such a text has it, also after a '
+     'compaction, or the recovery started, or more secretaries were spawned than §8.4 '
+     'expects, other than the one replacement that branch F allows, a repeat of a spawn '
+     'that failed, and one spawned because the journal check of the bootstrap command '
+     'printed nothing or an error | no resume line after "capture complete": not '
+     'exercised (§8.4). Fewer new secretaries than §8.4 expects: write it down, and ask '
+     'the lead why |'),
     ("tests/runbooks/non-tty-harness-probe.md",
      'Its preparer is preparer, not reader, and it needs no stop of a general-purpose '
      'subagent.'),
@@ -1244,16 +1278,18 @@ _SECRETARY_RESPAWN = (
     "Spawn the secretary **only once per session**, except for the one replacement that "
     "branch F of the persona's First-spawn verification allows — reuse the same secretary "
     "for any subsequent memory queries or HANDOFF harvesting, also when this ritual runs "
-    "again. Respawn it only in these cases: - After /PACT:refresh, whose shutdown stopped "
-    "the previous secretary process. - After the session has resumed, with claude --resume "
-    "or after a cloud container restart: once per resume, on the first run of this ritual "
-    "after it. - When a team config exists without a secretary entry in its members[]. A "
-    "compaction or a missing team config is no reason to respawn. To see whether the last "
-    "resume is already handled, run: bash grep -oE '\"source\":\"resume\"|"
-    "\"decision\":\"ALLOW\",\"subagent_type\":\"(PACT:)?pact-secretary\"' "
-    "\"{session_dir}/session-journal.jsonl\" | tail -1 If it prints the resume line, "
-    "respawn. If it prints the ALLOW line, reuse the secretary. If it prints nothing or "
-    "fails, reuse a secretary that owns an in_progress task, otherwise respawn. To respawn, first "
+    "again. To see whether a respawn is due, run: bash grep -oE '\"source\":\"resume\"|"
+    "\"type\":\"session_(refreshed|paused|end)\"|\"decision\":\"(ALLOW|WARN)\".*"
+    "\"subagent_type\":\"(PACT:)?pact-secretary\"' "
+    "\"{session_dir}/session-journal.jsonl\" | tail -1 Take the first case that applies: 1. A "
+    "team config exists without a secretary entry in its members[]: respawn. A missing config "
+    "does not count. 2. The command prints a resume or session_refreshed line, or you have "
+    "stopped the secretary and not spawned it again: respawn. 3. It prints a pact-secretary "
+    "line: reuse the secretary. If that Agent call returned an error, respawn instead. 4. "
+    "Anything else, also when it prints nothing or an error: reuse a secretary that "
+    "owns an in_progress task; if there is none, respawn. Never message the "
+    "secretary to find out whether it still runs. A spawn that the gate let through with a "
+    "warning has started: do not repeat it. To respawn, first "
     "stop the old secretary by name with TaskStop; an answer that it is not found or not "
     "running counts as stopped. Then do steps 1 to 3 above, with the same name. In every "
     "case the respawn is MANDATORY BEFORE any SendMessage to the secretary name: a send to "
@@ -1284,7 +1320,7 @@ def test_the_resume_check_reads_what_the_hooks_write(tmp_path, monkeypatch, has_
         for kind in ("teams", "tasks"):  # with no config the team is named after the session
             (world.config / kind / TEAM).rename(world.config / kind / f"session-{LEAD_SID[:8]}")
     lead = {"session_id": LEAD_SID, "cwd": str(world.project)}
-    commands = re.findall(r"```bash\n(grep .*)\n```", _read(_PLUGIN_ROOT / "commands/bootstrap.md"))
+    commands = re.findall(r"```bash\n\s*(grep .*)\n\s*```", _read(_PLUGIN_ROOT / "commands/bootstrap.md"))
     assert len(commands) == 1
 
     def check() -> str:
@@ -1298,15 +1334,48 @@ def test_the_resume_check_reads_what_the_hooks_write(tmp_path, monkeypatch, has_
         assert starts[-1] == source
         return check()
 
-    def spawn() -> str:
+    def spawn(mode: str = "") -> str:
         frame = roster.pre_agent_frame(world.config, roster.tool_use_id(1), "secretary", agent_type)
+        if mode:
+            frame["tool_input"]["prompt"] += " Do this first." * 200
+            monkeypatch.setenv("PACT_DISPATCH_INLINE_MISSION_MODE", mode)
         world.run({**frame, **lead}, HOOKS_DIR / "dispatch_gate.py")
+        monkeypatch.delenv("PACT_DISPATCH_INLINE_MISSION_MODE", raising=False)
         return check()
 
-    resumed = '"source":"resume"'
-    spawned = f'"decision":"ALLOW","subagent_type":{json.dumps(agent_type)}'
-    assert [start("startup"), spawn(), start("compact"), start("resume"), start("compact"),
-            spawn(), start("compact")] == ["", spawned, spawned, resumed, resumed, spawned, spawned]
+    def write(fields: dict, event: str = "session_refreshed") -> str:
+        subprocess.run(
+            ["python3", str(HOOKS_DIR / "shared/session_journal.py"), "write", "--type",
+             event, "--session-dir", str(world.session_dir(LEAD_SID)), "--stdin"],
+            input=json.dumps(fields), text=True, check=True, capture_output=True)
+        return check()
+
+    resumed, refreshed = '"source":"resume"', '"type":"session_refreshed"'
+    tail = f'"subagent_type":{json.dumps(agent_type)}'
+    allowed = f'"decision":"ALLOW",{tail}'
+    ruled = '"decision":"{}","rule":"long_inline_mission",' + tail
+    warned, shadowed = ruled.replace("{}", "WARN"), ruled.replace("{}", "ALLOW")
+    bare = {"consolidation_completed": True, "halt_active": False}
+    full = {**bare, "team_name": TEAM, "next_phase": "CODE",
+            "feature_subject": 'say "decision":"ALLOW","subagent_type":"pact-secretary"'}
+    paused = {"pr_number": 1, "pr_url": "u", "branch": "b", "worktree_path": "/w",
+              "consolidation_completed": True, "team_name": TEAM}
+    steps = [
+        (lambda: start("startup"), ""), (spawn, allowed), (lambda: start("compact"), allowed),
+        (lambda: start("resume"), resumed), (lambda: start("compact"), resumed),
+        (lambda: start("resume"), resumed), (lambda: spawn("deny"), resumed),
+        (lambda: spawn("warn"), warned), (lambda: start("resume"), resumed),
+        (lambda: spawn("shadow"), shadowed), (lambda: write(bare), refreshed),
+        (lambda: start("compact"), refreshed), (spawn, allowed),
+        (lambda: write(full), refreshed), (spawn, allowed),
+        (lambda: spawn("deny"), allowed), (lambda: start("compact"), allowed),
+        (lambda: write(paused, "session_paused"), '"type":"session_paused"'), (spawn, allowed),
+        (lambda: write({}, "session_end"), '"type":"session_end"'),
+    ]
+    assert [step() for step, _ in steps] == [printed for _, printed in steps]
+    decisions = [e["decision"] for e in world.events(LEAD_SID) if e["type"] == "dispatch_decision"]
+    assert decisions == ["ALLOW", "DENY", "WARN", "ALLOW", "ALLOW", "ALLOW", "DENY",
+                         "ALLOW"]
 
 
 def test_the_documented_subagent_stop_keys_match_the_fixture():
