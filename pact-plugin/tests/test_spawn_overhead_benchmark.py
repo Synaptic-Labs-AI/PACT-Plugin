@@ -238,6 +238,10 @@ class TestSpawnOverheadRegression:
         A direct reference (Read or string-embed) would deliver
         bootstrap.md content on every teammate spawn, defeating the
         lazy-load contract.
+
+        The one exception names the file and delivers nothing from it: after
+        a compaction, the lead is told to read it when it stopped the
+        secretary, because the same message can forbid the invocation.
         """
         session_init_src = (
             _REPO_ROOT / "hooks" / "session_init.py"
@@ -246,6 +250,10 @@ class TestSpawnOverheadRegression:
             _REPO_ROOT / "hooks" / "peer_inject.py"
         ).read_text(encoding="utf-8")
 
+        for pointer in ("f'`{plugin_root}/commands/bootstrap.md`' if plugin_root",
+                        'else "the PACT plugin\'s `commands/bootstrap.md`"'):
+            assert session_init_src.count(pointer) == 1
+            session_init_src = session_init_src.replace(pointer, "")
         assert "bootstrap.md" not in session_init_src, (
             "session_init.py references bootstrap.md directly — this is a "
             "spawn-path regression. bootstrap.md must only be loaded "

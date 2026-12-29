@@ -125,7 +125,7 @@ python3 -I "{plugin_root}/hooks/shared/session_journal.py" verify-last --stdin <
 JSON
 ```
 
-If this block fails, run it once more; a second copy of the event does no harm. Then stop the teammates, whether or not the block succeeded.
+If this block fails, run it once more; a second copy of the event does no harm. Then stop the teammates, whether or not the block succeeded. If it failed twice and work goes on after the stop, spawn the secretary again without the journal check, with steps 1 to 3 of `/PACT:bootstrap` Step 2, before any message to that name.
 
 ```
 For each active teammate:

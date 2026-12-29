@@ -304,7 +304,7 @@ python3 -I "{plugin_root}/hooks/shared/session_journal.py" verify-last --stdin <
 JSON
 ```
 
-If this block fails, run it once more; a second copy of the event does no harm. Then stop the teammates, whether or not the block succeeded.
+If this block fails, run it once more; a second copy of the event does no harm. Then stop the teammates, whether or not the block succeeded. If it failed twice and work goes on after the stop, spawn the secretary again without the journal check, with steps 1 to 3 of `/PACT:bootstrap` Step 2, before any message to that name.
 
 ```
 For each active teammate:
@@ -316,7 +316,7 @@ Treat a `TaskStop` not-found / already-exited error as already-stopped success a
 The secretary is included in the loop. Stop it LAST. Take the first case that applies:
 - It is no longer running (an idle teammate is still running): there is nothing to stop, and you send no reminder. If step 6 sent it a propagate request and it did not report the `sync_status` of the sync that request asked for, tell the user that the Working Memory block may not be updated.
 - Step 6 sent it no propagate request, or it has reported the `sync_status` of the sync that request asked for: stop it. A `sync_status` it reported before the request does not count.
-- Step 6 sent it a propagate request, and that report has not come: send it one reminder and end your turn. In your next turn, stop it; if the report has still not come, also tell the user that the Working Memory block may not be updated.
+- Step 6 sent it a propagate request, and that report has not come: send it one reminder and end your turn. In your next turn, stop it; if the report has still not come, also tell the user that the Working Memory block may not be updated. If the user goes on with work instead, let that sync finish first: stop the secretary and run `/PACT:bootstrap` only when the report has come or the secretary has gone idle.
 
 **If step 5 took its cannot-confirm branch**, the secretary may still be mid-harvest: stop it all the same, and say so in the report, so an undrained journal is visible rather than silent.
 

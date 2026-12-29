@@ -873,6 +873,71 @@ class TestRefreshSurfacingMatrix:
         assert "Pre-refresh agents" not in additional
 
 
+    _SPAWN = {"type": "dispatch_decision", "decision": "ALLOW",
+              "subagent_type": "PACT:pact-secretary"}
+    _STOP = {"type": "teammates_stopped"}
+
+    @pytest.mark.parametrize("events, expected", [
+        ([_SPAWN], "running"),
+        ([_SPAWN, _STOP], "stopped"),
+        ([_SPAWN, _STOP, {"type": "session_end"}, {"type": "session_start", "source": "resume"}],
+         "stopped"),
+        ([_STOP, _SPAWN], "running"),
+        ([_STOP, _SPAWN, _STOP], "stopped"),
+        ([_STOP, {**_SPAWN, "subagent_type": "pact-secretary"}], "running"),
+        ([_STOP, {**_SPAWN, "decision": "WARN", "rule": "long_inline_mission"}], "running"),
+        ([_STOP, {**_SPAWN, "decision": "DENY", "rule": "name_not_unique"}], "running"),
+        ([_STOP, {**_SPAWN, "decision": "DENY", "rule": "no_task_assigned"}], "stopped"),
+        ([_STOP, {**_SPAWN, "subagent_type": "PACT:pact-architect"}], "stopped"),
+        ([], "unknown"),
+        (None, "unknown"),
+    ], ids=["never-stopped", "stopped", "stopped-then-resumed", "spawned-again", "stopped-twice",
+            "bare-type", "warned", "name-in-use", "other-refusal", "other-specialist",
+            "empty-journal", "unreadable-journal"])
+    @pytest.mark.parametrize("root", [True, False], ids=["plugin-root", "no-plugin-root"])
+    def test_a_compaction_says_whether_the_secretary_was_stopped(
+        self, monkeypatch, tmp_path, events, expected, root
+    ):
+        """The hook reads the stop and the spawns from the journal; the lead does
+        not have to remember them. Only a journal that settles nothing leaves the
+        condition to the lead."""
+        session_id = "aabb1122-0000-0000-0000-00000000cafe"
+        project_dir, session_dir = self._seed(tmp_path, session_id, refresh=False)
+        journal = Path(session_dir) / "session-journal.jsonl"
+        journal.unlink(missing_ok=True)
+        if events is None:
+            journal.mkdir()
+        else:
+            journal.write_text("".join(
+                json.dumps({"v": 1, "ts": "2026-07-10T12:00:00Z", **e}) + "\n" for e in events))
+        if root:
+            monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", "/plugin")
+        else:
+            monkeypatch.delenv("CLAUDE_PLUGIN_ROOT", raising=False)
+        # The start event of this launch would be the journal's first event.
+        monkeypatch.setattr("session_init.append_event", lambda event: True)
+        output = self._run_main(
+            monkeypatch, tmp_path,
+            {"session_id": session_id, "source": "compact", "agent_type": _LEAD_AGENT_TYPE},
+            project_dir,
+        )
+        additional = output["hookSpecificOutput"]["additionalContext"]
+        path = "`/plugin/commands/bootstrap.md`" if root else "the PACT plugin's `commands/bootstrap.md`"
+        message = ("Re-engage secretary: SendMessage(to='secretary', "
+                   "message='Post-compaction: deliver session briefing with current state.').")
+        condition = (" If /PACT:pause or the end-session step of /PACT:wrap-up stopped it, "
+                     f"first read {path} and follow Step 2 instead.")
+        stopped = ("The teammates were stopped by /PACT:pause or /PACT:wrap-up, and the "
+                   "secretary has not been spawned again. Do NOT message it or any other "
+                   "stopped teammate (a send RESUMES its stale transcript). If work goes on, "
+                   f"first read {path} and follow Step 2 to spawn the secretary again.")
+        assert (message in additional, condition in additional, stopped in additional) == {
+            "running": (True, False, False),
+            "stopped": (False, False, True),
+            "unknown": (True, True, False),
+        }[expected]
+
+
 class TestCompactSummaryCleanup:
     """Tests for stale compact-summary.txt cleanup in session_init.main()."""
 
@@ -3409,7 +3474,9 @@ class TestRecoveryFrameNamesAReadableSurface:
                 r"State recovery: \(1\) TaskList for current tasks, "
                 r"\(2\) read the task files of in-progress tasks "
                 r"\(TaskGet does not surface metadata\)\. "
-                r"Re-engage secretary: SendMessage\("
+                r"When /PACT:bootstrap reused the secretary instead of spawning it, "
+                r"re-engage it: SendMessage\(to='secretary', message='Context "
+                r"cleared: deliver fresh briefing with current project state\.'\)\."
             ),
         ),
     ]

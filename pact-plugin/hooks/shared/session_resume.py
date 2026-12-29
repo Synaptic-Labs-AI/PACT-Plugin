@@ -2419,6 +2419,33 @@ def has_unspent_refresh(session_dir: str | None) -> bool:
         return False
 
 
+def secretary_was_stopped(session_dir: str | None) -> bool | None:
+    """True when session_dir's journal holds a teammates_stopped event with no
+    later spawn of the secretary, False when it does not, None when the journal
+    gives no event to judge by (missing, empty or unreadable).
+
+    Counts the spawns that the journal check in commands/bootstrap.md counts:
+    ALLOW, WARN, and DENY because the name was in use. Never raises.
+    """
+    try:
+        events = read_events_from(session_dir) if session_dir else []
+        if not events:
+            return None
+        stopped = False
+        for event in events:
+            if event.get("type") == "teammates_stopped":
+                stopped = True
+            elif (event.get("type") == "dispatch_decision"
+                    and event.get("subagent_type") in ("pact-secretary", "PACT:pact-secretary")
+                    and (event.get("decision") in ("ALLOW", "WARN")
+                         or (event.get("decision"), event.get("rule"))
+                         == ("DENY", "name_not_unique"))):
+                stopped = False
+        return stopped
+    except Exception:
+        return None
+
+
 def _check_pr_state(pr_number: int | str) -> str:
     """
     Check PR state via ``gh pr view``. Returns uppercase state or empty on error.

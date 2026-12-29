@@ -480,7 +480,7 @@ H. **Stop on messaging failure.** If `SendMessage` is also unavailable or unreac
 
 #### Hook WARN signals are STOP signals
 
-When a PreToolUse hook (`bootstrap_gate`, `dispatch_gate`, etc.) emits a WARN-shaped advisory or a `permissionDecision: deny` rationale, treat it as a HARD STOP. **WARN means STOP and re-dispatch correctly** — not "note the warning and proceed". Rationalizing past a WARN ("the gate is overly cautious", "this case doesn't apply") is the failure mode the WARN exists to prevent. If a gate fires unexpectedly on a dispatch you believe is correct, the dispatch is likely subtly wrong; investigate before retrying. A spawn that drew only a warning has started: do not repeat it for the secretary, and stop any other teammate by name with `TaskStop` before you dispatch it again.
+When a PreToolUse hook (`bootstrap_gate`, `dispatch_gate`, etc.) emits a WARN-shaped advisory or a `permissionDecision: deny` rationale, treat it as a HARD STOP. **WARN means STOP and re-dispatch correctly** — not "note the warning and proceed". Rationalizing past a WARN ("the gate is overly cautious", "this case doesn't apply") is the failure mode the WARN exists to prevent. If a gate fires unexpectedly on a dispatch you believe is correct, the dispatch is likely subtly wrong; investigate before retrying. A spawn that drew only a warning has started, unless the `Agent` call returned an error: do not repeat it for the secretary, and stop any other teammate by name with `TaskStop` before you dispatch it again.
 
 ### Reuse vs. Spawn Decision
 
@@ -506,7 +506,7 @@ Exceptions:
 
 `TaskStop("{teammate_name}")` is the termination primitive and PACT's shutdown flows call it directly, sending no `shutdown_request` first. `TaskStop` reaps the pane/process and removes the roster entry; the team config file and team identity survive.
 
-If you stop the secretary outside `/PACT:refresh`, `/PACT:pause` and `/PACT:wrap-up` and work goes on, spawn it again at once, without the journal check, with steps 1 to 3 of `/PACT:bootstrap` Step 2, before any message to that name.
+If you stop the secretary outside `/PACT:refresh`, `/PACT:pause` and `/PACT:wrap-up`, or the journal write that one of them makes for the stop failed twice, and work goes on, spawn it again at once, without the journal check, with steps 1 to 3 of `/PACT:bootstrap` Step 2, before any message to that name.
 
 **Inter-teammate messages always go individually by name.** `SendMessage` requires a specific `to=` recipient — there is no broadcast addressing mode. To reach multiple teammates (HALT, shutdown, plan approval, structured protocol messages, plain-text announcements), iterate over the relevant teammates and send one `SendMessage` per recipient. Use the Lead-Side HALT Fan-Out idiom below as the canonical pattern.
 

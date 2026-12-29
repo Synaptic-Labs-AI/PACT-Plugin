@@ -166,6 +166,7 @@ from shared.session_resume import (
     check_resumption_context,
     check_resume_state,
     has_unspent_refresh,
+    secretary_was_stopped,
     record_team_realign,
 )
 from shared.stale_session import session_block_rows
@@ -2422,12 +2423,30 @@ def main():
                         "to respawn the secretary first."
                     )
                 else:
-                    _secretary_clause = (
-                        "Re-engage secretary: SendMessage(to='secretary', "
-                        "message='Post-compaction: deliver session briefing with current state.'). "
-                        "If /PACT:pause or the end-session step of /PACT:wrap-up stopped it, "
-                        "run /PACT:bootstrap first instead."
+                    _bootstrap_file = (
+                        f'`{plugin_root}/commands/bootstrap.md`' if plugin_root
+                        else "the PACT plugin's `commands/bootstrap.md`"
                     )
+                    # None, a journal that settles nothing, keeps the condition.
+                    _stopped = secretary_was_stopped(session_dir) if frame_is_lead else None
+                    if _stopped:
+                        _secretary_clause = (
+                            "The teammates were stopped by /PACT:pause or /PACT:wrap-up, and "
+                            "the secretary has not been spawned again. Do NOT message it or any "
+                            "other stopped teammate (a send RESUMES its stale transcript). "
+                            f"If work goes on, first read {_bootstrap_file} and follow Step 2 "
+                            "to spawn the secretary again."
+                        )
+                    else:
+                        _secretary_clause = (
+                            "Re-engage secretary: SendMessage(to='secretary', "
+                            "message='Post-compaction: deliver session briefing with current state.')."
+                        )
+                        if _stopped is None:
+                            _secretary_clause += (
+                                " If /PACT:pause or the end-session step of /PACT:wrap-up "
+                                f"stopped it, first read {_bootstrap_file} and follow Step 2 instead."
+                            )
                 # The compact-summary path is single-use: the secretary ARCHIVES
                 # it after processing, so a lead that reads even slightly later
                 # finds nothing there. Naming only the canonical path sends the
@@ -2544,7 +2563,8 @@ def main():
                     f'State recovery: '
                     f'(1) TaskList for current tasks, '
                     f'(2) read the task files of in-progress tasks (TaskGet does not surface metadata). '
-                    f"Re-engage secretary: SendMessage(to='secretary', "
+                    f"When /PACT:bootstrap reused the secretary instead of spawning it, "
+                    f"re-engage it: SendMessage(to='secretary', "
                     f"message='Context cleared: deliver fresh briefing with current project state.')."
                 ))
             elif source in ("resume", "fork"):

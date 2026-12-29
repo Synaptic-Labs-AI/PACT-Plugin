@@ -747,7 +747,7 @@ Only `resume` is a restart:
 |---|---|---|---|
 | `resume` | the container restarted | one for each such line; none if the next `resume` line came before the lead acted | judge the Restart row for each such line on its own |
 | `compact` | the lead's context was compacted, and the container did not restart | none | read its session start text for the Restart row; it is no restart |
-| anything else | not known | one if the journal check in item (c) did not print a `pact-secretary` line, otherwise none | write it down as inconclusive |
+| anything else | not known | one if a journal check in item (c), run after the previous secretary spawn and before the next one, did not print a `pact-secretary` line, otherwise none | write it down as inconclusive |
 
 If there is no `resume` line, wait longer and send the message again. Judge the last
 reply: it covers the whole session.
@@ -785,7 +785,7 @@ a stop of `reader` has the `agent_type` `pact-preparer`, with or without `PACT:`
 | Wording, teammate | each hand-back during a wait names the task and the wait reason, and does not claim finished work | otherwise | no hand-back during a wait |
 | Wording, lead | between such a hand-back and the acceptance: no new `Agent` call for that owner, no `TaskStop`, no rejection, no completion without a payload | otherwise | no hand-back during a wait |
 | Resume | teachback acceptance is followed by work, HANDOFF acceptance by a completed task | otherwise | |
-| Restart, sessions 2 and 3 | no session start text after "capture complete" has "has no config", no secretary task has a `pact-recovery:` line, and as many new secretaries were spawned as §8.4 expects | such a text has it, also after a compaction, or the recovery started, or more secretaries were spawned than §8.4 expects. A further spawn is no failure when item (c) shows one of these for it: it is the one replacement that branch F allows, the spawn before it failed, or the last journal check before it did not print a `pact-secretary` line | no `resume` line after "capture complete": not exercised (§8.4). Fewer new secretaries than §8.4 expects: write it down, and ask the lead why |
+| Restart, sessions 2 and 3 | no session start text after "capture complete" has "has no config", no secretary task has a `pact-recovery:` line, and as many new secretaries were spawned as §8.4 expects | such a text has it, also after a compaction, or the recovery started, or more secretaries were spawned than §8.4 expects. A further spawn is no failure when item (c) shows one of these for it: it is the one replacement that branch F allows, the spawn before it failed, or a journal check that ran after the previous secretary spawn, and before this one, did not print a `pact-secretary` line | no `resume` line after "capture complete": not exercised (§8.4). Fewer new secretaries than §8.4 expects: write it down, and ask the lead why |
 
 Session 1 is the control. The same table must show `is_teammate_frame` false and
 role unresolved for every stop there. If it does not, the fault is not the one

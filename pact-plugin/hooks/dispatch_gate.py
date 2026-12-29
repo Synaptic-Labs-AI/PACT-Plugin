@@ -539,9 +539,9 @@ def evaluate_dispatch(
             # Journal sees the rule fired; caller treats as ALLOW (no advisory).
             return ("ALLOW", msg, "long_inline_mission")
         return ("WARN",
-                msg + " The spawn has started. Do not repeat it for the "
-                "secretary; stop any other teammate by name with TaskStop "
-                "before you dispatch it again.",
+                msg + " Unless the Agent call returns an error, the spawn has "
+                "started. Do not repeat it for the secretary; stop any other "
+                "teammate by name with TaskStop before you dispatch it again.",
                 "long_inline_mission")
 
     return ("ALLOW", None, None)
