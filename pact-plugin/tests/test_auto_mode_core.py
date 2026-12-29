@@ -42038,7 +42038,10 @@ class TestRound66IndependentBase:
     def test_round66_independent_s3_merge_ready_requires_pr_and_empty_not_settled(
         self,
     ):
-        policy = _policy(motions=["bugs"])
+        policy = _policy(
+            motions=["bugs", "climb"],
+            climb_targets=[{"id": "t1", "title": "Climb"}],
+        )
         issues = [{"number": 1, "title": "Bug", "labels": ["bug"]}]
         ledger = [
             _job(
@@ -42088,9 +42091,18 @@ class TestRound66IndependentBase:
                 stage="implemented",
             ),
             _row("job-end", job_id="j3", outcome="merge-ready"),
+            _job(
+                job_id="j4",
+                item_key="climb:t1",
+                motion="climb",
+                pr=9,
+                stage="implemented",
+            ),
+            _row("job-end", job_id="j4", outcome="merge-ready"),
         ]
         assert auto_mode.merge_ready_prs_by_item(control_ledger) == {
-            "issue:5": [9]
+            "issue:5": [9],
+            "climb:t1": [9],
         }
         issues5 = [{"number": 5, "title": "Bug5", "labels": ["bug"]}]
         open_pr = {
@@ -42098,6 +42110,8 @@ class TestRound66IndependentBase:
             "title": "PR",
             "author": "michael-wojcik",
             "labels": [],
+            "headRefOid": "h" * 40,
+            "baseRefName": "main",
         }
         settled = auto_mode.select_next(
             policy,
@@ -42239,3 +42253,492 @@ class TestRound66IndependentBase:
             _row("job-end", job_id="j3", outcome="abandoned"),
         ]
         assert auto_mode._pr_item_key_map(newer) == {7: "create:abc"}
+
+
+class TestRound67Remediation:
+    def _ledger(self, item_key, motion, pr=None):
+        return [
+            _job(
+                job_id="j1",
+                item_key=item_key,
+                motion=motion,
+                pr=pr,
+            ),
+            _row("job-end", job_id="j1", outcome="merge-ready"),
+        ]
+
+    def _climb_policy(self):
+        return _policy(
+            motions=["climb"],
+            climb_targets=[{"id": "perf", "title": "Perf"}],
+        )
+
+    def test_round67_climb_pr_none_merge_ready_selects_start(self):
+        ledger = self._ledger("climb:perf", "climb", pr=None)
+        assert auto_mode.merge_ready_prs_by_item(ledger) == {}
+        assert auto_mode.merge_ready_job_item_keys(ledger) == {"climb:perf"}
+        result = auto_mode.select_next(
+            self._climb_policy(),
+            _main_health(),
+            "tip1",
+            [],
+            [],
+            [],
+            {},
+            ledger,
+            policy_sha="2" * 40,
+            default_branch="main",
+        )
+        assert result["action"] == "start", result
+        assert result["item"]["item_key"] == "climb:perf", result
+        assert result["item"]["motion"] == "climb", result
+        assert result["skipped"] == [], result
+
+    def test_round67_create_pr_none_merge_ready_selects_start(self):
+        title = "Add widget"
+        key = auto_mode.create_item_key(auto_mode.normalize_title(title))
+        ledger = self._ledger(key, "create", pr=None)
+        assert auto_mode.merge_ready_prs_by_item(ledger) == {}
+        assert auto_mode.merge_ready_job_item_keys(ledger) == {key}
+        result = auto_mode.select_next(
+            _policy(motions=["create"]),
+            _main_health(),
+            "tip1",
+            [],
+            [],
+            [],
+            {},
+            ledger,
+            proposal=title,
+            policy_sha="2" * 40,
+            default_branch="main",
+        )
+        assert result["action"] == "start", result
+        assert result["item"]["item_key"] == key, result
+        assert result["item"]["motion"] == "create", result
+        assert result["skipped"] == [], result
+
+    def test_round67_pr_none_merge_ready_parked_and_superseded_controls(self):
+        title = "Add widget"
+        create_key = auto_mode.create_item_key(auto_mode.normalize_title(title))
+        cases = [
+            ("climb:perf", "climb", self._climb_policy(), {}),
+            (create_key, "create", _policy(motions=["create"]), {"proposal": title}),
+        ]
+        for key, motion, policy, kwargs in cases:
+            parked = self._ledger(key, motion, pr=None) + [
+                _row(
+                    "park",
+                    item_key=key,
+                    needs="owner",
+                    tried="t",
+                    recommendation="r",
+                )
+            ]
+            result = auto_mode.select_next(
+                policy,
+                _main_health(),
+                "tip1",
+                [],
+                [],
+                [],
+                {},
+                parked,
+                policy_sha="2" * 40,
+                default_branch="main",
+                **kwargs,
+            )
+            assert result["action"] == "none", (key, result)
+            assert result["reason"] == "parked_skip", (key, result)
+            assert any(
+                entry["item_key"] == key and entry["reason"] == "parked_skip"
+                for entry in result["skipped"]
+            ), (key, result)
+
+            answered = parked + [_row("answer", item_key=key, text="go")]
+            result = auto_mode.select_next(
+                policy,
+                _main_health(),
+                "tip1",
+                [],
+                [],
+                [],
+                {},
+                answered,
+                policy_sha="2" * 40,
+                default_branch="main",
+                **kwargs,
+            )
+            assert result["action"] == "start", (key, result)
+            assert result["item"]["item_key"] == key, (key, result)
+
+            superseded = self._ledger(key, motion, pr=None) + [
+                _row("job-end", job_id="j1", outcome="abandoned")
+            ]
+            result = auto_mode.select_next(
+                policy,
+                _main_health(),
+                "tip1",
+                [],
+                [],
+                [],
+                {},
+                superseded,
+                policy_sha="2" * 40,
+                default_branch="main",
+                **kwargs,
+            )
+            assert result["action"] == "none", (key, result)
+            assert result["reason"] == "nothing_actionable", (key, result)
+
+    def test_round67_with_recorded_pr_and_closed_controls_unchanged(self):
+        title = "Add widget"
+        create_key = auto_mode.create_item_key(auto_mode.normalize_title(title))
+        cases = [
+            ("climb:perf", "climb", self._climb_policy(), {}),
+            (create_key, "create", _policy(motions=["create"]), {"proposal": title}),
+        ]
+        for key, motion, policy, kwargs in cases:
+            ledger = self._ledger(key, motion, pr=7)
+            assert auto_mode.merge_ready_prs_by_item(ledger) == {key: [7]}
+            assert auto_mode.merge_ready_job_item_keys(ledger) == {key}
+            settled = auto_mode.select_next(
+                policy,
+                _main_health(),
+                "tip1",
+                [],
+                [],
+                [],
+                {},
+                ledger,
+                policy_sha="2" * 40,
+                default_branch="main",
+                **kwargs,
+            )
+            assert settled["action"] == "none", (key, settled)
+            assert settled["reason"] == "nothing_actionable", (key, settled)
+            released = auto_mode.select_next(
+                policy,
+                _main_health(),
+                "tip1",
+                [],
+                [],
+                [],
+                {},
+                ledger,
+                policy_sha="2" * 40,
+                default_branch="main",
+                pr_states={7: "CLOSED"},
+                **kwargs,
+            )
+            assert released["action"] == "start", (key, released)
+            assert released["item"]["item_key"] == key, (key, released)
+
+            invalid = self._ledger(key, motion, pr=0)
+            assert auto_mode.merge_ready_prs_by_item(invalid) == {}
+            assert auto_mode.merge_ready_job_item_keys(invalid) == {key}
+            result = auto_mode.select_next(
+                policy,
+                _main_health(),
+                "tip1",
+                [],
+                [],
+                [],
+                {},
+                invalid,
+                policy_sha="2" * 40,
+                default_branch="main",
+                **kwargs,
+            )
+            assert result["action"] == "start", (key, result)
+
+    def test_round67_all_other_motions_pr_none_merge_ready_still_start(self):
+        issue_bug = {"number": 1, "title": "Bug", "labels": ["bug"]}
+        issue_backlog = {"number": 1, "title": "Backlog", "labels": []}
+        issue_stack = {"number": 1, "title": "Stack", "labels": ["dependencies"]}
+        alert = {"source": "dependabot", "number": 5, "title": "Alert"}
+        alert_key = auto_mode.alert_item_key(alert)
+        pr = {
+            "number": 7,
+            "title": "PR 7",
+            "author": "michael-wojcik",
+            "labels": [],
+            "headRefOid": "f" * 40,
+            "baseRefName": "main",
+        }
+        pr_bot = dict(pr, author="dependabot[bot]", labels=["dependencies"])
+        cases = [
+            (
+                "main-red:tip1",
+                "main-red",
+                _policy(motions=["main-red"]),
+                _main_health("red", "tip1", ["ci"]),
+                [],
+                [],
+                [],
+            ),
+            (
+                "issue:1",
+                "bugs",
+                _policy(motions=["bugs"]),
+                _main_health(),
+                [issue_bug],
+                [],
+                [],
+            ),
+            (
+                alert_key,
+                "security",
+                _policy(motions=["security"], security_source="alerts"),
+                _main_health(),
+                [],
+                [],
+                [alert],
+            ),
+            (
+                "issue:1",
+                "backlog",
+                _policy(motions=["backlog"]),
+                _main_health(),
+                [issue_backlog],
+                [],
+                [],
+            ),
+            (
+                "issue:1",
+                "stack",
+                _policy(motions=["stack"]),
+                _main_health(),
+                [issue_stack],
+                [],
+                [],
+            ),
+            (
+                "pr:7",
+                "backlog",
+                _policy(motions=["backlog"]),
+                _main_health(),
+                [],
+                [pr],
+                [],
+            ),
+            (
+                "pr:7",
+                "stack",
+                _policy(
+                    motions=["stack"],
+                    trusted_authors=[
+                        "michael-wojcik",
+                        "cursor[bot]",
+                        "dependabot[bot]",
+                    ],
+                ),
+                _main_health(),
+                [],
+                [pr_bot],
+                [],
+            ),
+        ]
+        for key, motion, policy, health, issues, prs, alerts in cases:
+            ledger = self._ledger(key, motion, pr=None)
+            result = auto_mode.select_next(
+                policy,
+                health,
+                "tip1",
+                issues,
+                prs,
+                alerts,
+                {},
+                ledger,
+                policy_sha="2" * 40,
+                default_branch="main",
+            )
+            assert result["action"] == "start", (motion, key, result)
+            assert result["item"]["item_key"] == key, (motion, key, result)
+            assert result["item"]["motion"] == motion, (motion, key, result)
+
+    def test_round67_flow_bracket_helper_reachable_member_only(self):
+        helper = auto_mode._yaml_flow_bracket_outside_quotes
+        assert helper("a: [1, 2]") is True
+        assert helper("a: {b: 1}") is True
+        assert helper("a: x, y") is False
+        assert helper('a: "x [y]"') is False
+        assert helper("a: 'x {y}'") is False
+        assert helper("a: 1, [2]") is True
+        assert helper("a: 1, {b: 2}") is True
+        assert helper("  integrity: sha512-x") is False
+
+
+class TestRound67IndependentBase:
+    def _merge_ready_ledger(self, item_key, motion, pr=None):
+        return [
+            _job(job_id="j1", item_key=item_key, motion=motion, pr=pr),
+            _row("job-end", job_id="j1", outcome="merge-ready"),
+        ]
+
+    def _climb_policy(self):
+        return _policy(
+            motions=["climb"],
+            climb_targets=[{"id": "perf", "title": "Perf"}],
+        )
+
+    def _cases(self):
+        title = "Add widget"
+        create_key = auto_mode.create_item_key(auto_mode.normalize_title(title))
+        return [
+            ("climb:perf", "climb", self._climb_policy(), {}),
+            (create_key, "create", _policy(motions=["create"]), {"proposal": title}),
+        ]
+
+    def test_round67_independent_climb_pr_none_merge_ready_selects_start(self):
+        ledger = self._merge_ready_ledger("climb:perf", "climb", pr=None)
+        assert auto_mode.merge_ready_prs_by_item(ledger) == {}
+        result = auto_mode.select_next(
+            self._climb_policy(),
+            _main_health(),
+            "tip1",
+            [],
+            [],
+            [],
+            {},
+            ledger,
+            policy_sha="2" * 40,
+            default_branch="main",
+        )
+        assert result["action"] == "start", result
+        assert result["item"]["item_key"] == "climb:perf", result
+        assert result["item"]["motion"] == "climb", result
+        assert result["skipped"] == [], result
+
+    def test_round67_independent_create_pr_none_merge_ready_selects_start(self):
+        title = "Add widget"
+        key = auto_mode.create_item_key(auto_mode.normalize_title(title))
+        ledger = self._merge_ready_ledger(key, "create", pr=None)
+        assert auto_mode.merge_ready_prs_by_item(ledger) == {}
+        result = auto_mode.select_next(
+            _policy(motions=["create"]),
+            _main_health(),
+            "tip1",
+            [],
+            [],
+            [],
+            {},
+            ledger,
+            proposal=title,
+            policy_sha="2" * 40,
+            default_branch="main",
+        )
+        assert result["action"] == "start", result
+        assert result["item"]["item_key"] == key, result
+        assert result["item"]["motion"] == "create", result
+        assert result["skipped"] == [], result
+
+    def test_round67_independent_recorded_pr_and_closed_controls(self):
+        open_pr = {
+            "number": 7,
+            "title": "PR 7",
+            "author": "michael-wojcik",
+            "labels": [],
+            "headRefOid": "h" * 40,
+            "baseRefName": "main",
+        }
+        for key, motion, policy, kwargs in self._cases():
+            ledger = self._merge_ready_ledger(key, motion, pr=7)
+            assert auto_mode.merge_ready_prs_by_item(ledger) == {key: [7]}
+            settled = auto_mode.select_next(
+                policy,
+                _main_health(),
+                "tip1",
+                [],
+                [open_pr],
+                [],
+                {},
+                ledger,
+                policy_sha="2" * 40,
+                default_branch="main",
+                **kwargs,
+            )
+            assert settled["action"] == "none", (key, settled)
+            assert settled["reason"] == "nothing_actionable", (key, settled)
+            closed = auto_mode.select_next(
+                policy,
+                _main_health(),
+                "tip1",
+                [],
+                [],
+                [],
+                {},
+                ledger,
+                pr_states={7: "CLOSED"},
+                policy_sha="2" * 40,
+                default_branch="main",
+                **kwargs,
+            )
+            assert closed["action"] == "start", (key, closed)
+            assert closed["item"]["item_key"] == key, (key, closed)
+
+    def test_round67_independent_parked_unanswered_and_answer_controls(self):
+        for key, motion, policy, kwargs in self._cases():
+            parked = self._merge_ready_ledger(key, motion, pr=None) + [
+                _row(
+                    "park",
+                    item_key=key,
+                    needs="owner",
+                    tried="t",
+                    recommendation="r",
+                )
+            ]
+            result = auto_mode.select_next(
+                policy,
+                _main_health(),
+                "tip1",
+                [],
+                [],
+                [],
+                {},
+                parked,
+                policy_sha="2" * 40,
+                default_branch="main",
+                **kwargs,
+            )
+            assert result["action"] == "none", (key, result)
+            assert result["reason"] == "parked_skip", (key, result)
+            assert any(
+                entry["item_key"] == key and entry["reason"] == "parked_skip"
+                for entry in result["skipped"]
+            ), (key, result)
+            answered = parked + [_row("answer", item_key=key, text="go")]
+            result = auto_mode.select_next(
+                policy,
+                _main_health(),
+                "tip1",
+                [],
+                [],
+                [],
+                {},
+                answered,
+                policy_sha="2" * 40,
+                default_branch="main",
+                **kwargs,
+            )
+            assert result["action"] == "start", (key, result)
+            assert result["item"]["item_key"] == key, (key, result)
+
+    def test_round67_independent_issue_pr_none_merge_ready_control(self):
+        issues = [{"number": 1, "title": "Bug", "labels": ["bug"]}]
+        ledger = self._merge_ready_ledger("issue:1", "bugs", pr=None)
+        result = auto_mode.select_next(
+            _policy(motions=["bugs"]),
+            _main_health(),
+            "tip1",
+            issues,
+            [],
+            [],
+            {},
+            ledger,
+            policy_sha="2" * 40,
+            default_branch="main",
+        )
+        assert result["action"] == "start", result
+        assert result["item"]["item_key"] == "issue:1", result
+        assert result["item"]["motion"] == "bugs", result

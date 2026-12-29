@@ -370,7 +370,7 @@ class TestArgumentModesAndScriptSurface:
             '--text "<text>"'
         ) not in text
         assert (
-            'python3 "{plugin_root}/scripts/auto_mode.py" answer --item "<item>" '
+            'python3 "{plugin_root}/scripts/auto_mode.py" answer --item=\'<item>\' '
             '--text="$(cat <<\'PACT_AUTO_MODE_ANSWER_EOF\''
         ) in text
 
@@ -800,7 +800,7 @@ class TestRound2CommandPins:
 
 
 ANSWER_HEREDOC_BLOCK = (
-    'python3 "{plugin_root}/scripts/auto_mode.py" answer --item "<item>" '
+    'python3 "{plugin_root}/scripts/auto_mode.py" answer --item=\'<item>\' '
     '--text="$(cat <<\'PACT_AUTO_MODE_ANSWER_EOF\'\n'
     "<the owner answer, literally>\n"
     "PACT_AUTO_MODE_ANSWER_EOF\n"
@@ -1247,7 +1247,7 @@ EQUALS_FORM_LITERALS = (
     'Pass it in the equals form (`--text="$(...)"`), which is required so answer text beginning with `-` is not parsed as an option',
     'Pass `--title` in the equals form (`--title="$(...)"`), which is required so title text beginning with `-` is not parsed as an option',
     'pass that file through a quoted command substitution in the equals form (`--title="$(cat "<path>")"`) so the shell never parses the title',
-    'answer --item "<item>" --text="$(cat <<\'PACT_AUTO_MODE_ANSWER_EOF\'',
+    'answer --item=\'<item>\' --text="$(cat <<\'PACT_AUTO_MODE_ANSWER_EOF\'',
     'job --token <t> --item "<item_key>" --motion <motion> --stage planned --title="$(cat <<\'PACT_AUTO_MODE_TITLE_EOF\'',
     'never as a plain double-quoted string — double quotes still expand backticks and `$(...)` and break on a literal quote; pass that text through a quoted heredoc or a file read (see step 3): pick a quoted delimiter line that does not occur in it (start from `PACT_AUTO_MODE_TEXT_EOF` and while any line equals it, append a suffix until none does)',
     'Orchestrator-authored option text — the `--proposal`, `--tried` and `--recommendation` values — is passed in the equals form as a quoted-heredoc or file-read substitution, never as a plain double-quoted string: choose a quoted delimiter line that does not occur in the text (start from `PACT_AUTO_MODE_TEXT_EOF` and while any line equals it, append a suffix until none does), or write the text to a file with a file tool and pass `--flag="$(cat "<path>")"`.',
@@ -1386,8 +1386,8 @@ def _quoted_path_violations(text: str) -> list[str]:
         problems.append("--worktree quoted placeholder count is not 2")
     if text.count("--stage planned --plan-path '<path>'") != 3:
         problems.append("--plan-path quoted placeholder count is not 3")
-    if text.count("--plan-path '<path>'") != 4:
-        problems.append("--plan-path single-quoted placeholder count is not 4")
+    if text.count("--plan-path '<path>'") != 5:
+        problems.append("--plan-path single-quoted placeholder count is not 5")
     if '--review-doc "<path>"' in text:
         problems.append("old double-quoted --review-doc placeholder present")
     if '--stage planned --plan-path "<path>"' in text:
@@ -3011,8 +3011,8 @@ def _round60_command_violations(text: str) -> list[str]:
         problems.append("round60 safe-charset sentence missing or repeated")
     if text.count("--review-doc '<path>'") != 12:
         problems.append("round60 --review-doc single-quoted count is not 12")
-    if text.count("--plan-path '<path>'") != 4:
-        problems.append("round60 --plan-path single-quoted count is not 4")
+    if text.count("--plan-path '<path>'") != 5:
+        problems.append("round60 --plan-path single-quoted count is not 5")
     if text.count("--stage planned --plan-path '<path>'") != 3:
         problems.append("round60 --stage planned plan-path count is not 3")
     if text.count('--worktree "<abs path>"') != 2:
@@ -3644,4 +3644,76 @@ class TestRound66ChangelogPins:
         assert any(
             literal in problem
             for problem in _round66_changelog_violations(mutated)
+        )
+
+
+ROUND67_COMMAND_CLAIMS = (
+    "Pass the item single-quoted in the equals form (`--item='<item>'`, like `--plan-path '<path>'`), never inside a double-quoted string, so a quote, backtick or `$(...)` is not shell-expanded and a leading `-` is not parsed as an option.",
+    'python3 "{plugin_root}/scripts/auto_mode.py" answer --item=\'<item>\' --text="$(cat <<\'PACT_AUTO_MODE_ANSWER_EOF\'',
+    "a merge-ready item's PR (any non-`pr:` item key)",
+)
+ROUND67_CHANGELOG_CLAIMS = (
+    "Round 67 A adds `merge_ready_job_item_keys` (item keys whose latest `job-end` outcome is `merge-ready`, with or without a recorded `pr`) and uses it for the `all_job_keys` veto in the `climb` and `create` loops, so an item whose only merge-ready job has `pr: null` stays selectable across item kinds; the settled branch still requires a recorded positive-integer `pr`.",
+    "Round 67 A records two accepted limits: non-Pipfile lockfiles compare dependency-edge maps and versions by package name, so a same-version package identity rename reads as a removal plus an addition and classifies clean (`Pipfile.lock` is the only lockfile comparing per-version name sets, where overlapping versioned-name sets flag `major_updates` and a wholly disjoint set fails closed as `unclassified`); and npm/yarn package edge maps merge `dependencies`, `optionalDependencies` and `peerDependencies` into one normalized name\u2192constraint map per package, so moving an identical edge between those sections classifies clean.",
+)
+
+
+def _round67_command_violations(text: str) -> list[str]:
+    problems = [
+        f"R67 COMMAND claim missing or repeated: {literal}"
+        for literal in ROUND67_COMMAND_CLAIMS
+        if text.count(literal) != 1
+    ]
+    if '--item "<item>"' in _answer_mode_block(text):
+        problems.append("R67 double-quoted answer item present")
+    return problems
+
+
+def _round67_changelog_violations(text: str) -> list[str]:
+    return [
+        f"R67 CHANGELOG claim missing or repeated: {literal}"
+        for literal in ROUND67_CHANGELOG_CLAIMS
+        if text.count(literal) != 1
+    ]
+
+
+class TestRound67CommandPins:
+    def test_round67_answer_item_and_exit3_wording_is_pinned(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        assert _round67_command_violations(text) == []
+
+    @pytest.mark.parametrize("literal", ROUND67_COMMAND_CLAIMS)
+    def test_deleting_round67_command_claim_reds(self, literal):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace(literal, "", 1)
+        assert mutated != text
+        assert any(
+            literal in problem
+            for problem in _round67_command_violations(mutated)
+        )
+
+    def test_round67_double_quoted_answer_item_reds(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace(
+            "answer --item='<item>'", 'answer --item "<item>"', 1
+        )
+        assert mutated != text
+        assert "R67 double-quoted answer item present" in (
+            _round67_command_violations(mutated)
+        )
+
+
+class TestRound67ChangelogPins:
+    def test_round67_changelog_claims_are_pinned(self):
+        changelog = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+        assert _round67_changelog_violations(changelog) == []
+
+    @pytest.mark.parametrize("literal", ROUND67_CHANGELOG_CLAIMS)
+    def test_deleting_round67_changelog_claim_reds(self, literal):
+        changelog = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+        mutated = changelog.replace(literal, "", 1)
+        assert mutated != changelog
+        assert any(
+            literal in problem
+            for problem in _round67_changelog_violations(mutated)
         )

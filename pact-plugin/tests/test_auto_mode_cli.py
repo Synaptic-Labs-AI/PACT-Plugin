@@ -9164,3 +9164,153 @@ class TestRound66IndependentCli:
         proc, payload = h.run("select")
         assert proc.returncode == 0, (proc.stdout, proc.stderr)
         assert payload["action"] == "none", payload
+
+
+class TestRound67RemediationCli:
+    def _seed_ledger(self, h, rows):
+        h.state_dir.mkdir(parents=True, exist_ok=True)
+        (h.state_dir / "ledger.jsonl").write_text(
+            "".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8"
+        )
+
+    def _job_row(self, item_key, motion, title, pr=None):
+        return {
+            "v": 1,
+            "event": "job",
+            "at": "2026-12-26T00:00:00Z",
+            "job_id": "j1",
+            "run_id": "r1",
+            "item_key": item_key,
+            "motion": motion,
+            "title": title,
+            "opens_pr": True,
+            "stage": "planned",
+            "pr": pr,
+        }
+
+    def test_round67_select_starts_climb_with_pr_none_merge_ready(self, tmp_path):
+        policy = _policy_text(
+            motions='["climb"]',
+            extra='[[climb_targets]]\nid = "perf"\ntitle = "Perf"\n',
+        )
+        repo, main_sha = _setup_repo(tmp_path, policy)
+        h = Harness(tmp_path, repo, _state(main_sha))
+        self._seed_ledger(
+            h,
+            [
+                self._job_row("climb:perf", "climb", "Perf", pr=None),
+                {
+                    "v": 1,
+                    "event": "job-end",
+                    "at": "2026-12-26T00:05:00Z",
+                    "job_id": "j1",
+                    "outcome": "merge-ready",
+                },
+            ],
+        )
+        proc, payload = h.run("select")
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert payload["action"] == "start", payload
+        assert payload["item"]["item_key"] == "climb:perf", payload
+        assert payload["item"]["motion"] == "climb", payload
+        assert "skipped" not in payload, payload
+
+    def test_round67_select_starts_create_with_pr_none_merge_ready(self, tmp_path):
+        import auto_mode
+
+        policy = _policy_text(motions='["create"]')
+        repo, main_sha = _setup_repo(tmp_path, policy)
+        h = Harness(tmp_path, repo, _state(main_sha))
+        title = "Add widget"
+        key = auto_mode.create_item_key(auto_mode.normalize_title(title))
+        self._seed_ledger(
+            h,
+            [
+                self._job_row(key, "create", title, pr=None),
+                {
+                    "v": 1,
+                    "event": "job-end",
+                    "at": "2026-12-26T00:05:00Z",
+                    "job_id": "j1",
+                    "outcome": "merge-ready",
+                },
+            ],
+        )
+        proc, payload = h.run("select", "--proposal", title)
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert payload["action"] == "start", payload
+        assert payload["item"]["item_key"] == key, payload
+        assert payload["item"]["motion"] == "create", payload
+        assert "skipped" not in payload, payload
+
+
+class TestRound67IndependentCli:
+    def _seed(self, h, rows):
+        h.state_dir.mkdir(parents=True, exist_ok=True)
+        (h.state_dir / "ledger.jsonl").write_text(
+            "".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8"
+        )
+
+    def _rows(self, item_key, motion, title, pr):
+        return [
+            {
+                "v": 1,
+                "event": "job",
+                "at": "2026-12-26T00:00:00Z",
+                "job_id": "j1",
+                "run_id": "r1",
+                "item_key": item_key,
+                "motion": motion,
+                "title": title,
+                "opens_pr": True,
+                "stage": "planned",
+                "pr": pr,
+            },
+            {
+                "v": 1,
+                "event": "job-end",
+                "at": "2026-12-26T00:05:00Z",
+                "job_id": "j1",
+                "outcome": "merge-ready",
+            },
+        ]
+
+    def test_round67_independent_cli_climb_pr_none_and_pr_control(self, tmp_path):
+        policy = _policy_text(
+            motions='["climb"]',
+            extra='[[climb_targets]]\nid = "perf"\ntitle = "Perf"\n',
+        )
+        repo, main_sha = _setup_repo(tmp_path, policy)
+        h = Harness(tmp_path, repo, _state(main_sha))
+        self._seed(h, self._rows("climb:perf", "climb", "Perf", None))
+        proc, payload = h.run("select")
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert payload["action"] == "start", payload
+        assert payload["item"]["item_key"] == "climb:perf", payload
+        assert payload["item"]["motion"] == "climb", payload
+        assert "skipped" not in payload, payload
+
+        self._seed(h, self._rows("climb:perf", "climb", "Perf", 7))
+        proc, payload = h.run("select")
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert payload["action"] == "none", payload
+
+    def test_round67_independent_cli_create_pr_none_and_pr_control(self, tmp_path):
+        import auto_mode
+
+        repo, main_sha = _setup_repo(tmp_path, _policy_text(motions='["create"]'))
+        h = Harness(tmp_path, repo, _state(main_sha))
+        title = "Add widget"
+        key = auto_mode.create_item_key(auto_mode.normalize_title(title))
+        self._seed(h, self._rows(key, "create", title, None))
+        proc, payload = h.run("select", "--proposal", title)
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert payload["action"] == "start", payload
+        assert payload["item"]["item_key"] == key, payload
+        assert payload["item"]["motion"] == "create", payload
+        assert "skipped" not in payload, payload
+
+        self._seed(h, self._rows(key, "create", title, 7))
+        proc, payload = h.run("select", "--proposal", title)
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert payload["action"] == "none", payload

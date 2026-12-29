@@ -1689,13 +1689,12 @@ def all_job_item_keys(ledger: list[dict]) -> set[str]:
     }
 
 
-def merge_ready_prs_by_item(ledger: list[dict]) -> dict[str, list[int]]:
+def _merge_ready_jobs(ledger: list[dict]):
     jobs = latest_jobs(ledger)
     latest_outcome: dict[str, object] = {}
     for row in ledger:
         if row.get("event") == "job-end" and isinstance(row.get("job_id"), str):
             latest_outcome[row["job_id"]] = row.get("outcome")
-    out: dict[str, list[int]] = {}
     for row in ledger:
         if row.get("event") != "job-end" or row.get("outcome") != "merge-ready":
             continue
@@ -1705,6 +1704,12 @@ def merge_ready_prs_by_item(ledger: list[dict]) -> dict[str, list[int]]:
         job = jobs.get(job_id)
         if not job or not isinstance(job.get("item_key"), str):
             continue
+        yield job
+
+
+def merge_ready_prs_by_item(ledger: list[dict]) -> dict[str, list[int]]:
+    out: dict[str, list[int]] = {}
+    for job in _merge_ready_jobs(ledger):
         pr = job.get("pr")
         if not (isinstance(pr, int) and not isinstance(pr, bool) and pr > 0):
             continue
@@ -1713,6 +1718,11 @@ def merge_ready_prs_by_item(ledger: list[dict]) -> dict[str, list[int]]:
         if pr not in prs:
             prs.append(pr)
     return out
+
+
+def merge_ready_job_item_keys(ledger: list[dict]) -> set[str]:
+    """Item keys with a latest merge-ready job-end row, with or without a PR."""
+    return {job["item_key"] for job in _merge_ready_jobs(ledger)}
 
 
 def _valid_job_base(job: dict) -> str | None:
@@ -2866,6 +2876,7 @@ def select_next(
     all_job_keys = all_job_item_keys(ledger)
     merge_ready_by_item = merge_ready_prs_by_item(ledger)
     merge_ready_keys = set(merge_ready_by_item)
+    merge_ready_job_keys = merge_ready_job_item_keys(ledger)
     open_issue_numbers = set()
     for entry in issues:
         try:
@@ -3147,7 +3158,7 @@ def select_next(
                 if (
                     key in all_job_keys
                     and not parked_answered(key, ledger)
-                    and key not in merge_ready_keys
+                    and key not in merge_ready_job_keys
                 ):
                     continue
                 return started(
@@ -3180,7 +3191,7 @@ def select_next(
             if (
                 key in all_job_keys
                 and not parked_answered(key, ledger)
-                and key not in merge_ready_keys
+                and key not in merge_ready_job_keys
             ):
                 continue
             return started(
@@ -11906,7 +11917,7 @@ def _yaml_flow_bracket_outside_quotes(text: str) -> bool:
             continue
         if char in "{}[]":
             return True
-        if char in ("{", "[", ","):
+        if char == ",":
             scalar_start = True
         elif char == ":" and (
             index + 1 >= length or text[index + 1].isspace()
