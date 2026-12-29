@@ -59,7 +59,7 @@ Every session begins with a one-time ritual that identifies the platform-pre-cre
 
 The ritual is per-session and idempotent — the marker survives compaction. Re-invoke `Skill("PACT:bootstrap")` when:
 
-- The session has just resumed, with `claude --resume` or after a cloud container restart, or `/PACT:refresh` or `/PACT:pause` has stopped your teammates and work goes on. The first run after any of these also respawns the secretary.
+- The session has just resumed, with `claude --resume` or after a cloud container restart, or `/PACT:refresh`, `/PACT:pause` or the end-session step of `/PACT:wrap-up` has stopped your teammates and work goes on. The first run after any of these also respawns the secretary.
 - The team config (`{config_dir}/teams/{team_name}/config.json`) exists, but its `members[]` contains no `secretary` entry. The bootstrap ritual is the only path that re-establishes the entry. This holds right after a compaction too, even though the post-compaction message says not to invoke bootstrap again. Step 2 of the command says when a repeated run respawns the secretary and when it reuses it. A missing team config is no reason to re-invoke. The `{team_name}` segment is the realigned team name — read it from `pact-session-context.json` (`team_name` field).
 
 Steady-state marker absences self-heal automatically: the `bootstrap_marker_writer` UserPromptSubmit hook re-creates the marker on the next prompt whenever team config + secretary are still on disk. `/clear` starts a new session id and session dir with no marker, while the team config persists and the session keeps its team, so `/clear` falls into the self-healing path and does NOT require manual re-invocation.
@@ -480,7 +480,7 @@ H. **Stop on messaging failure.** If `SendMessage` is also unavailable or unreac
 
 #### Hook WARN signals are STOP signals
 
-When a PreToolUse hook (`bootstrap_gate`, `dispatch_gate`, etc.) emits a WARN-shaped advisory or a `permissionDecision: deny` rationale, treat it as a HARD STOP. **WARN means STOP and re-dispatch correctly** — not "note the warning and proceed". Rationalizing past a WARN ("the gate is overly cautious", "this case doesn't apply") is the failure mode the WARN exists to prevent. If a gate fires unexpectedly on a dispatch you believe is correct, the dispatch is likely subtly wrong; investigate before retrying.
+When a PreToolUse hook (`bootstrap_gate`, `dispatch_gate`, etc.) emits a WARN-shaped advisory or a `permissionDecision: deny` rationale, treat it as a HARD STOP. **WARN means STOP and re-dispatch correctly** — not "note the warning and proceed". Rationalizing past a WARN ("the gate is overly cautious", "this case doesn't apply") is the failure mode the WARN exists to prevent. If a gate fires unexpectedly on a dispatch you believe is correct, the dispatch is likely subtly wrong; investigate before retrying. A spawn that drew only a warning has started: do not repeat it for the secretary, and stop any other teammate by name with `TaskStop` before you dispatch it again.
 
 ### Reuse vs. Spawn Decision
 
@@ -505,6 +505,8 @@ Exceptions:
 - comPACT specialists shut down when user chooses "Pause work for now"
 
 `TaskStop("{teammate_name}")` is the termination primitive and PACT's shutdown flows call it directly, sending no `shutdown_request` first. `TaskStop` reaps the pane/process and removes the roster entry; the team config file and team identity survive.
+
+If you stop the secretary outside `/PACT:refresh`, `/PACT:pause` and `/PACT:wrap-up` and work goes on, spawn it again at once, without the journal check, with steps 1 to 3 of `/PACT:bootstrap` Step 2, before any message to that name.
 
 **Inter-teammate messages always go individually by name.** `SendMessage` requires a specific `to=` recipient — there is no broadcast addressing mode. To reach multiple teammates (HALT, shutdown, plan approval, structured protocol messages, plain-text announcements), iterate over the relevant teammates and send one `SendMessage` per recipient. Use the Lead-Side HALT Fan-Out idiom below as the canonical pattern.
 

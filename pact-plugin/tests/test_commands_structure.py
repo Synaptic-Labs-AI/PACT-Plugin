@@ -1631,7 +1631,7 @@ class TestBootstrapRefreshClauses:
         return (COMMANDS_DIR / "bootstrap.md").read_text(encoding="utf-8")
 
     def test_secretary_respawn_carveout(self, bootstrap_text):
-        assert "2. The command prints a `resume` or `session_refreshed` line, or you have" in bootstrap_text
+        assert "2. The command prints a `pact-secretary` line: reuse, also when" in bootstrap_text
         assert "resurrects its stale transcript" in bootstrap_text
 
     def test_refreshed_state_paragraph(self, bootstrap_text):
@@ -1645,7 +1645,7 @@ class TestBootstrapRefreshClauses:
         assert '{"refresh_ts": "{refresh_ts}"}' in bootstrap_text
         assert "refresh_ts=UNAVAILABLE" in bootstrap_text
         assert (
-            "Never write a consumption event when no refresh prompt surfaced."
+            "In no other case write a refresh consumption event."
             in bootstrap_text
         )
 
@@ -2486,6 +2486,7 @@ JOURNAL_READBACK_MATRIX = {
     ("orchestrate.md", 18): _expect("agent_dispatch", 'str(event.get("task_id")) == "{taskId}"', 'event.get("agent") == "test-engineer"', 'event.get("phase") == "TEST"'),
     ("pause.md", 1): _expect("session_consolidated", 'event.get("pass") == 2', 'event.get("task_count") == {task_count}', 'event.get("memories_saved") == {memories_saved}'),
     ("pause.md", 2): _expect("session_paused", 'event.get("pr_number") == {pr_number}', 'str(event.get("consolidation_completed")).lower() == "{true_or_false}"', 'str(event.get("team_name")) == "{team_name}"'),
+    ("pause.md", 3): _expect("teammates_stopped"),
     ("peer-review.md", 1): _expect("variety_assessed", 'str(event.get("task_id")) == "{taskId}"', 'event.get("scope") == "dispatch"'),
     ("peer-review.md", 2): _expect("review_dispatch", 'event.get("pr_number") == {pr_number}'),
     ("peer-review.md", 3): _expect("artifact_paths", 'event.get("workflow") == "peer-review"', 'str(event.get("feature")) == "{feature}"'),
@@ -2507,6 +2508,7 @@ JOURNAL_READBACK_MATRIX = {
     ("refresh.md", 2): _expect("session_refreshed", 'str(event.get("consolidation_completed")).lower() == "{true_or_false}"', 'str(event.get("halt_active")).lower() == "{halt_active}"', 'str(event.get("feature_task_id")) == "{feature_task_id}"', 'str(event.get("team_name")) == "{team_name}"'),
     ("refresh.md", 3): _expect("session_refreshed", 'str(event.get("consolidation_completed")).lower() == "{true_or_false}"', 'event.get("halt_active") is False'),
     ("wrap-up.md", 1): _expect("session_consolidated", 'event.get("pass") == 2', 'event.get("task_count") == {task_count}', 'event.get("memories_saved") == {memories_saved}'),
+    ("wrap-up.md", 2): _expect("teammates_stopped"),
 }
 
 EXPECTED_JOURNAL_WRITE_COUNTS = Counter(filename for filename, _ordinal in JOURNAL_READBACK_MATRIX)
@@ -2577,7 +2579,7 @@ _STRUCTURE_SESSION_DIR = "/tmp/journal-structure"
 
 
 def _matrix_spec(expectation):
-    """Translate the established 50-site matrix into the JSON-data contract."""
+    """Translate the established matrix into the JSON-data contract."""
     event_type, assertions = expectation
     spec = {"session_dir": "{session_dir}", "exact": {"type": event_type}}
     raw_tokens = set()
@@ -3777,11 +3779,11 @@ def test_read_verbs_are_excluded_from_write_census():
     assert _parse_journal_sites("orchestrate.md", text) == []
 
 
-def test_51st_split_write_fails_census(journal_site_map):
+def test_one_extra_split_write_fails_census(journal_site_map):
     key = ("orchestrate.md", 3)
     extra = _one_synthetic_site(key, _canonical_readback(key), spelling="split-write")
     problems = _journal_census_problems([*journal_site_map.values(), extra])
-    assert any("site count 51" in problem for problem in problems)
+    assert any(f"site count {EXPECTED_JOURNAL_WRITE_TOTAL + 1}," in problem for problem in problems)
     assert any("orchestrate.md" in problem for problem in problems)
 
 

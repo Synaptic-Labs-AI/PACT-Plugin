@@ -292,6 +292,20 @@ Use `AskUserQuestion` with these exact options:
 
 Run this **only** on the end-session branch. Shut down each active teammate **by name**, staggered 1 teammate per turn, the secretary last and only as the cases for it below say.
 
+Before the first stop, record it, so that `/PACT:bootstrap` respawns the secretary if work goes on:
+
+```bash
+python3 "{plugin_root}/hooks/shared/session_journal.py" write \
+  --type teammates_stopped --session-dir '{session_dir}' --stdin <<'JSON' &&
+{}
+JSON
+python3 -I "{plugin_root}/hooks/shared/session_journal.py" verify-last --stdin <<'JSON' || { rc=$?; echo "[JOURNAL WRITE FAILED] wrap-up.md: write or read-back failed, exit=$rc" >&2; exit $rc; }
+{"session_dir":"{session_dir}","exact":{"type":"teammates_stopped"}}
+JSON
+```
+
+If this block fails, run it once more; a second copy of the event does no harm. Then stop the teammates, whether or not the block succeeded.
+
 ```
 For each active teammate:
   TaskStop("{teammate_name}")

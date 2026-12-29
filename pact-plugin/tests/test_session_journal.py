@@ -3711,6 +3711,7 @@ class TestValidateEventSchemaPerType:
         # No required fields BY DESIGN, not by omission: presence of the event
         # is the whole signal the secretary reads at spawn.
         "session_resumption_surfaced": {},
+        "teammates_stopped": {},
         "session_end": {},  # No required fields; baseline-only.
         "cleanup_summary": {},  # No required fields; optional-only (#412 Fix B).
         "session_consolidated": {},  # No required fields; optional-only (#453 Fix B).

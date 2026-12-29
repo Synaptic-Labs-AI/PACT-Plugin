@@ -344,6 +344,12 @@ _REQUIRED_FIELDS_BY_TYPE: dict[str, dict[str, type]] = {
     "session_pause_consumed": {
         "pause_ts": str,
     },
+    # commands/pause.md and commands/wrap-up.md (end-session step only) write
+    # teammates_stopped just before they stop the teammates. No fields: the lead's
+    # secretary check in commands/bootstrap.md reads only that it is the last
+    # relevant line. It is separate from session_paused and session_end because
+    # wrap-up writes those also when the teammates keep running.
+    "teammates_stopped": {},
     # hooks/session_init.py writes session_resumption_surfaced at step 8, in
     # THIS session's journal, when check_resume_state produced a resume prompt.
     # NO REQUIRED FIELDS, and that is the design, not an omission: the reader

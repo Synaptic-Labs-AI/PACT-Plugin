@@ -2424,7 +2424,9 @@ def main():
                 else:
                     _secretary_clause = (
                         "Re-engage secretary: SendMessage(to='secretary', "
-                        "message='Post-compaction: deliver session briefing with current state.')."
+                        "message='Post-compaction: deliver session briefing with current state.'). "
+                        "If /PACT:pause or the end-session step of /PACT:wrap-up stopped it, "
+                        "run /PACT:bootstrap first instead."
                     )
                 # The compact-summary path is single-use: the secretary ARCHIVES
                 # it after processing, so a lead that reads even slightly later

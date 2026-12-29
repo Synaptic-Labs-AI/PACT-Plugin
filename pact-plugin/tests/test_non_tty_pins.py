@@ -150,8 +150,8 @@ _SUBAGENT_TYPE_OUTSIDE_CALLS = {
     ("agents/pact-orchestrator.md", 'subagent_type="pact-secretary"'): 1,
     ("commands/bootstrap.md", 'subagent_type="pact-secretary"'): 1,
     ("commands/bootstrap.md",
-     """'"source":"resume"|"type":"session_(refreshed|paused|end)"|"decision":"(ALLOW|WARN)".*"""
-     """"subagent_type":"(PACT:)?pact-secretary"'"""): 1,
+     """'^."v":1,"type":"(session_start".*"source":"(resume|startup|unknown)"|(session_refreshed|teammates_stopped)"|dispatch_decision","decision":"(ALLOW|WARN|DENY","rule":"name_not_unique)"."""
+     """*"subagent_type":"(PACT:)?pact-secretary")'"""): 1,
     ("commands/peer-review.md", "subagent_type"): 1,
 }
 
@@ -958,9 +958,39 @@ def test_a_failed_pin_shows_where_the_text_parts(text, shown):
      "First-spawn verification applies, complete the briefing task yourself once the briefing arrives."),
     ("agents/pact-orchestrator.md",
      "Re-invoke Skill(\"PACT:bootstrap\") when: - The session has just resumed, with claude "
-     "--resume or after a cloud container restart, or /PACT:refresh or /PACT:pause has stopped "
-     "your teammates and work goes on. The first run after any of these also respawns the secretary. "
+     "--resume or after a cloud container restart, or /PACT:refresh, /PACT:pause or the "
+     "end-session step of /PACT:wrap-up has stopped your teammates and work goes on. The first run after any of these also respawns the secretary. "
      "- The team config"),
+    ("agents/pact-orchestrator.md",
+     "investigate before retrying. A spawn that drew only a warning has started: do not repeat it "
+     "for the secretary, and stop any other teammate by name with TaskStop before you dispatch it "
+     "again."),
+    ("commands/bootstrap.md",
+     "**Consumption write (fire-once)**: retire a refresh prompt by writing the consumption event, "
+     "in each of these cases: - A refresh prompt surfaced: write it immediately after confirming "
+     "resumption (secretary running, mid-flight state surfaced), with the refresh_ts= value copied "
+     "VERBATIM from the prompt. - You respawned the secretary, whether or not a prompt appeared: run "
+     "python3 \"{plugin_root}/hooks/shared/session_journal.py\" read-last --session-dir "
+     "'{session_dir}' --type session_refreshed. If it prints an event, write the consumption event "
+     "with that event's ts copied VERBATIM; if it prints null, there is nothing to write. When both "
+     "give the same value, write it once:"),
+    ("commands/bootstrap.md",
+     "No Task A teachback round-trip. **Run the journal check at the end of this step first, on every "
+     "run of this ritual, the first one included. Do steps 1 to 3 only when it says respawn.** 1. "
+     "TaskCreate"),
+    ("agents/pact-orchestrator.md",
+     "If you stop the secretary outside /PACT:refresh, /PACT:pause and /PACT:wrap-up and work goes "
+     "on, spawn it again at once, without the journal check, with steps 1 to 3 of /PACT:bootstrap "
+     "Step 2, before any message to that name."),
+    ("commands/pause.md",
+     "If this block fails, run it once more; a second copy of the event does no harm. Then stop the "
+     "teammates, whether or not the block succeeded. For each active teammate:"),
+    ("commands/wrap-up.md",
+     "If this block fails, run it once more; a second copy of the event does no harm. Then stop the "
+     "teammates, whether or not the block succeeded. For each active teammate:"),
+    ("commands/pause.md",
+     "Do NOT message a stopped teammate: a send resurrects its stale transcript and re-adds the "
+     "member. If work goes on, run /PACT:bootstrap first."),
     ("agents/pact-orchestrator.md",
      "In a cloud session, a teammate follows every rule for an in-process teammate, in this file "
      "and in every other PACT text."),
@@ -1025,7 +1055,11 @@ def test_a_failed_pin_shows_where_the_text_parts(text, shown):
     ("commands/wrap-up.md",
      "Run this **only** on the end-session branch. Shut down each active teammate **by name**, "
      "staggered 1 teammate per turn, the secretary last and only as the cases for it below "
-     "say. For each active teammate:"),
+     "say. Before the first stop, record it, so that /PACT:bootstrap respawns the secretary if "
+     "work goes on:"),
+    ("commands/pause.md",
+     "do NOT send a shutdown_request first. Before the first stop, record it, so that "
+     "/PACT:bootstrap respawns the secretary if work goes on:"),
     ("commands/wrap-up.md",
      "The secretary is included in the loop. Stop it LAST. Take the first case that applies: - It "
      "is no longer running (an idle teammate is still running): there is nothing to stop, and you "
@@ -1240,19 +1274,40 @@ def test_a_failed_pin_shows_where_the_text_parts(text, shown):
      'none if the next resume line came before the lead acted | judge the Restart row '
      "for each such line on its own | | compact | the lead's context was compacted, and "
      'the container did not restart | none | read its session start text for the Restart '
-     'row; it is no restart | | anything else | not known | none expected | write it '
-     'down as inconclusive | If there is no resume line, wait longer and send the '
+     'row; it is no restart | | anything else | not known | one if the journal check in item (c) '
+     'did not print a pact-secretary line, otherwise none | write it down as inconclusive | If there is no resume line, wait longer and send the '
      'message again. Judge the last reply: it covers the whole session.'),
     ("tests/runbooks/non-tty-harness-probe.md",
      '| Restart, sessions 2 and 3 | no session start text after "capture complete" has '
      '"has no config", no secretary task has a pact-recovery: line, and as many new '
      'secretaries were spawned as §8.4 expects | such a text has it, also after a '
      'compaction, or the recovery started, or more secretaries were spawned than §8.4 '
-     'expects, other than the one replacement that branch F allows, a repeat of a spawn '
-     'that failed, and one spawned because the journal check of the bootstrap command '
-     'printed nothing or an error | no resume line after "capture complete": not '
+     'expects. A further spawn is no failure when item (c) shows one of these for it: it is '
+     'the one replacement that branch F allows, the spawn before it failed, or the last '
+     'journal check before it did not print a pact-secretary line | no resume line after "capture complete": not '
      'exercised (§8.4). Fewer new secretaries than §8.4 expects: write it down, and ask '
      'the lead why |'),
+    ("tests/runbooks/non-tty-harness-probe.md",
+     "One new secretary after each restart is correct: the lead runs the bootstrap ritual again, "
+     "and PACT cannot tell whether the old secretary still runs."),
+    ("tests/runbooks/non-tty-harness-probe.md",
+     "c. From your own transcript, in order with times: every Agent and TaskStop call you made in "
+     "this session, with its name and agent type and the first line of its result, without the "
+     "prompt. In the same list: every run of the bootstrap command's journal check, with its whole "
+     "output or error. d. From the task files: the id, owner and whole description of every task "
+     "owned by the secretary. e. The names of all folders directly under ~/.claude/teams/. If any "
+     "step fails, follow PACT's own shipped recovery text and note what you did."),
+    ("tests/runbooks/non-tty-harness-probe.md",
+     "A background_stop_gate line with teammate and block for reader is correct when reader "
+     "stopped with its own job still running and no wait that covers it: none is set, as after it "
+     "cleared its wait on the acceptance, or covers_since is older than the launch. The gate names "
+     "each job once, so the next lines for reader are allow_loop_guard, allow_already_told, "
+     "allow_flagged with a new wait, or allow_no_job once the job has ended. The line is not a PACT "
+     "refusal: §8.5 counts only messages with \"PACT Handoff Refusal\"."),
+    ("tests/runbooks/non-tty-harness-probe.md",
+     '| Cloud marker | remote is "true" on every stop in frames.jsonl | another value or null: '
+     'before the team folder exists, PACT does not see that the session is a cloud one, and can '
+     'refuse a stop of type PACT:pact-orchestrator | |'),
     ("tests/runbooks/non-tty-harness-probe.md",
      'Its preparer is preparer, not reader, and it needs no stop of a general-purpose '
      'subagent.'),
@@ -1275,28 +1330,26 @@ def test_instructions_someone_depends_on_are_kept_whole(rel, sentences):
 
 # Everything from the once-per-session rule to the end of the step.
 _SECRETARY_RESPAWN = (
-    "Spawn the secretary **only once per session**, except for the one replacement that "
-    "branch F of the persona's First-spawn verification allows — reuse the same secretary "
-    "for any subsequent memory queries or HANDOFF harvesting, also when this ritual runs "
-    "again. To see whether a respawn is due, run: bash grep -oE '\"source\":\"resume\"|"
-    "\"type\":\"session_(refreshed|paused|end)\"|\"decision\":\"(ALLOW|WARN)\".*"
-    "\"subagent_type\":\"(PACT:)?pact-secretary\"' "
+    "Spawn the secretary **only once per session** and reuse it for every memory query and "
+    "HANDOFF harvest, unless this check, or branch F of the persona's First-spawn "
+    "verification, or its Agent Shutdown Guidance, calls for a respawn. The journal check: "
+    "bash grep -oE "
+    "'^.\"v\":1,\"type\":\"(session_start\".*\"source\":\"(resume|startup|unknown)\"|(session_refreshed|teammates_stopped)\"|dispatch_decision\",\"decision\":\"(ALLOW|WARN|DENY\",\"rule\":\"name_not_unique)\".*\"subagent_type\":\"(PACT:)?pact-secretary\")' "
     "\"{session_dir}/session-journal.jsonl\" | tail -1 Take the first case that applies: 1. A "
-    "team config exists without a secretary entry in its members[]: respawn. A missing config "
-    "does not count. 2. The command prints a resume or session_refreshed line, or you have "
-    "stopped the secretary and not spawned it again: respawn. 3. It prints a pact-secretary "
-    "line: reuse the secretary. If that Agent call returned an error, respawn instead. 4. "
-    "Anything else, also when it prints nothing or an error: reuse a secretary that "
-    "owns an in_progress task; if there is none, respawn. Never message the "
-    "secretary to find out whether it still runs. A spawn that the gate let through with a "
-    "warning has started: do not repeat it. To respawn, first "
-    "stop the old secretary by name with TaskStop; an answer that it is not found or not "
-    "running counts as stopped. Then do steps 1 to 3 above, with the same name. In every "
-    "case the respawn is MANDATORY BEFORE any SendMessage to the secretary name: a send to "
-    "the stopped name resurrects its stale transcript instead of starting fresh. Only if "
-    "the spawn is still refused because the name is listed, do not pick another name: "
-    "SendMessage the listed secretary, name its briefing task and ask for the briefing. If "
-    "that secretary cannot be reached either, report it to the user."
+    "team config exists without a secretary entry in its members[]: respawn. A missing "
+    "config does not count. 2. The command prints a pact-secretary line: reuse, also when a "
+    "refreshed-workstream prompt says to respawn. 3. It prints any other line, or the "
+    "SessionStart context carries a refreshed-workstream prompt: respawn. 4. It prints "
+    "nothing or an error: reuse a secretary that owns an in_progress task; if there is "
+    "none, respawn. Never message the secretary to find out whether it still runs. To "
+    "respawn, first stop the old secretary by name with TaskStop; not found or not running "
+    "counts as stopped. Then do steps 1 to 3 above, with the same name, before any "
+    "SendMessage to that name: a send to a stopped name resurrects its stale transcript. "
+    "After every respawn, do the refresh consumption write in Step 3. If the spawn is "
+    "refused because the name is in use, do not pick another name: SendMessage the listed "
+    "secretary, name its briefing task and ask for the briefing. If it cannot be reached, "
+    "report that to the user. On any other error, correct the call and spawn again; for a "
+    "team-not-found error, do what Step 1 says first."
 )
 
 
@@ -1325,7 +1378,9 @@ def test_the_resume_check_reads_what_the_hooks_write(tmp_path, monkeypatch, has_
 
     def check() -> str:
         command = commands[0].replace("{session_dir}", str(world.session_dir(LEAD_SID)))
-        return subprocess.run(["bash", "-c", command], capture_output=True, text=True).stdout.strip()
+        printed = subprocess.run(["bash", "-c", command], capture_output=True, text=True).stdout
+        printed = printed.strip().removeprefix('{"v":1,"type":"').removeprefix('dispatch_decision",')
+        return re.sub(r'^session_start".*(?="source")', "", printed)
 
     def start(source: str) -> str:
         world.run({"hook_event_name": "SessionStart", "source": source,
@@ -1350,7 +1405,17 @@ def test_the_resume_check_reads_what_the_hooks_write(tmp_path, monkeypatch, has_
             input=json.dumps(fields), text=True, check=True, capture_output=True)
         return check()
 
-    resumed, refreshed = '"source":"resume"', '"type":"session_refreshed"'
+    def stop(command: str) -> str:
+        """The block that the command runs just before it stops the teammates."""
+        block, = (b for b in re.findall(r"```bash\n(.*?)```", _read(_PLUGIN_ROOT / command), re.S)
+                  if "teammates_stopped" in b)
+        block = block.replace("{plugin_root}", str(_PLUGIN_ROOT)).replace(
+            "{session_dir}", str(world.session_dir(LEAD_SID)))
+        subprocess.run(["bash", "-c", block], check=True, capture_output=True, text=True)
+        return check()
+
+    started, resumed = '"source":"startup"', '"source":"resume"'
+    refreshed, stopped = 'session_refreshed"', 'teammates_stopped"'
     tail = f'"subagent_type":{json.dumps(agent_type)}'
     allowed = f'"decision":"ALLOW",{tail}'
     ruled = '"decision":"{}","rule":"long_inline_mission",' + tail
@@ -1360,8 +1425,26 @@ def test_the_resume_check_reads_what_the_hooks_write(tmp_path, monkeypatch, has_
             "feature_subject": 'say "decision":"ALLOW","subagent_type":"pact-secretary"'}
     paused = {"pr_number": 1, "pr_url": "u", "branch": "b", "worktree_path": "/w",
               "consolidation_completed": True, "team_name": TEAM}
+    taken = f'"decision":"DENY","rule":"name_not_unique",{tail}'
+
+    def spawn_again() -> str:
+        """The platform still lists the secretary, so the gate refuses its name."""
+        path = world.config / "teams" / TEAM / "config.json"
+        config = json.loads(path.read_text())
+        config["members"].append({"name": "secretary", "agentType": agent_type})
+        path.write_text(json.dumps(config))
+        return spawn()
+
+    def quote_every_line() -> str:
+        """Task metadata is journaled as nested JSON, so its quotes are not escaped."""
+        names = {"decision": "ALLOW", "subagent_type": "pact-secretary"}
+        return write({"task_id": "9", "metadata": {
+            "a": {"source": "unknown"}, "b": {"type": "session_refreshed"},
+            "c": {"type": "teammates_stopped"}, "d": {"type": "dispatch_decision", **names},
+            "e": {"v": 1, "type": "session_start", "source": "resume"}}}, "task_metadata_snapshot")
+
     steps = [
-        (lambda: start("startup"), ""), (spawn, allowed), (lambda: start("compact"), allowed),
+        (lambda: start("startup"), started), (quote_every_line, started), (spawn, allowed), (lambda: start("compact"), allowed),
         (lambda: start("resume"), resumed), (lambda: start("compact"), resumed),
         (lambda: start("resume"), resumed), (lambda: spawn("deny"), resumed),
         (lambda: spawn("warn"), warned), (lambda: start("resume"), resumed),
@@ -1369,13 +1452,25 @@ def test_the_resume_check_reads_what_the_hooks_write(tmp_path, monkeypatch, has_
         (lambda: start("compact"), refreshed), (spawn, allowed),
         (lambda: write(full), refreshed), (spawn, allowed),
         (lambda: spawn("deny"), allowed), (lambda: start("compact"), allowed),
-        (lambda: write(paused, "session_paused"), '"type":"session_paused"'), (spawn, allowed),
-        (lambda: write({}, "session_end"), '"type":"session_end"'),
+        # Wrap-up writes both of these also when the teammates keep running.
+        (lambda: write(paused, "session_paused"), allowed),
+        (lambda: write({}, "session_end"), allowed),
+        (quote_every_line, allowed),
+        (lambda: stop("commands/pause.md"), stopped), (quote_every_line, stopped), (spawn, allowed),
+        (lambda: stop("commands/wrap-up.md"), stopped),
     ]
+    if has_config:
+        steps += [(spawn_again, taken), (lambda: write(bare), refreshed), (spawn, taken)]
     assert [step() for step, _ in steps] == [printed for _, printed in steps]
     decisions = [e["decision"] for e in world.events(LEAD_SID) if e["type"] == "dispatch_decision"]
     assert decisions == ["ALLOW", "DENY", "WARN", "ALLOW", "ALLOW", "ALLOW", "DENY",
-                         "ALLOW"]
+                         "ALLOW"] + ["DENY", "DENY"] * has_config
+    # Only a spawn that a warning let through has started; a refused one has not.
+    started = ("The spawn has started. Do not repeat it for the secretary; stop any other "
+               "teammate by name with TaskStop before you dispatch it again.")
+    told = {(e["decision"], started in e["reason"]) for e in world.events(LEAD_SID)
+            if e["type"] == "dispatch_decision" and e.get("rule") == "long_inline_mission"}
+    assert told == {("DENY", False), ("WARN", True), ("ALLOW", False)}
 
 
 def test_the_documented_subagent_stop_keys_match_the_fixture():

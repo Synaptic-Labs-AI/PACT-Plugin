@@ -500,7 +500,8 @@ def evaluate_dispatch(
         return ("DENY",
                 f"PACT dispatch_gate: name {name!r} is already a live "
                 f"member of team {session_team!r}. Use a unique name "
-                "(append a numeric suffix or role-descriptor variant). "
+                "(append a numeric suffix or role-descriptor variant); for the "
+                "secretary, follow Step 2 of /PACT:bootstrap instead. "
                 "If this is a fresh review dispatch, create Task A "
                 "(teachback) and Task B (work) under a distinct new name "
                 "first, then spawn the reviewer under that name; do not "
@@ -529,8 +530,7 @@ def evaluate_dispatch(
         msg = (f"PACT dispatch_gate: prompt is long ({len(prompt)} "
                f"chars, threshold {PROMPT_MAX_LENGTH}) or lacks a "
                "TaskList reference. Mission belongs in the Task "
-               "description, not the spawn prompt. WARN means STOP and "
-               "re-dispatch correctly: put the mission in "
+               "description, not the spawn prompt: put it in "
                "TaskCreate(description=...) and let the teammate read "
                "it via TaskList/TaskGet. See orchestrator persona §11.")
         if INLINE_MISSION_MODE == "deny":
@@ -538,7 +538,11 @@ def evaluate_dispatch(
         if INLINE_MISSION_MODE == "shadow":
             # Journal sees the rule fired; caller treats as ALLOW (no advisory).
             return ("ALLOW", msg, "long_inline_mission")
-        return ("WARN", msg, "long_inline_mission")
+        return ("WARN",
+                msg + " The spawn has started. Do not repeat it for the "
+                "secretary; stop any other teammate by name with TaskStop "
+                "before you dispatch it again.",
+                "long_inline_mission")
 
     return ("ALLOW", None, None)
 
@@ -594,10 +598,11 @@ def _journal_decision(decision: str, reason: str | None, rule: str | None,
         # journal_emit_skipped naming this type when the write does not land,
         # so a lost dispatch_decision leaves a durable trace rather than
         # vanishing.
-        # ONE READER: commands/bootstrap.md has the lead compare the last ALLOW
-        # or WARN for the secretary with the last resume, refresh, pause or
-        # session_end. It greps one line for `decision`, then `subagent_type`,
-        # so keep that order; fields between them are fine. No hook or script
+        # ONE READER: commands/bootstrap.md has the lead read which came last: a
+        # spawn of the secretary (ALLOW, WARN, or DENY with rule
+        # name_not_unique), or a session start, a refresh or a team stop. It
+        # greps one line for `v`, `type`, `decision`, `rule` right after it,
+        # then `subagent_type`, so keep that order. No hook or script
         # reads this event.
         append_event_checked(event, "dispatch_decision")
     except Exception:
