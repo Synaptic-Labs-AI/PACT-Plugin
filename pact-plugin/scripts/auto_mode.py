@@ -12439,7 +12439,7 @@ def _parse_pnpm_workspace_content(text: str):
             bad = True
         entries.append((len(leading), stripped))
     pairs = _DependencyPairs()
-    nonlocal_bad = [bad]
+    nonlocal_bad = [bad or not entries]
 
     def parse_scalar(raw):
         value, ok = _yaml_scalar_value(raw)
@@ -14089,9 +14089,11 @@ def gate_decision(
 
 
 def render_digest(data: dict) -> str:
+    def digest_single_line(value) -> str:
+        return normalize_title(value) if isinstance(value, str) else ""
+
     def digest_title(entry: dict) -> str:
-        title = entry.get("title")
-        return normalize_title(title) if isinstance(title, str) else ""
+        return digest_single_line(entry.get("title"))
 
     lines = [
         "# PACT auto-mode digest",
@@ -14130,12 +14132,15 @@ def render_digest(data: dict) -> str:
     if parked:
         for entry in parked:
             pieces = [f"- {entry.get('item_key')} — needs {entry.get('needs')}"]
-            if entry.get("reason"):
-                pieces.append(f"reason: {entry.get('reason')}")
-            if entry.get("recommendation"):
-                pieces.append(f"recommendation: {entry.get('recommendation')}")
-            if entry.get("tried"):
-                pieces.append(f"tried: {entry.get('tried')}")
+            reason = digest_single_line(entry.get("reason"))
+            recommendation = digest_single_line(entry.get("recommendation"))
+            tried = digest_single_line(entry.get("tried"))
+            if reason:
+                pieces.append(f"reason: {reason}")
+            if recommendation:
+                pieces.append(f"recommendation: {recommendation}")
+            if tried:
+                pieces.append(f"tried: {tried}")
             lines.append("; ".join(pieces))
     else:
         lines.append("- None.")
@@ -15343,10 +15348,32 @@ def cmd_review(ctx: Context, args):
             },
         )
     doc_path = Path(args.review_doc)
+    if not doc_path.is_file():
+        raise FactError(
+            "report_unreadable",
+            f"review document {doc_path} is not a regular file",
+        )
+    try:
+        size = doc_path.stat().st_size
+    except OSError as exc:
+        raise FactError(
+            "report_unreadable",
+            f"cannot read review document {doc_path}: {exc}",
+        )
+    if size > _MAX_MANIFEST_BLOB_BYTES:
+        raise FactError(
+            "report_unreadable",
+            f"review document {doc_path} exceeds size cap",
+        )
     try:
         data = doc_path.read_bytes()
     except OSError as exc:
         raise FactError("report_unreadable", f"cannot read review document {doc_path}: {exc}")
+    if len(data) > _MAX_MANIFEST_BLOB_BYTES:
+        raise FactError(
+            "report_unreadable",
+            f"review document {doc_path} exceeds size cap",
+        )
     if not data.strip():
         raise FactError("report_unreadable", f"review document {doc_path} is empty")
     digest = hashlib.sha256(data).hexdigest()

@@ -1375,14 +1375,14 @@ def _quoted_path_violations(text: str) -> list[str]:
     for token in UNQUOTED_PATH_FORMS:
         if token in text:
             problems.append(f"unquoted path placeholder present: {token!r}")
-    if text.count("--review-doc '<path>'") != 12:
-        problems.append("--review-doc quoted placeholder count is not 12")
+    if text.count("--review-doc '<path>'") != 11:
+        problems.append("--review-doc quoted placeholder count is not 11")
     if text.count('--worktree "<abs path>"') != 2:
         problems.append("--worktree quoted placeholder count is not 2")
     if text.count("--stage planned --plan-path '<path>'") != 3:
         problems.append("--plan-path quoted placeholder count is not 3")
-    if text.count("--plan-path '<path>'") != 5:
-        problems.append("--plan-path single-quoted placeholder count is not 5")
+    if text.count("--plan-path '<path>'") != 4:
+        problems.append("--plan-path single-quoted placeholder count is not 4")
     if '--review-doc "<path>"' in text:
         problems.append("old double-quoted --review-doc placeholder present")
     if '--stage planned --plan-path "<path>"' in text:
@@ -2988,7 +2988,7 @@ class TestRound59CommandPins:
             ), old
 
 
-ROUND60_SAFE_CHARSET_LITERAL = "Name plan and review files using only `[A-Za-z0-9._/-]` characters (replace any other character with `-`), and pass their paths single-quoted (`--plan-path '<path>'`, `--review-doc '<path>'`)."
+ROUND60_SAFE_CHARSET_LITERAL = "Name plan and review files using only `[A-Za-z0-9._/-]` characters (replace any other character with `-`), and pass their paths single-quoted in the equals form (`--plan-path='<path>'`, `--review-doc='<path>'`)."
 
 ROUND60_OLD_DOUBLE_QUOTED_PATH_LITERALS = (
     '--review-doc "<path>"',
@@ -2999,10 +2999,10 @@ def _round60_command_violations(text: str) -> list[str]:
     problems: list[str] = []
     if text.count(ROUND60_SAFE_CHARSET_LITERAL) != 1:
         problems.append("round60 safe-charset sentence missing or repeated")
-    if text.count("--review-doc '<path>'") != 12:
-        problems.append("round60 --review-doc single-quoted count is not 12")
-    if text.count("--plan-path '<path>'") != 5:
-        problems.append("round60 --plan-path single-quoted count is not 5")
+    if text.count("--review-doc '<path>'") != 11:
+        problems.append("round60 --review-doc single-quoted count is not 11")
+    if text.count("--plan-path '<path>'") != 4:
+        problems.append("round60 --plan-path single-quoted count is not 4")
     if text.count("--stage planned --plan-path '<path>'") != 3:
         problems.append("round60 --stage planned plan-path count is not 3")
     if text.count('--worktree "<abs path>"') != 2:
@@ -3716,7 +3716,7 @@ ROUND68_COMMAND_CLAIMS = (
 ROUND68_CHANGELOG_CLAIMS = (
     'Round 67 A records two accepted limits (corrected round 68 C): non-Pipfile lockfiles compare dependency-edge maps and versions by package name, so a same-version package identity rename reads as a removal plus an addition and classifies clean for yarn, Cargo.lock (when no dependency edge changes), poetry, uv and pnpm when the versioned-name sets still overlap, while npm `package-lock.json`/`npm-shrinkwrap.json` are strict-identity and an unpaired same-version package identity rename (overlapping or lone) classifies `unclassified`, and a wholly disjoint versioned-name set fails closed as `unclassified` for every lockfile kind; `Pipfile.lock` is the only lockfile comparing per-version name sets, where overlapping versioned-name sets flag `major_updates`; and npm/yarn package edge maps merge `dependencies`, `optionalDependencies` and `peerDependencies` into one normalized name→constraint map per package, so moving an identical edge between those sections classifies clean. The reverse direction is an accepted limit: a lockfile reduced to its valid empty stub and restored to a populated one classifies clean for `Cargo.lock`, `Pipfile.lock` and `Pipfile` (parser-not-found normalization, unchanged in round 68; round 69 C).',
     "pip-compile per-requirement trailing options (`--hash=sha256:...` repeated, `--global-option=...` or `--global-option <value>`, `--install-option=...` or `--install-option <value>`) are accepted and ignored for version comparison, option-like dependency entries (strings starting with `-`) in pyproject dependency lists are not accepted as requirements, so entries such as `--hash=bbb`, `-x` or `--flag` fail closed as `unclassified`, while standalone option lines in a requirements file — known or unknown well-formed syntax (for example `--flag`, `-x`, `--hash sha256:abc`, a bare `--global-option`, or `--no-binary=:all:`) — are recorded as `requirements.options` tokens, so any added, removed or changed option line flags `major_updates`, and a brand-new requirements file carrying options classifies both `major_updates` and `unclassified` (fails closed as `unclassified`); backslash-wrapped continuation lines are joined per pip semantics before validation and parse so wrapped options validate like same-line options and a patch bump with a refreshed hash stays clean, while standalone malformed option lines (such as a bare `--`, `--flag=`, `--hash=`, or a known value-taking option with no value, for example `--index-url`) and unknown or malformed trailing options (such as `--hash sha256:abc`, a bare `--global-option`, or extra trailing text), including malformed option-shaped text after a `;` environment marker (such as `; python_version >= '3.8' --hash=` or `--no-binary=:all:`), fail closed as `unclassified` while legitimate marker text and valid trailing options stay accepted, and line-based manifests strip only one leading UTF-8 BOM so a double leading BOM fails closed as `unclassified`;",
-    'Emptied or comment-only `yarn.lock`, requirements files, `go.mod`, `go.sum`, `Cargo.toml`, `Cargo.lock`, `Pipfile.lock` and `Pipfile` fail closed as `unclassified`, including an emptied lockfile reduced to a valid empty stub for `Cargo.lock`, `Pipfile.lock` and `Pipfile` (round 68 C; npm `package-lock.json` v3 `{"lockfileVersion":3,"packages":{}}` and v1 `{"lockfileVersion":1,"dependencies":{}}` empty stubs stay clean per the round-59 rule);',
+    'Emptied or comment-only `yarn.lock`, `pnpm-workspace.yaml`, requirements files, `go.mod`, `go.sum`, `Cargo.toml`, `Cargo.lock`, `Pipfile.lock` and `Pipfile` fail closed as `unclassified`, including an emptied lockfile reduced to a valid empty stub for `Cargo.lock`, `Pipfile.lock` and `Pipfile` (round 68 C; npm `package-lock.json` v3 `{"lockfileVersion":3,"packages":{}}` and v1 `{"lockfileVersion":1,"dependencies":{}}` empty stubs stay clean per the round-59 rule; a `package.json` reduced to `{}` stays clean as a removal-clean valid manifest with no dependencies);',
     "The shipped `lint-gate` check needs `ruff` on `PATH`: the main checkout's `.venv` is symlinked into the fresh detached check worktree when present, and the shipped `lint-gate` check's own run command prepends `.venv/bin` to `PATH`, so it works without a global `ruff`; with no `.venv` and no other `ruff` on `PATH`, `verify-local-lint-gate.sh` exits 2 (recorded as `check_failed`; round 66 C; round 68 C).",
 )
 ROUND68_README_VENV_LITERAL = (
@@ -3963,8 +3963,8 @@ ROUND71_COMMAND_CLAIMS = (
     "append `/.venv` only when `grep -qxF '/.venv'` does not already match the file, first terminating the file with a newline when it is non-empty and lacks a trailing newline",
 )
 ROUND71_CHANGELOG_CLAIMS = (
-    'package.json `overrides`, `resolutions` and `pnpm.overrides` tables and Cargo.toml `[patch]`/`[replace]` tables are recorded and compared so any added, removed or changed entry flags `major_updates` even for a package not declared in the dependency lists, while an empty table equals an absent one and reordered entries stay clean',
-    'Emptied or comment-only `yarn.lock`, requirements files, `go.mod`, `go.sum`, `Cargo.toml`, `Cargo.lock`, `Pipfile.lock` and `Pipfile` fail closed as `unclassified`',
+    "package.json `overrides`, `resolutions` and `pnpm.overrides` tables and Cargo.toml `[patch]`/`[replace]` tables are recorded and compared so any added, removed or changed entry flags `major_updates` even for a package not declared in the dependency lists, while an empty source sub-table and an empty nested override dict equal absent at the source-table level (a nested empty Cargo patch entry naming a declared dependency, `[patch.crates-io.<declared-dep>]`, still classifies `major_updates` from the dependency pairs, for example `{'foo': ['1.0.0', None]}`, pre-existing and conservative) and reordered entries stay clean",
+    'Emptied or comment-only `yarn.lock`, `pnpm-workspace.yaml`, requirements files, `go.mod`, `go.sum`, `Cargo.toml`, `Cargo.lock`, `Pipfile.lock` and `Pipfile` fail closed as `unclassified`',
     'even when gh resolves a different repository than the origin remote (for example an inherited `GH_REPO`, which retargets `gh pr list` observation in gh 2.100.0, or a non-origin gh default repository), while policy and observation follow gh',
 )
 
@@ -4017,7 +4017,7 @@ class TestRound71ChangelogPins:
         )
 
 ROUND72_FETCH_LITERAL = (
-    'first fetch the live default-branch tip that `select` returns (`main_health.tip`) so it is local: run `git -C "<main-checkout>" fetch origin HEAD` and confirm `git rev-parse FETCH_HEAD` equals `main_health.tip`; if the fetch fails, park the item with `--needs access`; if `FETCH_HEAD` differs (a commit landed after `select`), re-run `select` to refresh the item and follow the refreshed action.'
+    'first fetch the live default-branch tip that `select` returns (`main_health.tip`) so it is local: run `git -C "<main-checkout>" fetch origin HEAD` and confirm `git -C "<main-checkout>" rev-parse FETCH_HEAD` equals `main_health.tip`; if the fetch fails, park the item with `--needs access`; if `FETCH_HEAD` differs (a commit landed after `select`), re-run `select` to refresh the item and follow the refreshed action.'
 )
 
 ROUND72_SLUG_RULE_LITERAL = (
@@ -4060,7 +4060,7 @@ ROUND72_README_CAVEAT_LITERAL = (
 
 
 ROUND72_CHANGELOG_CLAIMS = (
-    'Before creating a new-PR worktree branch, step 4 fetches the live default-branch tip so it is local (`git -C "<main-checkout>" fetch origin HEAD`), confirms `git rev-parse FETCH_HEAD` equals `main_health.tip`, parks the item with `--needs access` if the fetch fails, and re-runs `select` (following the refreshed action) when `FETCH_HEAD` differs because a commit landed after `select`; the new branch is then created from that local tip.',
+    'Before creating a new-PR worktree branch, step 4 fetches the live default-branch tip so it is local (`git -C "<main-checkout>" fetch origin HEAD`), confirms `git -C "<main-checkout>" rev-parse FETCH_HEAD` equals `main_health.tip`, parks the item with `--needs access` if the fetch fails, and re-runs `select` (following the refreshed action) when `FETCH_HEAD` differs because a commit landed after `select`; the new branch is then created from that local tip.',
     "An existing deterministic `auto-mode/<motion>-<item-slug>` worktree branch is checked out and reused as this item's own prior attempt when a ledger `job` row records this item's key and branch, or as this item's own interrupted attempt when no ledger row names the branch (the step-5 `job` row had not been written; only auto-mode creates `auto-mode/` branches); a ledger `job` row naming the branch for a different `item_key` is an unexpected collision and parks the item at answer-table row 14.",
     "Answer-table row 4 follows plan-mode's actual alternative-command recommendation: it hands off to comPACT when plan-mode recommends comPACT, and continues with orchestrate when plan-mode recommends direct orchestrate.",
     'The alerts observation is fetched only when `security_source == "alerts"` and the `security` motion is enabled; with the security motion disabled `alerts` stays `[]` and an unreadable alerts API does not stop `select`, `status`, `dry-run` or `digest`.',
@@ -4186,3 +4186,118 @@ class TestRound72ReadmePins:
                 )
                 != []
             )
+
+
+ROUND73_STEP4_REVPARSE_LITERAL = (
+    'run `git -C "<main-checkout>" fetch origin HEAD` and confirm '
+    '`git -C "<main-checkout>" rev-parse FETCH_HEAD` equals `main_health.tip`'
+)
+ROUND73_PATH_FORMS_LITERAL = (
+    "pass their paths single-quoted in the equals form "
+    "(`--plan-path='<path>'`, `--review-doc='<path>'`)"
+)
+ROUND73_COMMAND_CLAIMS = (
+    ROUND73_STEP4_REVPARSE_LITERAL,
+    ROUND73_PATH_FORMS_LITERAL,
+)
+ROUND73_OLD_COMMAND_LITERALS = (
+    "pass their paths single-quoted (`--plan-path '<path>'`, `--review-doc '<path>'`)",
+    "confirm `git rev-parse FETCH_HEAD` equals `main_health.tip`",
+)
+ROUND73_CHANGELOG_CLAIMS = (
+    'Step 4 qualifies the default-tip check with `-C "<main-checkout>"` (`git -C "<main-checkout>" rev-parse FETCH_HEAD`), reading the main checkout\'s `FETCH_HEAD` written by the fetch.',
+    "The command passes plan and review paths in the equals form (`--plan-path='<path>'`, `--review-doc='<path>'`), so a leading-dash path is not parsed as an option.",
+    'Digest park fields (`reason`, `recommendation` and `tried`) are normalized to one line like titles, so a multi-line park value cannot break the bullet list or forge a second entry.',
+    '`review` reads `--review-doc` only as a regular file capped at 2 MiB (exit 3 `report_unreadable` otherwise), matching the manifest-blob cap.',
+    "while an empty source sub-table and an empty nested override dict equal absent at the source-table level (a nested empty Cargo patch entry naming a declared dependency, `[patch.crates-io.<declared-dep>]`, still classifies `major_updates` from the dependency pairs, for example `{'foo': ['1.0.0', None]}`, pre-existing and conservative) and reordered entries stay clean",
+    "The empty-table wording is scoped to source-table recording: an empty `[patch.<source>]` source sub-table and an empty nested override dict equal absent at the source-table level, while a nested empty Cargo patch entry naming a declared dependency (`[patch.crates-io.<declared-dep>]`) still classifies `major_updates` from the dependency pairs (`{'foo': ['1.0.0', None]}`, pre-existing and conservative).",
+    'An emptied or comment-only `pnpm-workspace.yaml` fails closed as `unclassified` like every other manifest parser, while a `package.json` reduced to `{}` remains removal-clean as a valid manifest with no dependencies.',
+)
+ROUND73_OLD_CHANGELOG_LITERALS = (
+    "while an empty table equals an absent one",
+    "Emptied or comment-only `yarn.lock`, requirements files,",
+)
+
+
+def _round73_command_violations(text: str) -> list[str]:
+    problems = [
+        f"R73 COMMAND claim missing or repeated: {literal}"
+        for literal in ROUND73_COMMAND_CLAIMS
+        if text.count(literal) != 1
+    ]
+    if ROUND73_STEP4_REVPARSE_LITERAL not in _numbered_step(text, 4):
+        problems.append("R73 step 4 qualified rev-parse clause missing")
+    for old in ROUND73_OLD_COMMAND_LITERALS:
+        if old in text:
+            problems.append(f"old R73 command literal present: {old}")
+    if text.count("--plan-path='<path>'") != 1:
+        problems.append("R73 equals-form --plan-path count is not 1")
+    if text.count("--review-doc='<path>'") != 1:
+        problems.append("R73 equals-form --review-doc count is not 1")
+    return problems
+
+
+def _round73_changelog_violations(text: str) -> list[str]:
+    problems = [
+        f"R73 CHANGELOG claim missing or repeated: {literal}"
+        for literal in ROUND73_CHANGELOG_CLAIMS
+        if text.count(literal) != 1
+    ]
+    problems.extend(
+        f"old R73 CHANGELOG literal present: {literal}"
+        for literal in ROUND73_OLD_CHANGELOG_LITERALS
+        if literal in text
+    )
+    return problems
+
+
+class TestRound73CommandPins:
+    def test_round73_command_claims_are_pinned(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        assert _round73_command_violations(text) == []
+
+    @pytest.mark.parametrize("literal", ROUND73_COMMAND_CLAIMS)
+    def test_deleting_round73_command_claim_reds(self, literal):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace(literal, "", 1)
+        assert mutated != text
+        assert any(
+            literal in problem
+            for problem in _round73_command_violations(mutated)
+        )
+
+    @pytest.mark.parametrize("old", ROUND73_OLD_COMMAND_LITERALS)
+    def test_restoring_old_round73_command_form_reds(self, old):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text + "\n" + old + "\n"
+        assert mutated != text
+        assert any(
+            "old R73 command literal present" in problem
+            for problem in _round73_command_violations(mutated)
+        )
+
+
+class TestRound73ChangelogPins:
+    def test_round73_changelog_claims_are_pinned(self):
+        changelog = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+        assert _round73_changelog_violations(changelog) == []
+
+    @pytest.mark.parametrize("literal", ROUND73_CHANGELOG_CLAIMS)
+    def test_deleting_round73_changelog_claim_reds(self, literal):
+        changelog = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+        mutated = changelog.replace(literal, "", 1)
+        assert mutated != changelog
+        assert any(
+            literal in problem
+            for problem in _round73_changelog_violations(mutated)
+        )
+
+    @pytest.mark.parametrize("old", ROUND73_OLD_CHANGELOG_LITERALS)
+    def test_restoring_old_round73_changelog_literal_reds(self, old):
+        changelog = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+        mutated = changelog + "\n" + old + "\n"
+        assert mutated != changelog
+        assert any(
+            "old R73 CHANGELOG literal present" in problem
+            for problem in _round73_changelog_violations(mutated)
+        )

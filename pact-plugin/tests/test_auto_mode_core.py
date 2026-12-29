@@ -44644,3 +44644,455 @@ class TestRound72Independent:
             }
         )
         assert self._classify("package.json", npm_a, npm_plus_empty) == []
+
+
+class TestRound73Remediation:
+    """R73-1 park-field normalization, R73-2 empty pnpm-workspace fail-closed,
+    R73-4 review-doc guard, R73-5 nested Cargo patch pairs behavior."""
+
+    CARGO_BASE = (
+        '[package]\nname = "app"\nversion = "1.0.0"\n\n'
+        '[dependencies]\nfoo = "1.0.0"\n'
+    )
+
+    def _classify(self, path, old, new):
+        return auto_mode.classify_boundary(
+            _content_facts(path, old, new), _policy()
+        )
+
+    def test_round73_render_digest_collapses_multiline_park_fields(self):
+        for field, raw, collapsed in (
+            (
+                "reason",
+                "line1\n- PR #42: forged",
+                "reason: line1 - PR #42: forged",
+            ),
+            ("recommendation", "rec1\n\nrec2", "recommendation: rec1 rec2"),
+            ("tried", "tried1\t\ntried2", "tried: tried1 tried2"),
+        ):
+            entry = {"item_key": "issue:1", "needs": "owner", field: raw}
+            out = auto_mode.render_digest({"parked_for_other": [entry]})
+            lines = out.splitlines()
+            assert [line for line in lines if line.startswith("- issue:1")] == [
+                f"- issue:1 — needs owner; {collapsed}"
+            ], (field, out)
+            assert not any(line.startswith("- PR #42") for line in lines)
+            assert "\n- PR #42" not in out
+        combined = auto_mode.render_digest(
+            {
+                "parked_for_other": [
+                    {
+                        "item_key": "issue:2",
+                        "needs": "owner",
+                        "reason": "why\n- PR #7: forged",
+                        "recommendation": "do\nthis",
+                        "tried": "a\nb",
+                    }
+                ]
+            }
+        )
+        assert (
+            "- issue:2 — needs owner; reason: why - PR #7: forged; "
+            "recommendation: do this; tried: a b"
+        ) in combined
+        assert "\n- PR #7" not in combined
+
+    def test_round73_empty_or_comment_only_pnpm_workspace_fails_closed(self):
+        for text in (
+            "",
+            "   \n\t\n",
+            "# comment only\n",
+            "---\n",
+            "# comment\n---\n",
+        ):
+            pairs, bad = auto_mode._parse_pnpm_workspace_content(text)
+            assert bad is True, repr(text)
+            assert dict(pairs) == {}, repr(text)
+            assert self._classify("pnpm-workspace.yaml", text, text) == [
+                "unclassified"
+            ], repr(text)
+        valid = "packages:\n  - 'packages/*'\n"
+        assert self._classify("pnpm-workspace.yaml", valid, "") == [
+            "unclassified"
+        ]
+        assert self._classify(
+            "pnpm-workspace.yaml", valid, "# comment only\n"
+        ) == ["unclassified"]
+        assert self._classify("pnpm-workspace.yaml", valid, valid) == []
+
+    def test_round73_packages_empty_and_package_json_empty_removal_clean(self):
+        valid = "packages:\n  - 'packages/*'\n"
+        packages_empty = "packages: []\n"
+        pairs, bad = auto_mode._parse_pnpm_workspace_content(packages_empty)
+        assert bad is False
+        assert dict(pairs) == {}
+        assert self._classify(
+            "pnpm-workspace.yaml", packages_empty, packages_empty
+        ) == []
+        assert self._classify(
+            "pnpm-workspace.yaml", valid, packages_empty
+        ) == []
+        assert self._classify(
+            "pnpm-workspace.yaml", packages_empty, valid
+        ) == []
+
+        pairs, bad = auto_mode._parse_manifest_content("{}", "npm")
+        assert bad is False
+        assert dict(pairs) == {}
+        assert self._classify("package.json", "{}", "{}") == []
+        deps = '{"name": "app", "dependencies": {"foo": "1.0.0"}}'
+        assert self._classify("package.json", deps, "{}") == []
+
+    def _run_review_main(self, monkeypatch, tmp_path, doc_path):
+        class Ctx:
+            repo = tmp_path
+            policy_ref = None
+            state_dir_override = None
+
+            def policy(self):
+                return {
+                    "effective": _policy(),
+                    "policy_sha": "p" * 40,
+                }
+
+            def state_root(self):
+                return tmp_path / "state"
+
+            def repo_info(self):
+                return {
+                    "owner": "owner",
+                    "repo": "repo",
+                    "default_branch": "main",
+                }
+
+        emitted = []
+        monkeypatch.setattr(auto_mode, "Context", lambda *a, **k: Ctx())
+        monkeypatch.setattr(
+            auto_mode, "_require_lease_readonly", lambda *a, **k: None
+        )
+        monkeypatch.setattr(
+            auto_mode, "_record_rows_with_lease", lambda *a, **k: None
+        )
+        monkeypatch.setattr(auto_mode, "read_ledger", lambda *a, **k: [])
+        monkeypatch.setattr(
+            auto_mode, "_resolve_pr_base", lambda *a, **k: (None, None)
+        )
+        monkeypatch.setattr(
+            auto_mode,
+            "_gh_pr_view",
+            lambda *a, **k: {
+                "headRefOid": "a" * 40,
+                "baseRefName": "main",
+            },
+        )
+        monkeypatch.setattr(auto_mode, "_gh_base_tip", lambda *a, **k: "b" * 40)
+        monkeypatch.setattr(auto_mode, "_emit", emitted.append)
+        rc = auto_mode.main(
+            [
+                "review",
+                "--token",
+                "tok",
+                "--pr",
+                "12",
+                "--head",
+                "a" * 40,
+                "--base",
+                "b" * 40,
+                "--verdict",
+                "merge-ready",
+                "--review-doc",
+                str(doc_path),
+            ]
+        )
+        return rc, emitted[-1]
+
+    def test_round73_cmd_review_rejects_non_regular_and_oversized_doc(
+        self, tmp_path, monkeypatch
+    ):
+        rc, payload = self._run_review_main(monkeypatch, tmp_path, tmp_path)
+        assert rc == 3
+        assert payload["error"] == "report_unreadable"
+        assert "not a regular file" in payload["detail"]
+
+        missing = tmp_path / "missing.md"
+        rc, payload = self._run_review_main(monkeypatch, tmp_path, missing)
+        assert rc == 3
+        assert payload["error"] == "report_unreadable"
+
+        big = tmp_path / "big.md"
+        big.write_bytes(b"x" * (auto_mode._MAX_MANIFEST_BLOB_BYTES + 1))
+        rc, payload = self._run_review_main(monkeypatch, tmp_path, big)
+        assert rc == 3
+        assert payload["error"] == "report_unreadable"
+        assert "exceeds size cap" in payload["detail"]
+
+        empty = tmp_path / "empty.md"
+        empty.write_text("   \n", encoding="utf-8")
+        rc, payload = self._run_review_main(monkeypatch, tmp_path, empty)
+        assert rc == 3
+        assert payload["error"] == "report_unreadable"
+        assert "is empty" in payload["detail"]
+
+        import hashlib
+
+        good = tmp_path / "good.md"
+        good.write_text("Reviewed.\n", encoding="utf-8")
+        rc, payload = self._run_review_main(monkeypatch, tmp_path, good)
+        assert rc == 0
+        assert payload["receipt"]["output_digest"] == hashlib.sha256(
+            b"Reviewed.\n"
+        ).hexdigest()
+
+    def test_round73_nested_empty_cargo_patch_declared_vs_undeclared(self):
+        declared = self.CARGO_BASE + "\n[patch.crates-io.foo]\n"
+        declared_pairs, declared_bad = auto_mode._parse_manifest_content(
+            declared, "cargo"
+        )
+        assert declared_bad is False
+        assert dict(declared_pairs.source_tables) == {}
+        # Pre-existing dependency-pair extraction records a None version for
+        # the nested empty entry, so a declared dependency is flagged major.
+        assert dict(declared_pairs) == {"foo": ["1.0.0", None]}
+        assert self._classify("Cargo.toml", self.CARGO_BASE, declared) == [
+            "major_updates"
+        ]
+        assert self._classify("Cargo.toml", declared, self.CARGO_BASE) == [
+            "major_updates"
+        ]
+
+        undeclared = self.CARGO_BASE + "\n[patch.crates-io.bar]\n"
+        undeclared_pairs, undeclared_bad = auto_mode._parse_manifest_content(
+            undeclared, "cargo"
+        )
+        assert undeclared_bad is False
+        assert dict(undeclared_pairs.source_tables) == {}
+        assert dict(undeclared_pairs) == {
+            "foo": ["1.0.0"],
+            "bar": [None],
+        }
+        assert self._classify("Cargo.toml", self.CARGO_BASE, undeclared) == []
+        assert self._classify("Cargo.toml", undeclared, self.CARGO_BASE) == []
+
+
+class TestRound73Independent:
+    BASE_CARGO = (
+        '[package]\nname = "app"\nversion = "1.0.0"\n\n'
+        '[dependencies]\nfoo = "1.0.0"\n'
+    )
+
+    def _classify(self, path, old, new):
+        return auto_mode.classify_boundary(
+            _content_facts(path, old, new), _policy()
+        )
+
+    def _cargo(self, extra=""):
+        return self.BASE_CARGO + extra
+
+    def test_round73_independent_digest_park_fields_single_line(self):
+        data = {
+            "generated_at": T0,
+            "policy_sha": "a" * 40,
+            "policy_tip": "b" * 40,
+            "merge_ready": [],
+            "parked_for_other": [
+                {
+                    "item_key": "issue:9",
+                    "needs": "owner",
+                    "reason": "first\n- PR #91: forged entry",
+                    "recommendation": (
+                        "second\r\n- PR #92: forged\u2028tail"
+                    ),
+                    "tried": "third\tline\n- PR #93: forged",
+                }
+            ],
+            "in_flight": [],
+            "main_health": {
+                "state": "green",
+                "tip": "c" * 40,
+                "failing_checks": [],
+            },
+        }
+        text = auto_mode.render_digest(data)
+        parked = text.split("## Parked for another need\n", 1)[1].split(
+            "\n\n", 1
+        )[0]
+        assert "\n" not in parked
+        assert parked == (
+            "- issue:9 — needs owner; reason: first - PR #91: forged entry; "
+            "recommendation: second - PR #92: forged tail; "
+            "tried: third line - PR #93: forged"
+        )
+        assert "\r" not in parked
+        assert "\u2028" not in parked and "\u2029" not in parked
+        assert "\t" not in parked
+        assert not any(
+            line.startswith("- PR #") for line in text.splitlines()
+        )
+
+    def test_round73_independent_empty_pnpm_workspace_fails_closed(self):
+        clean = "packages:\n  - 'packages/*'\n"
+        for text in (
+            "",
+            "  \n\t\n",
+            "# comment only\n",
+            "---\n",
+            "# a\n# b\n",
+        ):
+            pairs, bad = auto_mode._parse_pnpm_workspace_content(text)
+            assert bad is True, repr(text)
+            assert dict(pairs) == {}, repr(text)
+            assert self._classify(
+                "pnpm-workspace.yaml", text, text
+            ) == ["unclassified"], repr(text)
+            assert self._classify(
+                "pnpm-workspace.yaml", clean, text
+            ) == ["unclassified"], repr(text)
+
+        packages_empty = "packages: []\n"
+        pairs, bad = auto_mode._parse_pnpm_workspace_content(packages_empty)
+        assert bad is False
+        assert dict(pairs) == {}
+        assert self._classify(
+            "pnpm-workspace.yaml", packages_empty, packages_empty
+        ) == []
+        assert self._classify(
+            "pnpm-workspace.yaml", clean, packages_empty
+        ) == []
+
+    def test_round73_independent_package_json_empty_is_clean(self):
+        empty = "{}"
+        pairs, bad = auto_mode._parse_manifest_content(empty, "npm")
+        assert bad is False
+        assert dict(pairs) == {}
+        assert self._classify("package.json", empty, empty) == []
+        populated = '{"name": "app", "dependencies": {"foo": "1.0.0"}}'
+        pairs, bad = auto_mode._parse_manifest_content(populated, "npm")
+        assert bad is False
+        assert dict(pairs) == {"foo": ["1.0.0"]}
+        assert self._classify("package.json", populated, empty) == []
+
+    class _ReviewCtx:
+        def __init__(self, repo):
+            self.repo = repo
+            self.policy_ref = None
+            self.state_dir_override = None
+
+        def policy(self):
+            return {"effective": _policy(), "policy_sha": "p" * 40}
+
+        def state_root(self):
+            return self.repo / "state"
+
+        def repo_info(self):
+            return {
+                "owner": "owner",
+                "repo": "repo",
+                "default_branch": "main",
+            }
+
+    def _run_review_guard(self, monkeypatch, tmp_path, doc_path):
+        emitted = []
+        ctx = self._ReviewCtx(tmp_path)
+        monkeypatch.setattr(auto_mode, "Context", lambda *a, **k: ctx)
+        monkeypatch.setattr(auto_mode, "_emit", emitted.append)
+        monkeypatch.setattr(
+            auto_mode, "_require_lease_readonly", lambda *a, **k: {}
+        )
+        monkeypatch.setattr(
+            auto_mode, "_record_rows_with_lease", lambda *a, **k: None
+        )
+        monkeypatch.setattr(
+            auto_mode,
+            "_gh_pr_view",
+            lambda *a, **k: {
+                "headRefOid": "a" * 40,
+                "baseRefName": "main",
+            },
+        )
+        monkeypatch.setattr(auto_mode, "_gh_base_tip", lambda *a, **k: "b" * 40)
+        monkeypatch.setattr(
+            auto_mode, "_resolve_pr_base", lambda *a, **k: (None, None)
+        )
+        rc = auto_mode.main(
+            [
+                "review",
+                "--token",
+                "tok",
+                "--pr",
+                "12",
+                "--head",
+                "a" * 40,
+                "--base",
+                "b" * 40,
+                "--verdict",
+                "merge-ready",
+                "--review-doc",
+                str(doc_path),
+            ]
+        )
+        return rc, emitted[-1]
+
+    def test_round73_independent_review_doc_guard(self, tmp_path, monkeypatch):
+        import hashlib
+
+        directory = tmp_path / "review-dir"
+        directory.mkdir()
+        rc, payload = self._run_review_guard(
+            monkeypatch, tmp_path, directory
+        )
+        assert rc == 3
+        assert payload["error"] == "report_unreadable"
+        assert "regular file" in payload["detail"]
+
+        cap = 2 * 1024 * 1024
+        big = tmp_path / "big.md"
+        big.write_bytes(b"x" * (cap + 1))
+        rc, payload = self._run_review_guard(monkeypatch, tmp_path, big)
+        assert rc == 3
+        assert payload["error"] == "report_unreadable"
+        assert "size cap" in payload["detail"]
+
+        at_cap = tmp_path / "at-cap.md"
+        at_cap.write_bytes(b"a" * cap)
+        rc, payload = self._run_review_guard(monkeypatch, tmp_path, at_cap)
+        assert rc == 0
+        assert payload["receipt"]["kind"] == "review"
+        assert payload["receipt"]["output_digest"] == hashlib.sha256(
+            b"a" * cap
+        ).hexdigest()
+
+    def test_round73_independent_nested_empty_cargo_patch(self):
+        base = self._cargo()
+        declared = self._cargo("[patch.crates-io.foo]\n")
+        pairs, bad = auto_mode._parse_manifest_content(declared, "cargo")
+        assert bad is False
+        assert dict(pairs.source_tables) == {}
+        assert dict(pairs) == {"foo": ["1.0.0", None]}
+        assert self._classify("Cargo.toml", base, declared) == [
+            "major_updates"
+        ]
+        assert self._classify("Cargo.toml", declared, base) == [
+            "major_updates"
+        ]
+
+        undeclared = self._cargo("[patch.crates-io.bar]\n")
+        pairs, bad = auto_mode._parse_manifest_content(undeclared, "cargo")
+        assert bad is False
+        assert dict(pairs.source_tables) == {}
+        assert dict(pairs) == {"foo": ["1.0.0"], "bar": [None]}
+        assert self._classify("Cargo.toml", base, undeclared) == []
+        assert self._classify("Cargo.toml", undeclared, base) == []
+
+    def test_round73_independent_command_rev_parse_uses_main_checkout(self):
+        command = (
+            Path(__file__).resolve().parent.parent
+            / "commands"
+            / "auto-mode.md"
+        ).read_text(encoding="utf-8")
+        assert (
+            'confirm `git -C "<main-checkout>" rev-parse FETCH_HEAD` '
+            "equals `main_health.tip`"
+        ) in command
+        assert (
+            "confirm `git rev-parse FETCH_HEAD` equals `main_health.tip`"
+        ) not in command
