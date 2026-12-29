@@ -35,10 +35,10 @@ Exit codes:
   3  unreadable/unwritable fact or state; JSON {"error": <code>, "detail": ...}
 
 Decision reasons (exit 1): moved_head, moved_base, missing_recorded_base,
-non_default_base, pr_not_open, boundary:<class>, check_failed,
-review_not_merge_ready, receipt_missing, policy_malformed, policy_changed,
-untrusted_author, motion_disabled, cap_reached, parked_skip, lease_held,
-lease_lost.
+missing_recorded_pr, non_default_base, pr_not_open, boundary:<class>,
+check_failed, review_not_merge_ready, receipt_missing, policy_malformed,
+policy_changed, untrusted_author, motion_disabled, cap_reached, parked_skip,
+lease_held, lease_lost.
 
 Select outcomes (exit 0): action none carries reason nothing_actionable,
 parked_skip, or cap_reached (parked_skip and cap_reached are also exit-1
@@ -1705,15 +1705,12 @@ def merge_ready_prs_by_item(ledger: list[dict]) -> dict[str, list[int]]:
         job = jobs.get(job_id)
         if not job or not isinstance(job.get("item_key"), str):
             continue
+        pr = job.get("pr")
+        if not (isinstance(pr, int) and not isinstance(pr, bool) and pr > 0):
+            continue
         item_key = job["item_key"]
         prs = out.setdefault(item_key, [])
-        pr = job.get("pr")
-        if (
-            isinstance(pr, int)
-            and not isinstance(pr, bool)
-            and pr > 0
-            and pr not in prs
-        ):
+        if pr not in prs:
             prs.append(pr)
     return out
 
@@ -2917,16 +2914,14 @@ def select_next(
                     return "untrusted_author"
         if item_key in merge_ready_keys:
             merge_prs = merge_ready_by_item.get(item_key) or []
-            if not merge_prs:
-                return "settled"
-            if item_key.startswith("issue:"):
+            if merge_prs and item_key.startswith("issue:"):
                 if any(
                     number in pr_by_number
                     or pr_state_by_number.get(number) in ("OPEN", "MERGED")
                     for number in merge_prs
                 ):
                     return "settled"
-            elif any(
+            elif merge_prs and any(
                 number in pr_by_number
                 or pr_state_by_number.get(number) != "CLOSED"
                 for number in merge_prs
@@ -5109,17 +5104,17 @@ def _split_unbounded(version: str):
     return version, False
 
 
-def _version_major_increases(old_version: str, new_version: str) -> bool:
+def _version_major_changes(old_version: str, new_version: str) -> bool:
     old_base, old_unbounded = _split_unbounded(old_version)
     new_base, new_unbounded = _split_unbounded(new_version)
     if new_unbounded and not old_unbounded:
         return True
     old_key = _version_epoch_major(old_base)
     new_key = _version_epoch_major(new_base)
-    return old_key is not None and new_key is not None and new_key > old_key
+    return old_key is not None and new_key is not None and new_key != old_key
 
 
-def _versions_have_major_increase(old_versions, new_versions) -> bool:
+def _versions_have_major_change(old_versions, new_versions) -> bool:
     if old_versions and not new_versions:
         return True
     if not old_versions or not new_versions:
@@ -5138,12 +5133,12 @@ def _versions_have_major_increase(old_versions, new_versions) -> bool:
     if old_sorted:
         for index, new_version in enumerate(new_sorted):
             old_version = old_sorted[min(index, len(old_sorted) - 1)]
-            if _version_major_increases(old_version, new_version):
+            if _version_major_changes(old_version, new_version):
                 return True
         return False
     old_reference = max(old_versions, key=_version_key)
     return any(
-        _version_major_increases(old_reference, new_version)
+        _version_major_changes(old_reference, new_version)
         for new_version in new_sorted
     )
 
@@ -5196,6 +5191,8 @@ class _DependencyPairs(dict):
         self.npm_legacy_sources: dict[str, list[str]] | None = None
         self.uv_artifact_provenance = False
         self.pnpm_header_cache: dict[str, tuple] = {}
+        self.package_edges: dict[tuple[str, str], dict[str, set[str]]] = {}
+        self.version_names: dict[str, set[str]] = {}
 
     def record_source(self, name: str, version, source: str | None) -> None:
         if not source:
@@ -5248,6 +5245,22 @@ class _DependencyPairs(dict):
         if not snapshot_key or not dependency or not version:
             return
         self.edges.setdefault(snapshot_key, {})[dependency] = version
+
+    def record_package_edge(
+        self, package: str, version: str, dependency: str, constraint: str
+    ) -> None:
+        if not package or not version or not dependency:
+            return
+        edge_map = self.package_edges.setdefault((package, version), {})
+        edge_map.setdefault(dependency, set()).add(constraint)
+
+    def record_package(self, package: str, version: str) -> None:
+        if package and version:
+            self.package_edges.setdefault((package, version), {})
+
+    def record_version_name(self, version: str, name: str) -> None:
+        if version and name:
+            self.version_names.setdefault(version, set()).add(name)
 
 
 def _canonical_lock_source_text(text: str) -> str:
@@ -5626,7 +5639,7 @@ def _catalog_range_major_increase(old_version, new_version) -> bool:
         if isinstance(new_version, str) and new_version
         else []
     )
-    return _versions_have_major_increase(old_versions, new_versions)
+    return _versions_have_major_change(old_versions, new_versions)
 
 
 def _catalog_nested_entry_mismatch(identity) -> bool:
@@ -5744,7 +5757,7 @@ def _catalog_tables_comparison(old_value, new_value):
                 and old_version is not None
                 and new_version is not None
             ):
-                if _versions_have_major_increase(
+                if _versions_have_major_change(
                     [old_version], [new_version]
                 ):
                     major = True
@@ -5780,7 +5793,7 @@ def _specifier_versions_have_major(old_specifiers, new_specifiers) -> bool:
         new_has_none = any(value is None for value in new_raw)
         if old_versions and old_has_none != new_has_none:
             return True
-        if _versions_have_major_increase(old_versions, new_versions):
+        if _versions_have_major_change(old_versions, new_versions):
             return True
     return False
 
@@ -6649,10 +6662,7 @@ def _effective_override_descriptors_have_major(old_descriptor, new_descriptor):
     ):
         old_versions = list(old_descriptor[0][1])
         new_versions = list(new_descriptor[0][1])
-        return (
-            _versions_have_major_increase(old_versions, new_versions)
-            or _versions_have_major_increase(new_versions, old_versions)
-        )
+        return _versions_have_major_change(old_versions, new_versions)
     if (
         len(old_descriptor) == 1
         and len(new_descriptor) == 1
@@ -6819,6 +6829,44 @@ def _meta_values_have_major(old_meta_values, new_meta_values) -> bool:
     return False
 
 
+def _package_edges_have_major(old_edges, new_edges) -> bool:
+    old_groups: dict[str, dict[str, dict[str, set[str]]]] = {}
+    for (name, version), edge_map in old_edges.items():
+        old_groups.setdefault(name, {})[version] = edge_map
+    new_groups: dict[str, dict[str, dict[str, set[str]]]] = {}
+    for (name, version), edge_map in new_edges.items():
+        new_groups.setdefault(name, {})[version] = edge_map
+    for name in set(old_groups) & set(new_groups):
+        old_by_version = old_groups[name]
+        new_by_version = new_groups[name]
+        for version in set(old_by_version) & set(new_by_version):
+            if old_by_version[version] != new_by_version[version]:
+                return True
+        old_remaining = sorted(
+            set(old_by_version) - set(new_by_version), key=_version_key
+        )
+        new_remaining = sorted(
+            set(new_by_version) - set(old_by_version), key=_version_key
+        )
+        if old_remaining and new_remaining:
+            for index, new_version in enumerate(new_remaining):
+                old_version = old_remaining[
+                    min(index, len(old_remaining) - 1)
+                ]
+                if old_by_version[old_version] != new_by_version[new_version]:
+                    return True
+    return False
+
+
+def _version_names_have_rename(old_names, new_names) -> bool:
+    for version in set(old_names) & set(new_names):
+        removed = old_names[version] - new_names[version]
+        added = new_names[version] - old_names[version]
+        if removed and added:
+            return True
+    return False
+
+
 def _compare_dependency_maps(old_pairs, new_pairs, *, strict_identity: bool = False):
     """Compare name -> versions maps structurally; return (major, unparseable)."""
     major = False
@@ -6854,7 +6902,7 @@ def _compare_dependency_maps(old_pairs, new_pairs, *, strict_identity: bool = Fa
             # source; a second entry aliasing the same target must not mask
             # the switch.
             major = True
-        elif _versions_have_major_increase(old_versions, new_versions):
+        elif _versions_have_major_change(old_versions, new_versions):
             major = True
         old_set = set(old_versions)
         new_set = set(new_versions)
@@ -7018,9 +7066,8 @@ def _compare_dependency_maps(old_pairs, new_pairs, *, strict_identity: bool = Fa
             ],
             key=_version_key,
         )
-        if old_effective and new_effective and (
-            _versions_have_major_increase(old_effective, new_effective)
-            or _versions_have_major_increase(new_effective, old_effective)
+        if old_effective and new_effective and _versions_have_major_change(
+            old_effective, new_effective
         ):
             major = True
     old_override_links = getattr(old_pairs, "override_links", None) or {}
@@ -7065,15 +7112,26 @@ def _compare_dependency_maps(old_pairs, new_pairs, *, strict_identity: bool = Fa
     new_specifiers = getattr(new_pairs, "specifier_versions", None) or {}
     if _specifier_versions_have_major(old_specifiers, new_specifiers):
         major = True
+    old_package_edges = getattr(old_pairs, "package_edges", None) or {}
+    new_package_edges = getattr(new_pairs, "package_edges", None) or {}
+    if _package_edges_have_major(old_package_edges, new_package_edges):
+        major = True
     old_versioned = {
         name for name, values in old_pairs.items() if any(v is not None for v in values)
     }
     new_versioned = {
         name for name, values in new_pairs.items() if any(v is not None for v in values)
     }
-    unparseable = bool(
+    wholly_disjoint = bool(
         old_versioned and new_versioned and old_versioned.isdisjoint(new_versioned)
-    ) or catalog_unparseable
+    )
+    old_version_names = getattr(old_pairs, "version_names", None) or {}
+    new_version_names = getattr(new_pairs, "version_names", None) or {}
+    if not wholly_disjoint and _version_names_have_rename(
+        old_version_names, new_version_names
+    ):
+        major = True
+    unparseable = wholly_disjoint or catalog_unparseable
     old_declared_targets = getattr(old_pairs, "declared_targets", None) or {}
     new_declared_targets = getattr(new_pairs, "declared_targets", None) or {}
     for declared_key in set(old_declared_targets) & set(new_declared_targets):
@@ -7937,6 +7995,40 @@ def _parse_npm_lock_content(text: str, *, prior=None):
                 bad = True
                 continue
             packages_pairs.setdefault(name, []).append(parsed)
+            package_edge_map: dict[str, set[str]] = {}
+            package_edges_valid = True
+            for edge_field in (
+                "dependencies",
+                "optionalDependencies",
+                "peerDependencies",
+            ):
+                if edge_field not in entry:
+                    continue
+                raw_edges = entry.get(edge_field)
+                if not isinstance(raw_edges, dict):
+                    bad = True
+                    package_edges_valid = False
+                    continue
+                for edge_name, edge_spec in raw_edges.items():
+                    if (
+                        not isinstance(edge_name, str)
+                        or not edge_name.strip()
+                        or not isinstance(edge_spec, str)
+                        or not edge_spec.strip()
+                    ):
+                        bad = True
+                        package_edges_valid = False
+                        continue
+                    package_edge_map.setdefault(
+                        edge_name.strip().lower(), set()
+                    ).add(edge_spec.strip())
+            if package_edges_valid:
+                packages_pairs.record_package(name, parsed)
+                for dependency, constraints in package_edge_map.items():
+                    for constraint in constraints:
+                        packages_pairs.record_package_edge(
+                            name, parsed, dependency, constraint
+                        )
             resolved = entry.get("resolved")
             if resolved is not None and not isinstance(resolved, str):
                 bad = True
@@ -8055,6 +8147,15 @@ def _parse_npm_lock_content(text: str, *, prior=None):
             {name: list(values) for name, values in packages_pairs.items()}
         )
         merged.copy_sources(packages_pairs)
+        for (edge_package, edge_version), edge_map in (
+            packages_pairs.package_edges.items()
+        ):
+            merged.record_package(edge_package, edge_version)
+            for dependency, constraints in edge_map.items():
+                for constraint in constraints:
+                    merged.record_package_edge(
+                        edge_package, edge_version, dependency, constraint
+                    )
         for hash_name, hash_versions in dependencies_pairs.hashes.items():
             for version_key, hash_values in hash_versions.items():
                 for digest in hash_values:
@@ -8261,6 +8362,37 @@ def _parse_cargo_content(text: str):
     return pairs, bad
 
 
+def _cargo_lock_dependency_edge(raw):
+    """Normalised (name, constraint) for one Cargo.lock dependency string."""
+    if not isinstance(raw, str):
+        return None
+    text = raw.strip()
+    if not text:
+        return None
+    parts = text.split()
+    name = _cargo_dep_name(parts[0])
+    if not name or any(char.isspace() for char in name):
+        return None
+    if len(parts) == 1:
+        return name, ""
+    ok, parsed_version = _version_from_spec(parts[1])
+    if not ok or parsed_version is None:
+        return None
+    constraint = parsed_version
+    if len(parts) == 2:
+        return name, constraint
+    rest = " ".join(parts[2:])
+    if not (rest.startswith("(") and rest.endswith(")")):
+        return None
+    source_inner = rest[1:-1].strip()
+    if not source_inner:
+        return None
+    canonical_source = _canonical_lock_source(source_inner)
+    if canonical_source is None:
+        return None
+    return name, f"{constraint} ({canonical_source})"
+
+
 def _parse_cargo_lock_content(text: str):
     text = _strip_manifest_bom(text)
     try:
@@ -8306,6 +8438,26 @@ def _parse_cargo_lock_content(text: str):
                 bad = True
             else:
                 pairs.record_hash(dep_key, parsed, checksum.strip())
+        raw_dependencies = entry.get("dependencies")
+        if raw_dependencies is not None:
+            if not isinstance(raw_dependencies, list):
+                bad = True
+            else:
+                cargo_edges = []
+                for raw_edge in raw_dependencies:
+                    edge = _cargo_lock_dependency_edge(raw_edge)
+                    if edge is None:
+                        bad = True
+                        continue
+                    cargo_edges.append(edge)
+                if len(cargo_edges) == len(raw_dependencies):
+                    pairs.record_package(dep_key, parsed)
+                    for edge_name, edge_constraint in cargo_edges:
+                        pairs.record_package_edge(
+                            dep_key, parsed, edge_name, edge_constraint
+                        )
+        else:
+            pairs.record_package(dep_key, parsed)
     return pairs, bad
 
 
@@ -8408,6 +8560,44 @@ def _yarn_quoted_hash_closed(raw_value: str) -> bool:
     return False
 
 
+_YARN_DEP_SECTIONS = (
+    "dependencies",
+    "optionalDependencies",
+    "peerDependencies",
+)
+
+
+def _yarn_dependency_edge(line: str):
+    """Normalised (name, constraint) for one yarn lockfile dependency line."""
+    text = line.strip()
+    if not text:
+        return None
+    if text[0] in ("'", '"'):
+        name, rest = _yaml_quoted_parts(text)
+        if name is None:
+            return None
+        name = name.strip().lower()
+        rest = rest.lstrip()
+        if rest.startswith(":"):
+            rest = rest[1:]
+        value_raw = rest.strip()
+    else:
+        match = re.match(r"^([^\s:]+)(.*)$", text)
+        if match is None:
+            return None
+        name = match.group(1).strip().lower()
+        rest = match.group(2).lstrip()
+        if rest.startswith(":"):
+            rest = rest[1:]
+        value_raw = rest.strip()
+    if not name or any(char.isspace() for char in name):
+        return None
+    constraint = _strip_pnpm_quotes(value_raw).strip() if value_raw else ""
+    if not constraint:
+        return None
+    return name, constraint
+
+
 def _parse_yarn_content(text: str):
     text = _strip_manifest_bom(text)
     pairs = _DependencyPairs()
@@ -8420,12 +8610,15 @@ def _parse_yarn_content(text: str):
         "saw_resolved": False,
         "berry_resolution": False,
         "hashes": [],
+        "edges": [],
+        "edges_valid": True,
         "indent": 0,
     }
     header_indent = None
     metadata_indent = None
     nested_indent = None
     nested_child_indent = None
+    nested_section = None
 
     def finish():
         nonlocal bad
@@ -8449,6 +8642,15 @@ def _parse_yarn_content(text: str):
                     pairs.record_hash(
                         state["name"], state["version"], digest
                     )
+                if state["edges_valid"]:
+                    pairs.record_package(state["name"], state["version"])
+                    for edge_name, edge_constraint in state["edges"]:
+                        pairs.record_package_edge(
+                            state["name"],
+                            state["version"],
+                            edge_name,
+                            edge_constraint,
+                        )
         state["name"] = None
         state["version"] = None
         state["saw_version"] = False
@@ -8456,6 +8658,8 @@ def _parse_yarn_content(text: str):
         state["saw_resolved"] = False
         state["berry_resolution"] = False
         state["hashes"] = []
+        state["edges"] = []
+        state["edges_valid"] = True
 
     for raw_line in text.splitlines():
         if not raw_line.strip() or raw_line.lstrip().startswith("#"):
@@ -8475,6 +8679,15 @@ def _parse_yarn_content(text: str):
                 continue
             if indent > nested_indent:
                 if indent == nested_indent + 2:
+                    if nested_section in _YARN_DEP_SECTIONS:
+                        edge = _yarn_dependency_edge(stripped)
+                        if edge is None:
+                            bad = True
+                            state["edges_valid"] = False
+                        else:
+                            state["edges"].append(edge)
+                        nested_child_indent = None
+                        continue
                     nested_child_indent = (
                         indent if stripped.endswith(":") else None
                     )
@@ -8488,6 +8701,7 @@ def _parse_yarn_content(text: str):
                 continue
             nested_indent = None
             nested_child_indent = None
+            nested_section = None
         if stripped in ("integrity:", "checksum:"):
             bad = True
             continue
@@ -8510,6 +8724,7 @@ def _parse_yarn_content(text: str):
                     bad = True
                 nested_indent = indent
                 nested_child_indent = None
+                nested_section = header
                 continue
             if header_indent is not None and indent > header_indent:
                 bad = True
@@ -10352,10 +10567,21 @@ def _parse_pnpm_content(text: str):
         }
 
     for raw_line in text.splitlines():
-        stripped = raw_line.strip()
+        stripped_line, unterminated = _yaml_comment_stripped(raw_line)
+        if unterminated:
+            bad = True
+            line_text = raw_line
+        elif stripped_line != raw_line and (
+            _yaml_flow_bracket_outside_quotes(stripped_line)
+            or stripped_line.rstrip().endswith(":")
+        ):
+            line_text = raw_line
+        else:
+            line_text = stripped_line
+        stripped = line_text.strip()
         if not stripped or stripped.startswith("#"):
             continue
-        leading = raw_line[: len(raw_line) - len(raw_line.lstrip(" \t"))]
+        leading = line_text[: len(line_text) - len(line_text.lstrip(" \t"))]
         if "\t" in leading:
             bad = True
             continue
@@ -11650,6 +11876,52 @@ _PNPM_WORKSPACE_RESOLUTION_SECTIONS = frozenset(
 _PNPM_WORKSPACE_MAX_DEPTH = 64
 
 
+def _yaml_flow_bracket_outside_quotes(text: str) -> bool:
+    """True when text has a YAML flow bracket outside quoted scalars."""
+    quote = None
+    scalar_start = True
+    index = 0
+    length = len(text)
+    while index < length:
+        char = text[index]
+        if quote is not None:
+            if quote == '"' and char == "\\" and index + 1 < length:
+                index += 2
+                continue
+            if char == quote:
+                if (
+                    quote == "'"
+                    and index + 1 < length
+                    and text[index + 1] == "'"
+                ):
+                    index += 2
+                    continue
+                quote = None
+                scalar_start = False
+            index += 1
+            continue
+        if char in ("'", '"') and scalar_start:
+            quote = char
+            index += 1
+            continue
+        if char in "{}[]":
+            return True
+        if char in ("{", "[", ","):
+            scalar_start = True
+        elif char == ":" and (
+            index + 1 >= length or text[index + 1].isspace()
+        ):
+            scalar_start = True
+        elif char == "-" and (
+            index == 0 or text[index - 1].isspace()
+        ):
+            scalar_start = True
+        elif not char.isspace():
+            scalar_start = False
+        index += 1
+    return False
+
+
 def _yaml_comment_stripped(line: str):
     out = []
     quote = None
@@ -12871,6 +13143,92 @@ def _lock_artifact_url_identity(url) -> str | None:
     return f"artifact:{scheme}://{netloc}/{basename}"
 
 
+def _json_sorted_value(value):
+    try:
+        return json.dumps(value, sort_keys=True, separators=(",", ":"))
+    except (TypeError, ValueError):
+        return None
+
+
+def _record_python_lock_edges(pairs, package, version, raw, *, uv):
+    if raw is None:
+        pairs.record_package(package, version)
+        return False
+    entries: list[tuple[str, str]] = []
+    bad = False
+    if uv:
+        if isinstance(raw, dict):
+            for dep_name, spec in raw.items():
+                if not isinstance(dep_name, str) or not dep_name.strip():
+                    bad = True
+                    continue
+                constraint = _json_sorted_value(spec)
+                if constraint is None:
+                    bad = True
+                    continue
+                entries.append((_python_dist_name(dep_name), constraint))
+        elif isinstance(raw, list):
+            for item in raw:
+                if not isinstance(item, dict):
+                    bad = True
+                    continue
+                dep_name = item.get("name")
+                if not isinstance(dep_name, str) or not dep_name.strip():
+                    bad = True
+                    continue
+                extra = {
+                    field: value
+                    for field, value in item.items()
+                    if field != "name"
+                }
+                constraint = _json_sorted_value(extra) if extra else ""
+                if constraint is None:
+                    bad = True
+                    continue
+                entries.append((_python_dist_name(dep_name), constraint))
+        else:
+            bad = True
+    elif isinstance(raw, dict):
+        for dep_name, spec in raw.items():
+            if not isinstance(dep_name, str) or not dep_name.strip():
+                bad = True
+                continue
+            dep = _python_dist_name(dep_name)
+            if isinstance(spec, str):
+                constraint = spec.strip()
+                if not constraint:
+                    bad = True
+                    continue
+                entries.append((dep, constraint))
+            elif isinstance(spec, (dict, list)):
+                items = spec if isinstance(spec, list) else [spec]
+                for item in items:
+                    if isinstance(item, str):
+                        constraint = item.strip()
+                        if not constraint:
+                            bad = True
+                            continue
+                        entries.append((dep, constraint))
+                    elif isinstance(item, dict):
+                        constraint = _json_sorted_value(item)
+                        if constraint is None:
+                            bad = True
+                            continue
+                        entries.append((dep, constraint))
+                    else:
+                        bad = True
+            else:
+                bad = True
+    else:
+        bad = True
+    if bad:
+        return True
+    pairs.record_package(package, version)
+    for dependency, constraint in entries:
+        pairs.record_package_edge(package, version, dependency, constraint)
+    return False
+
+
 def _parse_poetry_lock_content(text: str, *, uv: bool = False):
     text = _strip_manifest_bom(text)
     try:
@@ -13050,6 +13408,10 @@ def _parse_poetry_lock_content(text: str, *, uv: bool = False):
             pairs.record_source(key, parsed, artifact_source)
         for digest in files_hashes:
             pairs.record_hash(key, parsed, digest)
+        if _record_python_lock_edges(
+            pairs, key, parsed, entry.get("dependencies"), uv=uv
+        ):
+            bad = True
     if any(key not in matched_metadata_keys for key in metadata_files):
         bad = True
     return pairs, bad
@@ -13208,6 +13570,7 @@ def _parse_pipfile_lock_content(text: str):
             pairs.record_source(key, parsed, source)
             for digest in hashes:
                 pairs.record_hash(key, parsed, digest)
+            pairs.record_version_name(parsed, key)
     if not found:
         return {}, True
     return pairs, bad
@@ -14601,8 +14964,19 @@ def cmd_job_end(ctx: Context, args):
         state = _read_state_unlocked(root)
         _lease_guard(state, args.token, now)
         ledger = read_ledger(root)
-        if args.job not in latest_jobs(ledger):
+        job = latest_jobs(ledger).get(args.job)
+        if job is None:
             raise UsageError(f"unknown job: {args.job}")
+        if args.outcome == "merge-ready":
+            pr = job.get("pr")
+            if not (isinstance(pr, int) and not isinstance(pr, bool) and pr > 0):
+                raise DenyError(
+                    ["missing_recorded_pr"],
+                    {
+                        "job_id": args.job,
+                        "detail": "merge-ready requires a recorded PR on the job",
+                    },
+                )
         _append_ledger_unlocked(
             root,
             {
@@ -15030,12 +15404,15 @@ def _parked_rows(ledger: list[dict]) -> list[dict]:
 
 def _pr_item_key_map(ledger: list[dict]) -> dict[int, str]:
     mapping: dict[int, str] = {}
-    for job in latest_jobs(ledger).values():
-        pr = job.get("pr")
-        if isinstance(pr, int) and not isinstance(pr, bool) and pr > 0 and pr not in mapping:
-            item_key = job.get("item_key")
-            if isinstance(item_key, str):
-                mapping[pr] = item_key
+    for row in ledger:
+        if row.get("event") != "job":
+            continue
+        pr = row.get("pr")
+        if not (isinstance(pr, int) and not isinstance(pr, bool) and pr > 0):
+            continue
+        item_key = row.get("item_key")
+        if isinstance(item_key, str):
+            mapping[pr] = item_key
     return mapping
 
 

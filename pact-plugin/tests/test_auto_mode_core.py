@@ -682,7 +682,7 @@ class TestSelectNext:
             climb_targets=[{"id": "a", "title": "first"}, {"id": "b", "title": "second"}],
         )
         ledger = [
-            _job(job_id="j1", item_key="climb:a", motion="climb"),
+            _job(job_id="j1", item_key="climb:a", motion="climb", pr=7),
             _row("job-end", job_id="j1", outcome="merge-ready"),
             _row("park", item_key="climb:a", needs="owner", tried="t", recommendation="r"),
             _row("answer", item_key="climb:a", text="proceed"),
@@ -5275,8 +5275,19 @@ class TestBoundaryHardeningMatrix:
             "pyproject.toml", 'widget = "2.0.0"\n', 'widget = "1.9.0"\n'
         )
         classes = self._classify(downgraded)
-        assert "major_updates" not in classes
+        assert "major_updates" in classes
         assert "unclassified" not in classes
+        for old_version, new_version in (
+            ("2.1.0", "2.0.0"),
+            ("1.0.0", "1.4.0"),
+            ("1.0.0", "1.0.1"),
+        ):
+            control = _content_facts(
+                "app/pyproject.toml",
+                f'widget = "{old_version}"\n',
+                f'widget = "{new_version}"\n',
+            )
+            assert self._classify(control) == [], (old_version, new_version)
 
     def test_combined_paths_report_classes_in_fixed_order(self):
         files = [
@@ -5759,7 +5770,7 @@ class TestSelectNextSkippedSurfaces:
         title = "Add widget"
         key = auto_mode.create_item_key(title)
         ledger = [
-            _job(job_id="j1", item_key=key, motion="create"),
+            _job(job_id="j1", item_key=key, motion="create", pr=7),
             _row("job-end", job_id="j1", outcome="merge-ready"),
             _row("park", item_key=key, needs="owner", tried="t", recommendation="r"),
             _row("answer", item_key=key, text="go ahead"),
@@ -5868,7 +5879,7 @@ class TestSelectNextSkippedSurfaces:
         first_key = first["item"]["item_key"]
         assert first_key == "security:alert:code-scanning:1"
         ledger = [
-            _row("job", job_id="j1", item_key=first_key, motion="security", opens_pr=True),
+            _row("job", job_id="j1", item_key=first_key, motion="security", opens_pr=True, pr=7),
             _row("job-end", job_id="j1", outcome="merge-ready"),
         ]
         second = auto_mode.select_next(
@@ -6792,7 +6803,7 @@ class TestStructuralManifestAnalysis:
         new_ok, new_version = auto_mode._version_from_spec("!=1.0")
         assert old_ok and new_ok
         assert (
-            auto_mode._versions_have_major_increase(
+            auto_mode._versions_have_major_change(
                 [old_version] if old_version is not None else [],
                 [new_version] if new_version is not None else [],
             )
@@ -20564,8 +20575,8 @@ class TestRound38DMutationGaps:
         assert "major_updates" in forward, forward
         assert "unclassified" not in forward, forward
         reverse = classes(widened, base)
-        assert "unclassified" in reverse, reverse
-        assert "major_updates" not in reverse, reverse
+        assert "major_updates" in reverse, reverse
+        assert "unclassified" not in reverse, reverse
 
         plain = nested("^1.5.0", "1.5.0")
         unbounded = nested(">=1.5.0", "1.5.0")
@@ -24302,7 +24313,7 @@ class TestRound44FMutationGaps:
         classes = workspace(alias_old, bumped)
         assert "major_updates" in classes, classes
         assert "unclassified" not in classes, classes
-        assert workspace(bumped, alias_old) == []
+        assert "major_updates" in workspace(bumped, alias_old)
         unchanged = (
             "dependencies:\n  foo: npm:bar@^1.0.0\n  qux: ^1.0.0\n"
         )
@@ -24501,7 +24512,7 @@ class TestRound44FMutationGaps:
         ) == ["major_updates"]
         assert self._classify(
             "pnpm-lock.yaml", valid_escaped, good_pkg9
-        ) == []
+        ) == ["major_updates"]
         unescaped = lock9("packages:\n  foo@2.0.0: {}\n")
         assert auto_mode._parse_pnpm_content(unescaped)[1] is False
         assert self._classify(
@@ -24509,7 +24520,7 @@ class TestRound44FMutationGaps:
         ) == ["major_updates"]
         assert self._classify(
             "pnpm-lock.yaml", unescaped, good_pkg9
-        ) == []
+        ) == ["major_updates"]
         commented = lock9('# "f\\qoo"\npackages:\n  foo@1.0.0: {}\n')
         assert auto_mode._parse_pnpm_content(commented)[1] is False
         assert self._classify(
@@ -24977,7 +24988,8 @@ class TestRound45Remediation:
             classes = self._classify("pnpm-lock.yaml", old, new)
             assert "major_updates" in classes, (old_key, classes)
             assert "unclassified" not in classes, classes
-            assert self._classify("pnpm-lock.yaml", new, old) == []
+            reverse = self._classify("pnpm-lock.yaml", new, old)
+            assert "major_updates" in reverse, (old_key, reverse)
 
         for old_key, new_key in (
             (
@@ -25004,7 +25016,8 @@ class TestRound45Remediation:
         classes = self._classify("pnpm-lock.yaml", old_imp, new_imp)
         assert "major_updates" in classes, classes
         assert "unclassified" not in classes, classes
-        assert self._classify("pnpm-lock.yaml", new_imp, old_imp) == []
+        reverse = self._classify("pnpm-lock.yaml", new_imp, old_imp)
+        assert "major_updates" in reverse, reverse
 
 
 class TestRound45BMutationGaps:
@@ -25512,7 +25525,8 @@ class TestRound45BMutationGaps:
             classes = self._classify("pnpm-lock.yaml", old, new)
             assert "major_updates" in classes, (old_key, classes)
             assert "unclassified" not in classes, classes
-            assert self._classify("pnpm-lock.yaml", new, old) == []
+            reverse = self._classify("pnpm-lock.yaml", new, old)
+            assert "major_updates" in reverse, (old_key, reverse)
 
         for old_key, new_key in (
             (
@@ -25539,7 +25553,8 @@ class TestRound45BMutationGaps:
         classes = self._classify("pnpm-lock.yaml", old_imp, new_imp)
         assert "major_updates" in classes, classes
         assert "unclassified" not in classes, classes
-        assert self._classify("pnpm-lock.yaml", new_imp, old_imp) == []
+        reverse = self._classify("pnpm-lock.yaml", new_imp, old_imp)
+        assert "major_updates" in reverse, reverse
 
 class TestRound46Remediation:
     def _classify(self, path, old, new):
@@ -31734,7 +31749,14 @@ class TestRound53Remediation:
         assert pairs == {"foo": ["1.0.0"]}
         assert self._classify("yarn.lock", berry_old, berry_old) == []
 
-        berry_patch = berry_old.replace("1.0.0", "1.0.1")
+        berry_patch = (
+            berry_old.replace('"foo@npm:1.0.0"', '"foo@npm:1.0.1"')
+            .replace("  version: 1.0.0", "  version: 1.0.1")
+            .replace(
+                '  resolution: "foo@npm:1.0.0"',
+                '  resolution: "foo@npm:1.0.1"',
+            )
+        )
         for left, right in (
             (berry_old, berry_patch),
             (berry_patch, berry_old),
@@ -32211,7 +32233,20 @@ class TestRound53RemediationB:
         assert pairs == {"foo": ["1.0.0"], "bar": ["2.0.0"]}
         assert self._classify("yarn.lock", berry, berry) == []
 
-        bump = berry.replace("1.0.0", "1.0.1").replace("2.0.0", "2.0.1")
+        bump = (
+            berry.replace('"foo@npm:1.0.0"', '"foo@npm:1.0.1"')
+            .replace("  version: 1.0.0", "  version: 1.0.1")
+            .replace(
+                '  resolution: "foo@npm:1.0.0"',
+                '  resolution: "foo@npm:1.0.1"',
+            )
+            .replace('"bar@npm:2.0.0"', '"bar@npm:2.0.1"')
+            .replace("  version: 2.0.0", "  version: 2.0.1")
+            .replace(
+                '  resolution: "bar@npm:2.0.0"',
+                '  resolution: "bar@npm:2.0.1"',
+            )
+        )
         for left, right in ((berry, bump), (bump, berry)):
             assert self._classify("yarn.lock", left, right) == []
 
@@ -32468,9 +32503,9 @@ class TestRound54Remediation:
         assert "major_updates" in self._classify(
             "pnpm-workspace.yaml", base, bom_block
         )
-        assert self._classify(
-            "pnpm-workspace.yaml", bom_block, base
-        ) == []
+        classes = self._classify("pnpm-workspace.yaml", bom_block, base)
+        assert "major_updates" in classes
+        assert "unclassified" not in classes
         bom_catalog = "\ufeffcatalog:\n  foo: ^2.0.0\n"
         assert auto_mode._parse_pnpm_workspace_content(
             bom_catalog
@@ -41119,3 +41154,1088 @@ class TestRound65IndependentBase:
             and entry["reason"] == "non_default_base"
             for entry in allowed["skipped"]
         ), allowed
+
+
+class TestRound66Remediation:
+    HEAD = "f" * 40
+
+    def _classify(self, path, old, new):
+        return auto_mode.classify_boundary(
+            _content_facts(path, old, new), _policy()
+        )
+
+    def _npm(self, version, deps=None, opt=None, peer=None, *, lock_version=3):
+        entry = {"version": version}
+        if deps is not None:
+            entry["dependencies"] = deps
+        if opt is not None:
+            entry["optionalDependencies"] = opt
+        if peer is not None:
+            entry["peerDependencies"] = peer
+        doc = {
+            "lockfileVersion": lock_version,
+            "packages": {
+                "": {"name": "app", "version": "1.0.0"},
+                "node_modules/foo": entry,
+            },
+        }
+        if lock_version == 2:
+            doc["dependencies"] = {"foo": {"version": version}}
+        return json.dumps(doc)
+
+    def _cargo(self, version, deps):
+        return (
+            'version = 3\n\n[[package]]\nname = "foo"\n'
+            f'version = "{version}"\ndependencies = {json.dumps(deps)}\n'
+        )
+
+    def _yarn_classic(self, version, deps):
+        return (
+            "foo@^1.0.0:\n"
+            f'  version "{version}"\n'
+            f'  resolved "https://registry.yarnpkg.com/foo/-/foo-{version}.tgz"\n'
+            "  dependencies:\n"
+            + "".join(f"    {line}\n" for line in deps)
+        )
+
+    def _yarn_berry(self, version, deps):
+        return (
+            '"foo@npm:^1.0.0":\n'
+            f"  version: {version}\n"
+            f'  resolution: "foo@npm:{version}"\n'
+            "  dependencies:\n"
+            + "".join(f"    {line}\n" for line in deps)
+        )
+
+    def _poetry(self, version, deps_toml):
+        body = f'[[package]]\nname = "foo"\nversion = "{version}"\n'
+        if deps_toml is not None:
+            body += "[package.dependencies]\n" + deps_toml
+        return body
+
+    def _uv(self, version, deps_line):
+        body = (
+            'version = 1\n\n[[package]]\nname = "foo"\n'
+            f'version = "{version}"\n'
+        )
+        if deps_line is not None:
+            body += f"dependencies = {deps_line}\n"
+        return body
+
+    def _pipfile(self, packages):
+        return json.dumps(
+            {
+                "_meta": {"hash": {"sha256": "x"}},
+                "default": {
+                    name: {"version": version}
+                    for name, version in packages.items()
+                },
+                "develop": {},
+            }
+        )
+
+    def _pnpm(self, body):
+        return "lockfileVersion: '9.0'\n" + body
+
+    def test_round66_cold_66_s1_npm_lock_dependency_edges(self):
+        base = self._npm(
+            "1.0.0",
+            {"bar": "^1.0.0"},
+            {"opt": "^2.0.0"},
+            {"peer": ">=3.0.0"},
+        )
+        assert self._classify("package-lock.json", base, base) == []
+        changed_cases = (
+            (
+                "dependency swap",
+                self._npm(
+                    "1.0.0",
+                    {"bar": "^2.0.0"},
+                    {"opt": "^2.0.0"},
+                    {"peer": ">=3.0.0"},
+                ),
+            ),
+            (
+                "optionalDependencies swap",
+                self._npm(
+                    "1.0.0",
+                    {"bar": "^1.0.0"},
+                    {"opt": "^3.0.0"},
+                    {"peer": ">=3.0.0"},
+                ),
+            ),
+            (
+                "peerDependencies swap",
+                self._npm(
+                    "1.0.0",
+                    {"bar": "^1.0.0"},
+                    {"opt": "^2.0.0"},
+                    {"peer": ">=4.0.0"},
+                ),
+            ),
+            (
+                "dependency rename",
+                self._npm(
+                    "1.0.0",
+                    {"baz": "^1.0.0"},
+                    {"opt": "^2.0.0"},
+                    {"peer": ">=3.0.0"},
+                ),
+            ),
+            (
+                "minor bump with changed edge",
+                self._npm(
+                    "1.1.0",
+                    {"bar": "^2.0.0"},
+                    {"opt": "^2.0.0"},
+                    {"peer": ">=3.0.0"},
+                ),
+            ),
+            (
+                "major bump with changed edge",
+                self._npm(
+                    "2.0.0",
+                    {"bar": "^2.0.0"},
+                    {"opt": "^2.0.0"},
+                    {"peer": ">=3.0.0"},
+                ),
+            ),
+            ("edges removed at same version", self._npm("1.0.0")),
+        )
+        for label, new in changed_cases:
+            assert self._classify("package-lock.json", base, new) == [
+                "major_updates"
+            ], label
+        for label, new in (
+            (
+                "patch bump unchanged edges",
+                self._npm(
+                    "1.0.1",
+                    {"bar": "^1.0.0"},
+                    {"opt": "^2.0.0"},
+                    {"peer": ">=3.0.0"},
+                ),
+            ),
+            (
+                "minor bump unchanged edges",
+                self._npm(
+                    "1.2.0",
+                    {"bar": "^1.0.0"},
+                    {"opt": "^2.0.0"},
+                    {"peer": ">=3.0.0"},
+                ),
+            ),
+        ):
+            assert self._classify("package-lock.json", base, new) == [], label
+        for label, new in (
+            ("edge field not a map", self._npm("1.0.0", "bad")),
+            (
+                "edge specifier not a string",
+                self._npm("1.0.0", {"bar": 5}),
+            ),
+        ):
+            assert self._classify("package-lock.json", base, new) == [
+                "unclassified"
+            ], label
+
+        v2_base = self._npm("1.0.0", {"bar": "^1.0.0"}, lock_version=2)
+        v2_swap = self._npm("1.0.0", {"bar": "^2.0.0"}, lock_version=2)
+        v2_patch = self._npm("1.0.1", {"bar": "^1.0.0"}, lock_version=2)
+        assert self._classify("package-lock.json", v2_base, v2_base) == []
+        assert self._classify("package-lock.json", v2_base, v2_swap) == [
+            "major_updates"
+        ]
+        assert self._classify("package-lock.json", v2_base, v2_patch) == []
+
+    def test_round66_cold_66_s1_cargo_lock_dependency_edges(self):
+        base = self._cargo("1.0.0", ["bar 1.0.0", "baz"])
+        assert self._classify("Cargo.lock", base, base) == []
+        for label, new in (
+            ("same-version edge swap", self._cargo("1.0.0", ["bar 2.0.0", "baz"])),
+            ("same-version edge rename", self._cargo("1.0.0", ["qux 1.0.0", "baz"])),
+            ("minor bump changed edge", self._cargo("1.1.0", ["bar 2.0.0", "baz"])),
+            ("empty edge list", self._cargo("1.0.0", [])),
+            (
+                "edges removed at same version",
+                'version = 3\n\n[[package]]\nname = "foo"\nversion = "1.0.0"\n',
+            ),
+        ):
+            assert self._classify("Cargo.lock", base, new) == [
+                "major_updates"
+            ], label
+        for label, new in (
+            ("patch bump unchanged", self._cargo("1.0.1", ["bar 1.0.0", "baz"])),
+            ("minor bump unchanged", self._cargo("1.2.0", ["bar 1.0.0", "baz"])),
+        ):
+            assert self._classify("Cargo.lock", base, new) == [], label
+        for label, new in (
+            ("unparseable edge version", self._cargo("1.0.0", ["bar nope", "baz"])),
+            ("non-string edge", self._cargo("1.0.0", [123, "baz"])),
+        ):
+            assert self._classify("Cargo.lock", base, new) == [
+                "unclassified"
+            ], label
+
+    def test_round66_cold_66_s1_yarn_dependency_edges(self):
+        classic = self._yarn_classic(
+            "1.0.0", ['bar "^1.0.0"', 'baz "^2.0.0"']
+        )
+        assert self._classify("yarn.lock", classic, classic) == []
+        assert self._classify(
+            "yarn.lock",
+            classic,
+            self._yarn_classic("1.0.0", ['bar "^2.0.0"', 'baz "^2.0.0"']),
+        ) == ["major_updates"]
+        assert self._classify(
+            "yarn.lock",
+            classic,
+            self._yarn_classic("1.0.0", ['qux "^1.0.0"', 'baz "^2.0.0"']),
+        ) == ["major_updates"]
+        assert self._classify(
+            "yarn.lock",
+            classic,
+            self._yarn_classic("1.0.1", ['bar "^1.0.0"', 'baz "^2.0.0"']),
+        ) == []
+        assert self._classify(
+            "yarn.lock",
+            classic,
+            self._yarn_classic("1.1.0", ['bar "^2.0.0"', 'baz "^2.0.0"']),
+        ) == ["major_updates"]
+        assert self._classify(
+            "yarn.lock", classic, self._yarn_classic("1.0.0", [])
+        ) == ["major_updates"]
+        assert self._classify(
+            "yarn.lock",
+            classic,
+            self._yarn_classic(
+                "1.0.0", ['bar "^1.0.0"', 'baz "^2.0.0"', "brokenline"]
+            ),
+        ) == ["unclassified"]
+
+        berry = self._yarn_berry(
+            "1.0.0", ['bar: "npm:^1.0.0"', 'baz: "npm:^2.0.0"']
+        )
+        assert self._classify("yarn.lock", berry, berry) == []
+        assert self._classify(
+            "yarn.lock",
+            berry,
+            self._yarn_berry("1.0.0", ['bar: "npm:^2.0.0"', 'baz: "npm:^2.0.0"']),
+        ) == ["major_updates"]
+        assert self._classify(
+            "yarn.lock",
+            berry,
+            self._yarn_berry("1.0.1", ['bar: "npm:^1.0.0"', 'baz: "npm:^2.0.0"']),
+        ) == []
+        assert self._classify(
+            "yarn.lock",
+            berry,
+            self._yarn_berry("1.1.0", ['bar: "npm:^2.0.0"', 'baz: "npm:^2.0.0"']),
+        ) == ["major_updates"]
+        assert self._classify(
+            "yarn.lock",
+            berry,
+            self._yarn_berry("1.0.0", ["bar:", 'baz: "npm:^2.0.0"']),
+        ) == ["unclassified"]
+
+    def test_round66_cold_66_s1_poetry_and_uv_lock_edges(self):
+        poetry = self._poetry("1.0.0", 'bar = "^1.0.0"\nbaz = "^2.0.0"\n')
+        assert self._classify("poetry.lock", poetry, poetry) == []
+        assert self._classify(
+            "poetry.lock",
+            poetry,
+            self._poetry("1.0.0", 'bar = "^2.0.0"\nbaz = "^2.0.0"\n'),
+        ) == ["major_updates"]
+        assert self._classify(
+            "poetry.lock",
+            poetry,
+            self._poetry("1.0.0", 'qux = "^1.0.0"\nbaz = "^2.0.0"\n'),
+        ) == ["major_updates"]
+        assert self._classify(
+            "poetry.lock",
+            poetry,
+            self._poetry("1.0.1", 'bar = "^1.0.0"\nbaz = "^2.0.0"\n'),
+        ) == []
+        assert self._classify(
+            "poetry.lock",
+            poetry,
+            self._poetry("1.1.0", 'bar = "^2.0.0"\nbaz = "^2.0.0"\n'),
+        ) == ["major_updates"]
+        assert self._classify(
+            "poetry.lock", poetry, self._poetry("1.0.0", None)
+        ) == ["major_updates"]
+        assert self._classify(
+            "poetry.lock", poetry, self._poetry("1.0.0", "bar = 5\n")
+        ) == ["unclassified"]
+
+        uv = self._uv("1.0.0", '[{ name = "bar" }, { name = "baz" }]')
+        assert self._classify("uv.lock", uv, uv) == []
+        assert self._classify(
+            "uv.lock",
+            uv,
+            self._uv(
+                "1.0.0",
+                '[{ name = "bar", version = "2.0.0" }, { name = "baz" }]',
+            ),
+        ) == ["major_updates"]
+        assert self._classify(
+            "uv.lock",
+            uv,
+            self._uv("1.0.0", '[{ name = "qux" }, { name = "baz" }]'),
+        ) == ["major_updates"]
+        assert self._classify(
+            "uv.lock",
+            uv,
+            self._uv("1.0.1", '[{ name = "bar" }, { name = "baz" }]'),
+        ) == []
+        assert self._classify(
+            "uv.lock",
+            uv,
+            self._uv(
+                "1.1.0",
+                '[{ name = "bar", version = "2.0.0" }, { name = "baz" }]',
+            ),
+        ) == ["major_updates"]
+        assert self._classify(
+            "uv.lock", uv, self._uv("1.0.0", None)
+        ) == ["major_updates"]
+        assert self._classify(
+            "uv.lock", uv, self._uv("1.0.0", '["not-a-table"]')
+        ) == ["unclassified"]
+
+    def test_round66_cold_66_s1_pipfile_rename_identity(self):
+        base = self._pipfile({"bar": "==1.0.0", "keep": "==2.0.0"})
+        assert self._classify("Pipfile.lock", base, base) == []
+        assert self._classify(
+            "Pipfile.lock",
+            base,
+            self._pipfile({"baz": "==1.0.0", "keep": "==2.0.0"}),
+        ) == ["major_updates"]
+        assert self._classify(
+            "Pipfile.lock",
+            self._pipfile({"bar": "==1.0.0"}),
+            self._pipfile({"baz": "==1.0.0"}),
+        ) == ["unclassified"]
+        assert self._classify(
+            "Pipfile.lock",
+            base,
+            self._pipfile({"bar": "==1.0.0", "keep": "==2.0.0", "baz": "==1.0.0"}),
+        ) == []
+        assert self._classify(
+            "Pipfile.lock",
+            base,
+            self._pipfile({"bar": "==1.0.1", "keep": "==2.0.0"}),
+        ) == []
+
+    def test_round66_cold_66_s2_symmetric_major_versions(self):
+        assert auto_mode._versions_have_major_change(["2.0.0"], ["1.9.0"]) is True
+        assert auto_mode._versions_have_major_change(["1.9.0"], ["2.0.0"]) is True
+        assert auto_mode._versions_have_major_change(["2.1.0"], ["2.0.0"]) is False
+        assert auto_mode._versions_have_major_change(["1.0.0"], ["1.4.0"]) is False
+        assert auto_mode._versions_have_major_change(["1.0.0"], ["1.0.1"]) is False
+
+        downgrade = _content_facts(
+            "app/pyproject.toml",
+            'widget = "2.0.0"\n',
+            'widget = "1.9.0"\n',
+        )
+        classes = auto_mode.classify_boundary(downgrade, _policy())
+        assert "major_updates" in classes, classes
+        assert "unclassified" not in classes, classes
+        for old_version, new_version in (
+            ("2.1.0", "2.0.0"),
+            ("1.0.0", "1.4.0"),
+            ("1.0.0", "1.0.1"),
+        ):
+            control = _content_facts(
+                "app/pyproject.toml",
+                f'widget = "{old_version}"\n',
+                f'widget = "{new_version}"\n',
+            )
+            assert auto_mode.classify_boundary(control, _policy()) == [], (
+                old_version,
+                new_version,
+            )
+
+    def test_round66_cold_66_s3_merge_ready_requires_recorded_pr(self):
+        policy = _policy(motions=["bugs"])
+        issues = [{"number": 1, "title": "Bug", "labels": ["bug"]}]
+
+        ledger = [
+            _job(job_id="j1", item_key="issue:1", motion="bugs", pr=None),
+            _row("job-end", job_id="j1", outcome="merge-ready"),
+        ]
+        assert auto_mode.merge_ready_prs_by_item(ledger) == {}
+        result = auto_mode.select_next(
+            policy,
+            _main_health(),
+            "tip1",
+            issues,
+            [],
+            [],
+            {},
+            ledger,
+            policy_sha="2" * 40,
+            default_branch="main",
+        )
+        assert result["action"] == "start", result
+        assert result["item"]["item_key"] == "issue:1", result
+        assert result["item"]["motion"] == "bugs", result
+
+        for bad_pr in (None, 0, -1, True, "7", 7.0):
+            bad_ledger = [
+                _job(job_id="j3", item_key="issue:2", motion="bugs", pr=bad_pr),
+                _row("job-end", job_id="j3", outcome="merge-ready"),
+            ]
+            assert auto_mode.merge_ready_prs_by_item(bad_ledger) == {}, bad_pr
+
+        accepted = [
+            _job(job_id="j2", item_key="issue:1", motion="bugs", pr=7),
+            _row("job-end", job_id="j2", outcome="merge-ready"),
+        ]
+        assert auto_mode.merge_ready_prs_by_item(accepted) == {"issue:1": [7]}
+        pr = {
+            "number": 7,
+            "title": "PR 7",
+            "author": "michael-wojcik",
+            "labels": [],
+            "headRefOid": self.HEAD,
+            "baseRefName": "main",
+        }
+        settled = auto_mode.select_next(
+            policy,
+            _main_health(),
+            "tip1",
+            issues,
+            [pr],
+            [],
+            {},
+            accepted,
+            policy_sha="2" * 40,
+            default_branch="main",
+        )
+        assert settled["action"] == "none", settled
+
+    def test_round66_cold_66_n1_pnpm_inline_comments(self):
+        body = (
+            "importers:\n"
+            "  .:\n"
+            "    dependencies:\n"
+            "      a:\n"
+            "        specifier: 1.0.0\n"
+            "        version: 1.0.0\n"
+        )
+        base = self._pnpm(body)
+        commented = "lockfileVersion: '9.0' # pinned\n" + body
+        assert auto_mode._parse_pnpm_content(base)[1] is False
+        assert auto_mode._parse_pnpm_content(commented)[1] is False
+        assert self._classify("pnpm-lock.yaml", base, base) == []
+        assert self._classify("pnpm-lock.yaml", base, commented) == []
+
+        one_line_comment = self._pnpm(
+            "importers:\n  .:\n    dependencies:\n      a: 1.0.0 # c\n"
+        )
+        assert auto_mode._parse_pnpm_content(one_line_comment)[1] is False
+        assert self._classify(
+            "pnpm-lock.yaml", one_line_comment, one_line_comment
+        ) == []
+
+        quoted_a = base + (
+            "packages:\n  a@1.0.0:\n"
+            '    resolution: {integrity: "sha512-x#y"}\n'
+        )
+        quoted_b = base + (
+            "packages:\n  a@1.0.0:\n"
+            '    resolution: {integrity: "sha512-x#z"}\n'
+        )
+        assert auto_mode._parse_pnpm_content(quoted_a)[1] is False
+        assert (
+            auto_mode._yaml_comment_stripped(
+                '  integrity: "sha512-x#y"'
+            )[0].rstrip()
+            == '  integrity: "sha512-x#y"'
+        )
+        classes = self._classify("pnpm-lock.yaml", quoted_a, quoted_b)
+        assert "major_updates" in classes, classes
+        assert "unclassified" not in classes, classes
+
+        flow_comment = self._pnpm(
+            "importers:\n  .:\n    dependencies: {a: 1} # c\n"
+        )
+        assert auto_mode._parse_pnpm_content(flow_comment)[1] is True
+        assert self._classify(
+            "pnpm-lock.yaml", flow_comment, flow_comment
+        ) == ["unclassified"]
+        assert self._classify(
+            "pnpm-lock.yaml", base, flow_comment
+        ) == ["unclassified"]
+        nested_comment = base + (
+            "packages:\n  a@1.0.0:\n"
+            "    dependenciesMeta: {bar: [x]} # c\n"
+        )
+        assert auto_mode._parse_pnpm_content(nested_comment)[1] is True
+        assert self._classify(
+            "pnpm-lock.yaml", nested_comment, nested_comment
+        ) == ["unclassified"]
+
+    def test_round66_cold_66_n2_pr_item_key_map_newest_job(self):
+        ledger = [
+            _job(job_id="j1", item_key="issue:1", motion="bugs", pr=7),
+            _row("job-end", job_id="j1", outcome="abandoned"),
+            _job(job_id="j2", item_key="issue:2", motion="bugs", pr=7),
+            _row("job-end", job_id="j2", outcome="abandoned"),
+        ]
+        assert auto_mode._pr_item_key_map(ledger) == {7: "issue:2"}
+        assert auto_mode._pr_item_key_map(
+            [_job(job_id="j9", item_key="issue:9", motion="bugs", pr=3)]
+        ) == {3: "issue:9"}
+        assert auto_mode._pr_item_key_map(
+            [
+                _row("job-end", job_id="j9", outcome="merge-ready", item_key="issue:8"),
+                _job(job_id="j10", item_key="issue:10", motion="bugs", pr=None),
+            ]
+        ) == {}
+
+
+class TestRound66IndependentBase:
+    def _classify(self, path, old, new):
+        return auto_mode.classify_boundary(
+            _content_facts(path, old, new), _policy()
+        )
+
+    def _npm_lock(
+        self,
+        *,
+        edge_key="dependencies",
+        dep="serde",
+        app_version="1.0.0",
+        serde_version="1.0.0",
+    ):
+        return json.dumps(
+            {
+                "name": "app",
+                "version": "1.0.0",
+                "lockfileVersion": 3,
+                "packages": {
+                    "": {"name": "app", "version": "1.0.0"},
+                    "node_modules/app": {
+                        "version": app_version,
+                        edge_key: {dep: "^1.0.0"},
+                    },
+                    "node_modules/serde": {"version": serde_version},
+                    "node_modules/evil": {"version": "1.0.0"},
+                },
+            },
+            sort_keys=True,
+        )
+
+    def _npm_lock_malformed(self, edge_value):
+        return json.dumps(
+            {
+                "name": "app",
+                "version": "1.0.0",
+                "lockfileVersion": 3,
+                "packages": {
+                    "": {"name": "app", "version": "1.0.0"},
+                    "node_modules/app": {
+                        "version": "1.0.0",
+                        "dependencies": {"serde": "^1.0.0"},
+                    },
+                    "node_modules/serde": {
+                        "version": "1.0.0",
+                        "dependencies": edge_value,
+                    },
+                },
+            },
+            sort_keys=True,
+        )
+
+    def _cargo_lock(
+        self, *, dep="serde", app_version="1.0.0", serde_version="1.0.0"
+    ):
+        return (
+            "version = 3\n"
+            "[[package]]\n"
+            'name = "app"\n'
+            f'version = "{app_version}"\n'
+            f'dependencies = ["{dep}"]\n'
+            "[[package]]\n"
+            'name = "serde"\n'
+            f'version = "{serde_version}"\n'
+            "[[package]]\n"
+            'name = "evil"\n'
+            'version = "1.0.0"\n'
+        )
+
+    def _yarn_lock(
+        self, *, dep="serde", app_version="1.0.0", serde_version="1.0.0"
+    ):
+        return (
+            "app@^1.0.0:\n"
+            f'  version "{app_version}"\n'
+            "  dependencies:\n"
+            f'    {dep} "^1.0.0"\n'
+            "\n"
+            "serde@^1.0.0:\n"
+            f'  version "{serde_version}"\n'
+            "\n"
+            "evil@^1.0.0:\n"
+            '  version "1.0.0"\n'
+        )
+
+    def _poetry_lock(
+        self, *, dep="serde", app_version="1.0.0", serde_version="1.0.0"
+    ):
+        return (
+            "[[package]]\n"
+            'name = "app"\n'
+            f'version = "{app_version}"\n'
+            "[package.dependencies]\n"
+            f'{dep} = "^1.0.0"\n'
+            "\n"
+            "[[package]]\n"
+            'name = "serde"\n'
+            f'version = "{serde_version}"\n'
+            "\n"
+            "[[package]]\n"
+            'name = "evil"\n'
+            'version = "1.0.0"\n'
+        )
+
+    def _uv_lock(
+        self, *, dep="serde", app_version="1.0.0", serde_version="1.0.0"
+    ):
+        return (
+            "version = 1\n"
+            "[[package]]\n"
+            'name = "app"\n'
+            f'version = "{app_version}"\n'
+            "dependencies = [\n"
+            f'    {{ name = "{dep}" }},\n'
+            "]\n"
+            "\n"
+            "[[package]]\n"
+            'name = "serde"\n'
+            f'version = "{serde_version}"\n'
+            "\n"
+            "[[package]]\n"
+            'name = "evil"\n'
+            'version = "1.0.0"\n'
+        )
+
+    def _pipfile_lock(
+        self,
+        *,
+        dep="serde",
+        serde_version="==1.0.0",
+        digest="sha256:aaa",
+    ):
+        return json.dumps(
+            {
+                "_meta": {"hash": {"sha256": "abc"}},
+                "default": {
+                    "app": {"version": "==1.0.0"},
+                    dep: {"version": serde_version, "hashes": [digest]},
+                },
+                "develop": {},
+            },
+            sort_keys=True,
+        )
+
+    def _s1_edge_swap_fixtures(self):
+        return [
+            ("package-lock.json", self._npm_lock(), self._npm_lock(dep="evil")),
+            (
+                "package-lock.json",
+                self._npm_lock(edge_key="optionalDependencies"),
+                self._npm_lock(edge_key="optionalDependencies", dep="evil"),
+            ),
+            (
+                "package-lock.json",
+                self._npm_lock(edge_key="peerDependencies"),
+                self._npm_lock(edge_key="peerDependencies", dep="evil"),
+            ),
+            ("Cargo.lock", self._cargo_lock(), self._cargo_lock(dep="evil")),
+            ("yarn.lock", self._yarn_lock(), self._yarn_lock(dep="evil")),
+            ("poetry.lock", self._poetry_lock(), self._poetry_lock(dep="evil")),
+            ("uv.lock", self._uv_lock(), self._uv_lock(dep="evil")),
+            (
+                "Pipfile.lock",
+                self._pipfile_lock(),
+                self._pipfile_lock(dep="evil"),
+            ),
+        ]
+
+    def _s1_clean_fixtures(self):
+        return [
+            (
+                "package-lock.json",
+                self._npm_lock(),
+                self._npm_lock(app_version="1.0.1", serde_version="1.1.0"),
+            ),
+            (
+                "Cargo.lock",
+                self._cargo_lock(),
+                self._cargo_lock(app_version="1.0.1", serde_version="1.1.0"),
+            ),
+            (
+                "yarn.lock",
+                self._yarn_lock(),
+                self._yarn_lock(app_version="1.0.1", serde_version="1.1.0"),
+            ),
+            (
+                "poetry.lock",
+                self._poetry_lock(),
+                self._poetry_lock(app_version="1.0.1", serde_version="1.1.0"),
+            ),
+            (
+                "uv.lock",
+                self._uv_lock(),
+                self._uv_lock(app_version="1.0.1", serde_version="1.1.0"),
+            ),
+            (
+                "Pipfile.lock",
+                self._pipfile_lock(),
+                self._pipfile_lock(
+                    serde_version="==1.1.0", digest="sha256:bbb"
+                ),
+            ),
+        ]
+
+    def test_round66_independent_s1_same_version_edge_changes_flag(self):
+        for path, old, new in self._s1_edge_swap_fixtures():
+            classes = self._classify(path, old, new)
+            assert "major_updates" in classes, (path, classes)
+            assert "unclassified" not in classes, (path, classes)
+            self_control = self._classify(path, new, new)
+            assert "major_updates" not in self_control, (path, self_control)
+            assert "unclassified" not in self_control, (path, self_control)
+
+    def test_round66_independent_s1_clean_controls_unchanged_and_bumps(self):
+        for path, old, new in self._s1_clean_fixtures():
+            unchanged = self._classify(path, old, old)
+            assert "major_updates" not in unchanged, (path, unchanged)
+            assert "unclassified" not in unchanged, (path, unchanged)
+            bumped = self._classify(path, old, new)
+            assert "major_updates" not in bumped, (path, bumped)
+            assert "unclassified" not in bumped, (path, bumped)
+
+    def test_round66_independent_s1_edge_change_with_version_bump_flags(self):
+        cases = [
+            (
+                "package-lock.json",
+                self._npm_lock(),
+                self._npm_lock(app_version="1.0.1", dep="evil"),
+            ),
+            (
+                "Cargo.lock",
+                self._cargo_lock(),
+                self._cargo_lock(app_version="1.0.1", dep="evil"),
+            ),
+            (
+                "yarn.lock",
+                self._yarn_lock(),
+                self._yarn_lock(app_version="1.0.1", dep="evil"),
+            ),
+            (
+                "poetry.lock",
+                self._poetry_lock(),
+                self._poetry_lock(app_version="1.0.1", dep="evil"),
+            ),
+            (
+                "uv.lock",
+                self._uv_lock(),
+                self._uv_lock(app_version="1.0.1", dep="evil"),
+            ),
+        ]
+        for path, old, new in cases:
+            classes = self._classify(path, old, new)
+            assert "major_updates" in classes, (path, classes)
+            assert "unclassified" not in classes, (path, classes)
+
+    def test_round66_independent_s1_malformed_edge_field_fails_closed(self):
+        for value in (["serde"], "serde", 5):
+            classes = self._classify(
+                "package-lock.json",
+                self._npm_lock_malformed({"serde": "^1.0.0"}),
+                self._npm_lock_malformed(value),
+            )
+            assert "unclassified" in classes, (value, classes)
+
+        poetry_old = self._poetry_lock()
+        poetry_bad = poetry_old.replace('serde = "^1.0.0"', "serde = 5")
+        assert "unclassified" in self._classify(
+            "poetry.lock", poetry_old, poetry_bad
+        )
+
+        cargo_old = self._cargo_lock()
+        cargo_bad = cargo_old.replace(
+            'dependencies = ["serde"]', 'dependencies = "serde"'
+        )
+        assert "unclassified" in self._classify(
+            "Cargo.lock", cargo_old, cargo_bad
+        )
+
+        yarn_old = (
+            'app@^1.0.0:\n  version "1.0.0"\n  dependencies:\n    serde "^1.0.0"\n'
+        )
+        yarn_bad = (
+            'app@^1.0.0:\n  version "1.0.0"\n  dependencies:\n    serde\n'
+        )
+        assert "unclassified" in self._classify(
+            "yarn.lock", yarn_old, yarn_bad
+        )
+
+    def test_round66_independent_s2_major_downgrade_flags_and_controls(self):
+        assert auto_mode._version_major_changes("2.0.0", "1.9.0") is True
+        assert auto_mode._version_major_changes("1.9.0", "2.0.0") is True
+        assert auto_mode._version_major_changes("1.2.0", "1.9.0") is False
+        assert auto_mode._version_major_changes("1.9.0", "1.8.0") is False
+        assert auto_mode._version_major_changes("2.0.0", "2.0.0") is False
+
+        for old, new in (
+            ('widget = "2.0.0"\n', 'widget = "1.9.0"\n'),
+            ('widget = "1.9.0"\n', 'widget = "2.0.0"\n'),
+        ):
+            classes = self._classify("pkg/pyproject.toml", old, new)
+            assert "major_updates" in classes, (old, new, classes)
+            assert "unclassified" not in classes, (old, new, classes)
+
+        for old, new in (
+            ('{"dependencies":{"widget":"^2.0.0"}}', '{"dependencies":{"widget":"^1.9.0"}}'),
+            ('{"dependencies":{"widget":"^1.9.0"}}', '{"dependencies":{"widget":"^2.0.0"}}'),
+        ):
+            classes = self._classify("pkg/package.json", old, new)
+            assert "major_updates" in classes, (old, new, classes)
+            assert "unclassified" not in classes, (old, new, classes)
+        for old, new in (
+            ('{"dependencies":{"widget":"^1.9.0"}}', '{"dependencies":{"widget":"^1.8.0"}}'),
+            ('{"dependencies":{"widget":"^1.2.0"}}', '{"dependencies":{"widget":"^1.3.0"}}'),
+        ):
+            classes = self._classify("pkg/package.json", old, new)
+            assert "major_updates" not in classes, (old, new, classes)
+            assert "unclassified" not in classes, (old, new, classes)
+
+        for path, make in (
+            ("Cargo.lock", self._cargo_lock),
+            ("poetry.lock", self._poetry_lock),
+            ("uv.lock", self._uv_lock),
+        ):
+            classes = self._classify(
+                path,
+                make(serde_version="2.0.0"),
+                make(serde_version="1.9.0"),
+            )
+            assert "major_updates" in classes, (path, classes)
+            assert "unclassified" not in classes, (path, classes)
+            minor = self._classify(
+                path,
+                make(serde_version="1.9.0"),
+                make(serde_version="1.8.0"),
+            )
+            assert "major_updates" not in minor, (path, minor)
+            assert "unclassified" not in minor, (path, minor)
+
+    def test_round66_independent_s3_merge_ready_requires_pr_and_empty_not_settled(
+        self,
+    ):
+        policy = _policy(motions=["bugs"])
+        issues = [{"number": 1, "title": "Bug", "labels": ["bug"]}]
+        ledger = [
+            _job(
+                job_id="j1",
+                item_key="issue:1",
+                motion="bugs",
+                pr=None,
+                stage="implemented",
+            ),
+            _row("job-end", job_id="j1", outcome="merge-ready"),
+        ]
+        assert auto_mode.merge_ready_prs_by_item(ledger) == {}
+        result = auto_mode.select_next(
+            policy,
+            _main_health(),
+            "tip1",
+            issues,
+            [],
+            [],
+            {},
+            ledger,
+            policy_sha="2" * 40,
+            default_branch="main",
+        )
+        assert result["action"] == "start", result
+        assert result["item"] is not None, result
+        assert result["item"]["item_key"] == "issue:1", result
+
+        mixed = ledger + [
+            _job(
+                job_id="j2",
+                item_key="issue:5",
+                motion="bugs",
+                pr=9,
+                stage="implemented",
+            ),
+            _row("job-end", job_id="j2", outcome="merge-ready"),
+        ]
+        assert auto_mode.merge_ready_prs_by_item(mixed) == {"issue:5": [9]}
+
+        control_ledger = [
+            _job(
+                job_id="j3",
+                item_key="issue:5",
+                motion="bugs",
+                pr=9,
+                stage="implemented",
+            ),
+            _row("job-end", job_id="j3", outcome="merge-ready"),
+        ]
+        assert auto_mode.merge_ready_prs_by_item(control_ledger) == {
+            "issue:5": [9]
+        }
+        issues5 = [{"number": 5, "title": "Bug5", "labels": ["bug"]}]
+        open_pr = {
+            "number": 9,
+            "title": "PR",
+            "author": "michael-wojcik",
+            "labels": [],
+        }
+        settled = auto_mode.select_next(
+            policy,
+            _main_health(),
+            "tip1",
+            issues5,
+            [open_pr],
+            [],
+            {},
+            control_ledger,
+            policy_sha="2" * 40,
+            default_branch="main",
+        )
+        assert settled["action"] == "none", settled
+        closed = auto_mode.select_next(
+            policy,
+            _main_health(),
+            "tip1",
+            issues5,
+            [],
+            [],
+            {},
+            control_ledger,
+            pr_states={9: "CLOSED"},
+            policy_sha="2" * 40,
+            default_branch="main",
+        )
+        assert closed["action"] == "start", closed
+        assert closed["item"]["item_key"] == "issue:5", closed
+
+    def _pnpm_lock(
+        self,
+        lock_version_line="lockfileVersion: '9.0'",
+        integrity="sha512-aaa",
+        extra="",
+    ):
+        return (
+            f"{lock_version_line}\n"
+            "packages:\n"
+            "  app@1.0.0:\n"
+            f"    resolution: {{integrity: {integrity}}}\n"
+            "  serde@1.0.0:\n"
+            "    resolution: {integrity: sha512-bbb}\n"
+            f"{extra}"
+        )
+
+    def test_round66_independent_n1_pnpm_inline_comment_clean_and_quoted_hash(
+        self,
+    ):
+        base = self._pnpm_lock()
+        commented = self._pnpm_lock("lockfileVersion: '9.0' # pinned")
+        for left, right in (
+            (base, base),
+            (commented, commented),
+            (base, commented),
+        ):
+            classes = self._classify("pnpm-lock.yaml", left, right)
+            assert "major_updates" not in classes, classes
+            assert "unclassified" not in classes, classes
+        pairs, bad = auto_mode._parse_pnpm_content(commented)
+        assert bad is False, pairs
+        assert pairs == auto_mode._parse_pnpm_content(base)[0], pairs
+
+        quoted_one = self._pnpm_lock(integrity="'sha512-qqq # one'")
+        quoted_two = self._pnpm_lock(integrity="'sha512-qqq # two'")
+        quoted_classes = self._classify(
+            "pnpm-lock.yaml", quoted_one, quoted_two
+        )
+        assert "major_updates" in quoted_classes, quoted_classes
+        assert "unclassified" not in quoted_classes, quoted_classes
+        self_quoted = self._classify(
+            "pnpm-lock.yaml", quoted_one, quoted_one
+        )
+        assert "major_updates" not in self_quoted, self_quoted
+        assert "unclassified" not in self_quoted, self_quoted
+
+        unclosed = self._pnpm_lock(
+            "lockfileVersion: '9.0' # pinned",
+            integrity="'sha512-aaa",
+        )
+        assert "unclassified" in self._classify(
+            "pnpm-lock.yaml", unclosed, unclosed
+        )
+        flow_comment = self._pnpm_lock(
+            extra="    dependenciesMeta: {bar: [x] # c}\n"
+        )
+        assert "unclassified" in self._classify(
+            "pnpm-lock.yaml", flow_comment, flow_comment
+        )
+
+    def test_round66_independent_n2_pr_item_key_map_newest_job(self):
+        ledger = [
+            _job(
+                job_id="j1",
+                item_key="issue:1",
+                motion="bugs",
+                pr=7,
+                stage="reviewed",
+            ),
+            _job(
+                job_id="j2",
+                item_key="pr:7",
+                motion="backlog",
+                pr=7,
+                stage="planned",
+            ),
+        ]
+        assert auto_mode._pr_item_key_map(ledger) == {7: "pr:7"}
+
+        reversed_order = [
+            _job(
+                job_id="j2",
+                item_key="pr:7",
+                motion="backlog",
+                pr=7,
+                stage="planned",
+            ),
+            _job(
+                job_id="j1",
+                item_key="issue:1",
+                motion="bugs",
+                pr=7,
+                stage="reviewed",
+            ),
+        ]
+        assert auto_mode._pr_item_key_map(reversed_order) == {7: "issue:1"}
+
+        single = [_job(job_id="j1", item_key="issue:1", motion="bugs", pr=7)]
+        assert auto_mode._pr_item_key_map(single) == {7: "issue:1"}
+
+        newer = ledger + [
+            _job(
+                job_id="j3",
+                item_key="create:abc",
+                motion="create",
+                pr=7,
+                stage="planned",
+            ),
+            _row("job-end", job_id="j3", outcome="abandoned"),
+        ]
+        assert auto_mode._pr_item_key_map(newer) == {7: "create:abc"}

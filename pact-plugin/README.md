@@ -100,7 +100,7 @@ H. **Stop on messaging failure.** If `SendMessage` is also unavailable or unreac
 /PACT:pause                       # Consolidate memory, persist state, shut down teammates
 ```
 
-`/PACT:auto-mode` requires the repository to provide `.pact/auto-mode.toml` on its default branch: required keys `schema_version` (`1`), `motions`, `open_pr_cap`, `trusted_authors`, `checks`, `judges`, `boundary_extra_paths`, `rules`; optional `security_source`, `security_label`, `motion_labels`, `climb_targets`, `main_red_local_checks`. The `.pact/auto-mode.toml` in the PACT-Plugin repository is the example. The shipped `lint-gate` check requires a working `.venv` in the main checkout: the fresh detached check worktree symlinks it in when present and puts `.venv/bin` first on `PATH`, and without it `verify-local-lint-gate.sh` exits 2 (recorded as `check_failed`).
+`/PACT:auto-mode` requires the repository to provide `.pact/auto-mode.toml` on its default branch: required keys `schema_version` (`1`), `motions`, `open_pr_cap`, `trusted_authors`, `checks`, `judges`, `boundary_extra_paths`, `rules`; optional `security_source`, `security_label`, `motion_labels`, `climb_targets`, `main_red_local_checks`. The `.pact/auto-mode.toml` in the PACT-Plugin repository is the example. The shipped `lint-gate` check needs `ruff` on `PATH`: the fresh detached check worktree symlinks the main checkout's `.venv` in when present and puts `.venv/bin` first on `PATH`, so it works without a global `ruff`; with no `.venv` and no other `ruff` on `PATH`, `verify-local-lint-gate.sh` exits 2 (recorded as `check_failed`).
 
 ## What's New in v4.0+
 

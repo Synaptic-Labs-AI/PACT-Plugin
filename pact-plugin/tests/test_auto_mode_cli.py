@@ -8884,3 +8884,283 @@ class TestRound65IndependentCli:
             row for row in h.ledger_rows() if row["event"] == "job"
         ]
         assert job_rows[-1]["motion"] == "backlog"
+
+
+class TestRound66RemediationCli:
+    def test_round66_cold_66_s3_job_end_merge_ready_requires_pr(self, tmp_path):
+        repo, main_sha = _setup_repo(tmp_path, _policy_text(motions='["bugs"]'))
+        h = Harness(tmp_path, repo, _state(main_sha))
+        token, _ = _begin(h)
+        proc, payload = h.run(
+            "job",
+            "--token",
+            token,
+            "--item",
+            "issue:1",
+            "--motion",
+            "bugs",
+            "--title",
+            "T",
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        job_id = payload["job_id"]
+        proc, payload = h.run(
+            "job-end",
+            "--token",
+            token,
+            "--job",
+            job_id,
+            "--outcome",
+            "merge-ready",
+        )
+        assert proc.returncode == 1, (proc.stdout, proc.stderr)
+        assert payload["reasons"] == ["missing_recorded_pr"], payload
+        assert payload["job_id"] == job_id, payload
+        assert (
+            payload["detail"]
+            == "merge-ready requires a recorded PR on the job"
+        ), payload
+        assert not any(
+            row["event"] == "job-end" for row in h.ledger_rows()
+        )
+        proc, payload = h.run(
+            "job-end",
+            "--token",
+            token,
+            "--job",
+            job_id,
+            "--outcome",
+            "abandoned",
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        rows = [row for row in h.ledger_rows() if row["event"] == "job-end"]
+        assert len(rows) == 1 and rows[0]["outcome"] == "abandoned", rows
+
+    def test_round66_cold_66_s3_job_end_merge_ready_with_pr_control(
+        self, tmp_path
+    ):
+        repo, main_sha = _setup_repo(tmp_path, _policy_text(motions='["bugs"]'))
+        pr = {
+            "number": 5,
+            "title": "Owned PR",
+            "author": {"login": "michael-wojcik"},
+            "labels": [],
+            "headRefOid": "a" * 40,
+            "baseRefOid": main_sha,
+            "headRefName": "auto-mode/x",
+            "baseRefName": "main",
+        }
+        h = Harness(tmp_path, repo, _state(main_sha, pr_list=[pr]))
+        token, _ = _begin(h)
+        proc, payload = h.run(
+            "job",
+            "--token",
+            token,
+            "--item",
+            "issue:1",
+            "--motion",
+            "bugs",
+            "--title",
+            "T",
+            "--pr",
+            5,
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        job_id = payload["job_id"]
+        proc, payload = h.run(
+            "job-end",
+            "--token",
+            token,
+            "--job",
+            job_id,
+            "--outcome",
+            "merge-ready",
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert payload["outcome"] == "merge-ready", payload
+        rows = [row for row in h.ledger_rows() if row["event"] == "job-end"]
+        assert len(rows) == 1 and rows[0]["outcome"] == "merge-ready", rows
+
+
+class TestRound66IndependentCli:
+    def _issue(self, number, title):
+        return {"number": number, "title": title, "labels": [{"name": "bug"}]}
+
+    def _open_pr(self, number, main_sha):
+        return {
+            "number": number,
+            "title": f"PR {number}",
+            "author": {"login": "michael-wojcik"},
+            "labels": [],
+            "headRefOid": "a" * 40,
+            "baseRefOid": main_sha,
+            "headRefName": f"auto-mode/{number}",
+            "baseRefName": "main",
+        }
+
+    def _seed_rows(self, h, rows):
+        h.state_dir.mkdir(parents=True, exist_ok=True)
+        (h.state_dir / "ledger.jsonl").write_text(
+            "".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8"
+        )
+
+    def _job_row(self, job_id, item_key, pr, stage="implemented"):
+        return {
+            "v": 1,
+            "event": "job",
+            "at": "2026-12-26T00:00:00Z",
+            "job_id": job_id,
+            "run_id": "r1",
+            "item_key": item_key,
+            "motion": "bugs",
+            "title": "T",
+            "opens_pr": True,
+            "stage": stage,
+            "branch": None,
+            "worktree": None,
+            "plan_path": None,
+            "pr": pr,
+            "head_sha": None,
+            "base_sha": None,
+        }
+
+    def test_round66_independent_cli_job_end_merge_ready_requires_pr(self, tmp_path):
+        repo, main_sha = _setup_repo(tmp_path, _policy_text(motions='["bugs"]'))
+        h = Harness(tmp_path, repo, _state(main_sha))
+        token, _ = _begin(h)
+        proc, payload = h.run(
+            "job",
+            "--token",
+            token,
+            "--item",
+            "issue:1",
+            "--motion",
+            "bugs",
+            "--title",
+            "T",
+            "--opens-pr",
+            "--stage",
+            "planned",
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        no_pr_job = payload["job_id"]
+        assert payload.get("pr") is None, payload
+        proc, payload = h.run(
+            "job-end",
+            "--token",
+            token,
+            "--job",
+            no_pr_job,
+            "--outcome",
+            "merge-ready",
+        )
+        assert proc.returncode == 1, (proc.stdout, proc.stderr)
+        assert payload["reasons"] == ["missing_recorded_pr"], payload
+        assert payload["job_id"] == no_pr_job, payload
+        assert (
+            payload["detail"] == "merge-ready requires a recorded PR on the job"
+        ), payload
+        assert not any(
+            row["event"] == "job-end" and row.get("outcome") == "merge-ready"
+            for row in h.ledger_rows()
+        ), h.ledger_rows()
+        proc, payload = h.run(
+            "job-end",
+            "--token",
+            token,
+            "--job",
+            no_pr_job,
+            "--outcome",
+            "parked",
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+
+        pr = self._open_pr(5, main_sha)
+        h.set_state(
+            _state(
+                main_sha,
+                pr_list=[pr],
+                pr_view={"5": {"state": "OPEN", "mergedAt": None}},
+            )
+        )
+        proc, payload = h.run(
+            "job",
+            "--token",
+            token,
+            "--item",
+            "issue:1",
+            "--motion",
+            "bugs",
+            "--title",
+            "T",
+            "--pr",
+            5,
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        pr_job = payload["job_id"]
+        proc, payload = h.run(
+            "job-end",
+            "--token",
+            token,
+            "--job",
+            pr_job,
+            "--outcome",
+            "merge-ready",
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        ends = [
+            row
+            for row in h.ledger_rows()
+            if row["event"] == "job-end" and row.get("job_id") == pr_job
+        ]
+        assert ends and ends[-1]["outcome"] == "merge-ready", ends
+
+    def test_round66_independent_cli_select_ignores_pr_none_merge_ready(
+        self, tmp_path
+    ):
+        repo, main_sha = _setup_repo(tmp_path, _policy_text(motions='["bugs"]'))
+        issue = self._issue(1, "Bug one")
+        h = Harness(tmp_path, repo, _state(main_sha, issue_list=[issue]))
+        self._seed_rows(
+            h,
+            [
+                self._job_row("j1", "issue:1", None),
+                {
+                    "v": 1,
+                    "event": "job-end",
+                    "at": "2026-12-26T00:05:00Z",
+                    "job_id": "j1",
+                    "outcome": "merge-ready",
+                },
+            ],
+        )
+        proc, payload = h.run("select")
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert payload["action"] == "start", payload
+        assert payload["item"]["item_key"] == "issue:1", payload
+
+        pr = self._open_pr(9, main_sha)
+        h.set_state(
+            _state(
+                main_sha,
+                issue_list=[issue],
+                pr_list=[pr],
+                pr_view={"9": {"state": "OPEN", "mergedAt": None}},
+            )
+        )
+        self._seed_rows(
+            h,
+            [
+                self._job_row("j2", "issue:1", 9, stage="reviewed"),
+                {
+                    "v": 1,
+                    "event": "job-end",
+                    "at": "2026-12-26T00:05:00Z",
+                    "job_id": "j2",
+                    "outcome": "merge-ready",
+                },
+            ],
+        )
+        proc, payload = h.run("select")
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert payload["action"] == "none", payload

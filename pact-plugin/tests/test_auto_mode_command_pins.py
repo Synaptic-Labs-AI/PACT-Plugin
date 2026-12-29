@@ -3331,15 +3331,16 @@ ROUND64_STEP4_LITERAL = (
     "`security:alert:`) carrying `pr_number` and `head_sha` from an owned open PR"
 )
 ROUND64_COMMAND_CLAIMS = (ROUND64_STEP4_LITERAL,)
+# Round 66 N3 corrected the `.venv` precondition wording to require `ruff` on
+# `PATH`; the round-64 precondition claim stays pinned on the current wording
+# here and in the round-66 pins below.
 ROUND64_README_VENV_LITERAL = (
-    "The shipped `lint-gate` check requires a working `.venv` in the main checkout: "
-    "the fresh detached check worktree symlinks it in when present and puts "
-    "`.venv/bin` first on `PATH`, and without it `verify-local-lint-gate.sh` exits 2 "
-    "(recorded as `check_failed`)."
+    "The shipped `lint-gate` check needs `ruff` on `PATH`: the fresh detached check worktree symlinks the main checkout's `.venv` in when present and puts `.venv/bin` first on `PATH`, so it works without a global `ruff`; with no `.venv` and no other `ruff` on `PATH`, `verify-local-lint-gate.sh` exits 2 (recorded as `check_failed`)."
 )
 ROUND64_POLICY_VENV_COMMENT_LINES = (
-    "# Requires a working .venv in the main checkout: it is symlinked into the",
-    "# fresh check worktree when present and put first on PATH; without it",
+    "# Needs ruff on PATH: the main checkout's .venv is symlinked into the",
+    "# fresh check worktree when present and put first on PATH, so it works",
+    "# without a global ruff; with no .venv and no other ruff on PATH,",
     "# verify-local-lint-gate.sh exits 2 (recorded as check_failed).",
 )
 ROUND64_CHANGELOG_CLAIMS = (
@@ -3505,4 +3506,142 @@ class TestRound65ChangelogPins:
         assert any(
             literal in problem
             for problem in _round65_changelog_violations(mutated)
+        )
+
+
+
+ROUND66_CHANGELOG_CLAIMS = (
+    "Round 66 A requires a job's recorded positive-integer `pr` for `job-end --outcome merge-ready`: a job with no recorded `pr` is refused with exit 1, `reasons: [\"missing_recorded_pr\"]`, payload `job_id` and `detail` `merge-ready requires a recorded PR on the job`, appending no row; `merge_ready_prs_by_item` ignores merge-ready jobs with no recorded `pr`, and `select_next` no longer treats an empty `merge_prs` list as settled, so an item whose only merge-ready job has `pr: null` stays selectable; `missing_recorded_pr` joins the module docstring exit-1 reasons.",
+    "Round 66 A makes `_pr_item_key_map` pick the newest job mapping the PR (ledger job rows are walked in order, so a later job row for the same PR overwrites an earlier one) for `status`/`digest` PR-to-item lookups.",
+    "Round 66 A extends structural dependency-edge comparison to the non-pnpm lockfiles: npm `package-lock.json` package entries (`dependencies`, `optionalDependencies`, `peerDependencies`), `Cargo.lock` `[[package]]` `dependencies`, `yarn.lock` package-block dependency maps (classic and Berry), `poetry.lock` `package.dependencies` and `uv.lock` package dependency tables are recorded as dependency-name/constraint maps per package (dependency names normalized per ecosystem), and `Pipfile.lock` records per-version package names; a dependency-edge map change for the same package version (or between the paired versions of a bump) flags `major_updates`, a same-version `Pipfile.lock` package rename flags `major_updates` when the overall versioned-name sets still overlap (a wholly disjoint versioned-name set fails closed as `unclassified`), malformed or unparsed edge entries fail closed as `unclassified`, and unchanged edges on ordinary patch or minor bumps stay clean.",
+    "Round 66 A also makes the major-version check symmetric: a major-version change in either direction (upgrade or downgrade, for example `2.0.0` \u2192 `1.9.0`) flags `major_updates`, while same-major patch and minor changes stay clean (`_version_major_increases` and `_versions_have_major_increase` are renamed `_version_major_changes` and `_versions_have_major_change`);",
+    "round 66 A also strips inline YAML comments quote-aware, so `lockfileVersion: '9.0' # pinned` parses clean while `#` inside quoted scalars stays content and an unterminated quoted scalar, a comment on a block-header line, or a flow-bracket line keeps the existing fail-closed behavior",
+    "The shipped `lint-gate` check needs `ruff` on `PATH`: the main checkout's `.venv` is symlinked into the fresh detached check worktree when present and `.venv/bin` is put first on `PATH`, so it works without a global `ruff`; with no `.venv` and no other `ruff` on `PATH`, `verify-local-lint-gate.sh` exits 2 (recorded as `check_failed`; round 66 C).",
+)
+ROUND66_COMMAND_CLAIMS = (
+    "When that path already exists (a stale re-gate), first check whether it is a registered worktree of this repository and whether it is this item's own `auto-mode-pr-<n>` path: for a registered worktree, reuse it \u2014 `git -C \"<path>\" checkout --detach <head_sha>` (or remove and re-add it: `git worktree remove --force \"<path>\"` then `git worktree add --detach \"<path>\" <head_sha>`); for an unregistered leftover at this item's own `auto-mode-pr-<n>` path (for example a leftover directory with a missing or stale `.git` link), run `git worktree prune`, remove the leftover directory, then create the worktree with `git worktree add --detach \"<path>\" <head_sha>`; if the leftover cannot be removed, park the item with `--needs owner` (or `--needs access` when a permission or access error prevents removing it), and never clobber a path that is not this item's own worktree directory.",
+)
+ROUND66_README_RUFF_LITERAL = (
+    "The shipped `lint-gate` check needs `ruff` on `PATH`: the fresh detached check worktree symlinks the main checkout's `.venv` in when present and puts `.venv/bin` first on `PATH`, so it works without a global `ruff`; with no `.venv` and no other `ruff` on `PATH`, `verify-local-lint-gate.sh` exits 2 (recorded as `check_failed`)."
+)
+ROUND66_POLICY_RUFF_COMMENT_LINES = (
+    "# Needs ruff on PATH: the main checkout's .venv is symlinked into the",
+    "# fresh check worktree when present and put first on PATH, so it works",
+    "# without a global ruff; with no .venv and no other ruff on PATH,",
+    "# verify-local-lint-gate.sh exits 2 (recorded as check_failed).",
+)
+
+
+def _round66_command_violations(text: str) -> list[str]:
+    problems = [
+        f"R66 COMMAND claim missing or repeated: {literal}"
+        for literal in ROUND66_COMMAND_CLAIMS
+        if text.count(literal) != 1
+    ]
+    step4 = _numbered_step(text, 4)
+    for literal in ROUND66_COMMAND_CLAIMS:
+        if literal not in step4:
+            problems.append("R66 step 4 leftover-worktree claim missing")
+    return problems
+
+
+def _round66_readme_ruff_violations(
+    readme_text: str, plugin_readme_text: str, policy_text: str
+) -> list[str]:
+    problems: list[str] = []
+    for label, text in (
+        ("README.md", readme_text),
+        ("pact-plugin/README.md", plugin_readme_text),
+    ):
+        if text.count(ROUND66_README_RUFF_LITERAL) != 1:
+            problems.append(
+                f"R66 {label} ruff precondition missing or repeated"
+            )
+    for line in ROUND66_POLICY_RUFF_COMMENT_LINES:
+        if policy_text.count(line) != 1:
+            problems.append(
+                f"R66 .pact/auto-mode.toml ruff comment line missing: {line}"
+            )
+    return problems
+
+
+def _round66_changelog_violations(text: str) -> list[str]:
+    return [
+        f"R66 CHANGELOG claim missing or repeated: {literal}"
+        for literal in ROUND66_CHANGELOG_CLAIMS
+        if text.count(literal) != 1
+    ]
+
+
+class TestRound66CommandPins:
+    def test_round66_step4_leftover_worktree_claim_is_pinned(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        assert _round66_command_violations(text) == []
+
+    def test_round66_readme_and_policy_ruff_wording_is_pinned(self):
+        assert (
+            _round66_readme_ruff_violations(
+                (REPO_ROOT / "README.md").read_text(encoding="utf-8"),
+                (PLUGIN_ROOT / "README.md").read_text(encoding="utf-8"),
+                (REPO_ROOT / ".pact" / "auto-mode.toml").read_text(
+                    encoding="utf-8"
+                ),
+            )
+            == []
+        )
+
+    @pytest.mark.parametrize("literal", ROUND66_COMMAND_CLAIMS)
+    def test_deleting_round66_command_claim_reds(self, literal):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace(literal, "", 1)
+        assert mutated != text
+        assert any(
+            literal in problem
+            for problem in _round66_command_violations(mutated)
+        )
+
+    def test_deleting_round66_readme_ruff_literal_reds(self):
+        readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+        mutated = readme.replace(ROUND66_README_RUFF_LITERAL, "", 1)
+        assert mutated != readme
+        assert (
+            _round66_readme_ruff_violations(
+                mutated,
+                (PLUGIN_ROOT / "README.md").read_text(encoding="utf-8"),
+                (REPO_ROOT / ".pact" / "auto-mode.toml").read_text(
+                    encoding="utf-8"
+                ),
+            )
+            != []
+        )
+
+    def test_deleting_round66_policy_comment_line_reds(self):
+        policy = (REPO_ROOT / ".pact" / "auto-mode.toml").read_text(
+            encoding="utf-8"
+        )
+        mutated = policy.replace(ROUND66_POLICY_RUFF_COMMENT_LINES[0], "", 1)
+        assert mutated != policy
+        assert (
+            _round66_readme_ruff_violations(
+                (REPO_ROOT / "README.md").read_text(encoding="utf-8"),
+                (PLUGIN_ROOT / "README.md").read_text(encoding="utf-8"),
+                mutated,
+            )
+            != []
+        )
+
+
+class TestRound66ChangelogPins:
+    def test_round66_changelog_claims_are_pinned(self):
+        changelog = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+        assert _round66_changelog_violations(changelog) == []
+
+    @pytest.mark.parametrize("literal", ROUND66_CHANGELOG_CLAIMS)
+    def test_deleting_round66_changelog_claim_reds(self, literal):
+        changelog = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+        mutated = changelog.replace(literal, "", 1)
+        assert mutated != changelog
+        assert any(
+            literal in problem
+            for problem in _round66_changelog_violations(mutated)
         )
