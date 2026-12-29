@@ -2634,6 +2634,12 @@ def evaluate_main_health(policy: dict, policy_sha: str, tip_sha: str, check_runs
 # ---------------------------------------------------------------------------
 
 
+def _casefold_label_set(values) -> set[str]:
+    if not isinstance(values, (list, tuple, set, frozenset)):
+        return set()
+    return {value.casefold() for value in values if isinstance(value, str)}
+
+
 def classify_motion(candidate: dict, policy: dict, context: dict | None = None) -> list[str]:
     context = context or {}
     kind = candidate.get("kind")
@@ -2642,10 +2648,10 @@ def classify_motion(candidate: dict, policy: dict, context: dict | None = None) 
         if (context.get("main_health") or {}).get("state") == "red":
             matches.add("main-red")
     elif kind == "issue":
-        labels = set(candidate.get("labels") or [])
+        labels = _casefold_label_set(candidate.get("labels"))
         motion_labels = policy["motion_labels"]
-        bug_labels = set(motion_labels.get("bugs") or [])
-        security_labels = set(motion_labels.get("security") or [])
+        bug_labels = _casefold_label_set(motion_labels.get("bugs"))
+        security_labels = _casefold_label_set(motion_labels.get("security"))
         matched_bugs_or_security = False
         if labels & bug_labels:
             matches.add("bugs")
@@ -2654,10 +2660,10 @@ def classify_motion(candidate: dict, policy: dict, context: dict | None = None) 
             matches.add("security")
             matched_bugs_or_security = True
         if not matched_bugs_or_security:
-            backlog_labels = motion_labels.get("backlog") or []
-            if not backlog_labels or labels & set(backlog_labels):
+            backlog_labels = _casefold_label_set(motion_labels.get("backlog"))
+            if not backlog_labels or labels & backlog_labels:
                 matches.add("backlog")
-        if labels & set(motion_labels.get("stack") or []):
+        if labels & _casefold_label_set(motion_labels.get("stack")):
             matches.add("stack")
     elif kind == "alert":
         if policy["security_source"] == "alerts":

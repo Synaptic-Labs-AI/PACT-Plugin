@@ -48290,3 +48290,275 @@ class TestRound76Independent:
         assert "whyreason" in parked
         assert "doit" in parked
         assert "triedout" in parked
+
+
+class TestRound77Remediation:
+    def test_default_labels_match_case_insensitively(self):
+        policy = _policy()
+        assert auto_mode.classify_motion(
+            {"kind": "issue", "labels": ["BUG"]}, policy
+        ) == ["bugs"]
+        assert auto_mode.classify_motion(
+            {"kind": "issue", "labels": ["Type: Bug"]}, policy
+        ) == ["bugs"]
+        assert auto_mode.classify_motion(
+            {"kind": "issue", "labels": ["TYPE: SECURITY"]}, policy
+        ) == ["security"]
+        assert auto_mode.classify_motion(
+            {"kind": "issue", "labels": ["Dependencies"]}, policy
+        ) == ["backlog", "stack"]
+        assert auto_mode.classify_motion(
+            {"kind": "issue", "labels": ["TYPE: BUG", "Type: Security", "DEPENDENCIES"]},
+            policy,
+        ) == ["bugs", "security", "stack"]
+        assert auto_mode.classify_motion(
+            {"kind": "issue", "labels": ["bug", "type: security"]}, policy
+        ) == ["bugs", "security"]
+        assert auto_mode.classify_motion({"kind": "issue", "labels": []}, policy) == ["backlog"]
+
+    def test_custom_motion_labels_are_stored_verbatim_and_matched_case_insensitively(self):
+        authored = {
+            "bugs": ["Type: Bug"],
+            "security": ["SECURITY"],
+            "backlog": ["BackLog"],
+            "stack": ["DEPS"],
+        }
+        policy = _policy(motion_labels=authored)
+        assert policy["motion_labels"] == authored
+        assert auto_mode.classify_motion(
+            {"kind": "issue", "labels": ["type: bug"]}, policy
+        ) == ["bugs"]
+        assert auto_mode.classify_motion(
+            {"kind": "issue", "labels": ["security"]}, policy
+        ) == ["security"]
+        assert auto_mode.classify_motion(
+            {"kind": "issue", "labels": ["BACKLOG"]}, policy
+        ) == ["backlog"]
+        assert auto_mode.classify_motion(
+            {"kind": "issue", "labels": ["deps", "backlog"]}, policy
+        ) == ["backlog", "stack"]
+        assert auto_mode.classify_motion(
+            {"kind": "issue", "labels": ["deps"]}, policy
+        ) == ["stack"]
+        assert auto_mode.classify_motion({"kind": "issue", "labels": []}, policy) == []
+        assert policy["motion_labels"] == authored
+
+    def test_casefold_does_not_widen_matching_or_change_security_source_gate(self):
+        policy = _policy(security_source="issues")
+        assert auto_mode.classify_motion(
+            {"kind": "issue", "labels": ["Bugfix", "debug", "Type: security-ish"]}, policy
+        ) == ["backlog"]
+        filtered = _policy(
+            motion_labels={
+                "bugs": ["bug"],
+                "security": ["security"],
+                "backlog": ["maybe"],
+                "stack": ["deps"],
+            }
+        )
+        assert auto_mode.classify_motion(
+            {"kind": "issue", "labels": ["Bugfix", "debug", "security-ish", "dep"]},
+            filtered,
+        ) == []
+        assert auto_mode.classify_motion(
+            {"kind": "issue", "labels": ["TYPE: SECURITY"]},
+            _policy(security_source="alerts"),
+        ) == ["backlog"]
+        assert auto_mode.classify_motion(
+            {"kind": "alert"}, _policy(security_source="alerts")
+        ) == ["security"]
+        assert auto_mode.classify_motion(
+            {"kind": "issue", "labels": ["TYPE: SECURITY"]},
+            _policy(security_source="off"),
+        ) == ["backlog"]
+        assert auto_mode.classify_motion(
+            {"kind": "issue", "labels": ["BUG"]},
+            _policy(motion_labels={"bugs": [], "backlog": ["maybe"]}),
+        ) == []
+
+    def test_non_string_labels_are_ignored_without_crashing_or_matching(self):
+        policy = _policy(motion_labels={"bugs": ["bug"], "backlog": ["maybe"]})
+        mixed = [None, 42, {"name": "bug"}, ["bug"], ("bug",)]
+        assert auto_mode.classify_motion({"kind": "issue", "labels": mixed}, policy) == []
+        assert auto_mode.classify_motion(
+            {"kind": "issue", "labels": [None, "BUG"]}, policy
+        ) == ["bugs"]
+        assert auto_mode.classify_motion({"kind": "issue", "labels": "bug"}, policy) == []
+        assert auto_mode.classify_motion({"kind": "issue", "labels": None}, policy) == []
+
+    def test_norm_labels_output_shape_unchanged(self):
+        assert auto_mode._norm_labels(
+            ["Bug", {"name": "TYPE: BUG"}, 7, None, {"name": 3}, {"other": "x"}]
+        ) == ["Bug", "TYPE: BUG"]
+        assert auto_mode._norm_labels("Bug") == []
+        assert auto_mode._norm_labels(None) == []
+        assert auto_mode.classify_motion(
+            {"kind": "issue", "labels": auto_mode._norm_labels([{"name": "TYPE: BUG"}])},
+            _policy(),
+        ) == ["bugs"]
+
+
+class TestRound77Independent:
+    def _candidate(self, labels):
+        return {
+            "kind": "issue",
+            "labels": labels,
+            "item_key": "cogbox:77",
+            "title": "r77indtok cogbox motion",
+        }
+
+    def _motion(self, labels, policy=None):
+        return auto_mode.classify_motion(
+            self._candidate(labels),
+            policy if policy is not None else _policy(),
+        )
+
+    def _cog_policy(self, motion_labels, **overrides):
+        return _policy(motion_labels=motion_labels, **overrides)
+
+    def test_round77_independent_shipped_defaults_case_insensitive(self):
+        policy = _policy()
+        assert self._motion(["Bug"], policy) == ["bugs"]
+        assert self._motion(["TYPE: BUG"], policy) == ["bugs"]
+        assert self._motion(["Type: Security"], policy) == ["security"]
+        assert self._motion(["Dependencies"], policy) == [
+            "backlog",
+            "stack",
+        ]
+        assert self._motion(
+            ["dEpEnDeNcIeS", "tYpE: sEcUrItY", "bUg"], policy
+        ) == ["bugs", "security", "stack"]
+
+    def test_round77_independent_both_case_directions_and_stored_values(self):
+        lower_authored = {
+            "bugs": ["cogbox-bug"],
+            "security": ["cogbox-sec"],
+            "backlog": ["cogbox-backlog"],
+            "stack": ["cogbox-stack"],
+        }
+        lower = self._cog_policy(lower_authored)
+        assert lower["motion_labels"] == lower_authored
+        assert self._motion(["COGBOX-BUG"], lower) == ["bugs"]
+        assert self._motion(["COGBOX-SEC"], lower) == ["security"]
+        assert self._motion(["COGBOX-BACKLOG"], lower) == ["backlog"]
+        assert self._motion(["COGBOX-STACK"], lower) == ["stack"]
+
+        upper_authored = {
+            "bugs": ["COGBOX-BUG"],
+            "security": ["COGBOX-SEC"],
+            "backlog": ["COGBOX-BACKLOG"],
+            "stack": ["COGBOX-STACK"],
+        }
+        upper = self._cog_policy(upper_authored)
+        assert upper["motion_labels"] == upper_authored
+        assert self._motion(["cogbox-bug"], upper) == ["bugs"]
+        assert self._motion(["cogbox-sec"], upper) == ["security"]
+        assert self._motion(["cogbox-backlog"], upper) == ["backlog"]
+        assert self._motion(["cogbox-stack"], upper) == ["stack"]
+
+    def test_round77_independent_mixed_case_labels_match(self):
+        authored = {
+            "bugs": ["CogBox-BuG"],
+            "security": ["cOgBoX-SeC"],
+            "backlog": ["COGBOX-BackLog"],
+            "stack": ["cOgBox-StAcK"],
+        }
+        policy = self._cog_policy(authored)
+        assert self._motion(["COGBOX-bug"], policy) == ["bugs"]
+        assert self._motion(["Cogbox-SEC"], policy) == ["security"]
+        assert self._motion(["cogbox-backLOG"], policy) == ["backlog"]
+        assert self._motion(["COGBOX-stack"], policy) == ["stack"]
+        assert self._motion(
+            ["cogbox-bug", "cogbox-backlog", "cogbox-stack"], policy
+        ) == ["bugs", "stack"]
+
+    def test_round77_independent_nonempty_backlog_case_insensitive(self):
+        policy = self._cog_policy(
+            {
+                "bugs": ["cogbox-bug"],
+                "security": ["cogbox-sec"],
+                "backlog": ["CogBox: Later"],
+                "stack": ["cogbox-stack"],
+            }
+        )
+        assert self._motion(["cogbox: LATER"], policy) == ["backlog"]
+        assert self._motion(["COGBOX: later"], policy) == ["backlog"]
+        assert self._motion(["cogbox: other"], policy) == []
+        assert self._motion(["COGBOX-BUG", "cogbox: later"], policy) == [
+            "bugs"
+        ]
+
+    def test_round77_independent_empty_backlog_matches_non_bug_security(self):
+        policy = self._cog_policy(
+            {
+                "bugs": ["cogbox-bug"],
+                "security": ["cogbox-sec"],
+                "backlog": [],
+                "stack": ["cogbox-stack"],
+            }
+        )
+        assert self._motion(["cogbox-feature"], policy) == ["backlog"]
+        assert self._motion(["COGBOX-STACK"], policy) == [
+            "backlog",
+            "stack",
+        ]
+        assert self._motion(["COGBOX-BUG"], policy) == ["bugs"]
+        assert self._motion(["cogbox-sec"], policy) == ["security"]
+        assert self._motion([], policy) == ["backlog"]
+
+    def test_round77_independent_lookalikes_stay_unmatched(self):
+        policy = self._cog_policy(
+            {
+                "bugs": ["cogbox-bug"],
+                "security": ["cogbox-sec"],
+                "backlog": ["cogbox-backlog"],
+                "stack": ["cogbox-stack"],
+            }
+        )
+        for label in (
+            "Bugfix",
+            "debug",
+            "CogBox: Bugfix",
+            "cogbox-bugfix",
+            "cogbox-sec-ish",
+        ):
+            assert self._motion([label], policy) == [], label
+        default = _policy()
+        assert self._motion(["Bugfix"], default) == ["backlog"]
+        assert self._motion(["debug"], default) == ["backlog"]
+
+    def test_round77_independent_security_source_alerts_unaffected(self):
+        alerts = _policy(security_source="alerts")
+        assert self._motion(["Type: Security"], alerts) == ["backlog"]
+        assert self._motion(["Bug"], alerts) == ["bugs"]
+        assert auto_mode.classify_motion({"kind": "alert"}, alerts) == [
+            "security"
+        ]
+        custom = self._cog_policy(
+            {
+                "bugs": ["cogbox-bug"],
+                "security": ["cogbox-sec"],
+                "backlog": ["cogbox-backlog"],
+                "stack": ["cogbox-stack"],
+            },
+            security_source="alerts",
+        )
+        assert self._motion(["COGBOX-SEC"], custom) == []
+        assert self._motion(["cogbox-bug"], custom) == ["bugs"]
+        assert auto_mode.classify_motion({"kind": "alert"}, custom) == [
+            "security"
+        ]
+
+    def test_round77_independent_non_string_labels_never_match(self):
+        policy = self._cog_policy(
+            {
+                "bugs": ["cogbox-bug"],
+                "security": ["cogbox-sec"],
+                "backlog": ["cogbox-backlog"],
+                "stack": ["cogbox-stack"],
+            }
+        )
+        weird = [None, 17, {"name": "cogbox-bug"}, ["cogbox-bug"], ("cogbox-bug",)]
+        assert self._motion(weird, policy) == []
+        assert self._motion([None, "COGBOX-BUG"], policy) == ["bugs"]
+        assert self._motion("cogbox-bug", policy) == []

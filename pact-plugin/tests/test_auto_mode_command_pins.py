@@ -826,9 +826,9 @@ STEP8_PUBLISH_LITERALS = (
     "A local-only commit is not a reviewed head until it is published.",
 )
 STEP8_RECOVERY_LITERALS = (
-    'when the worktree HEAD is a local commit not yet pushed (it differs from the live PR head), publish it as in step 8, re-run peer-review at the new head, and re-run `check` and `review`; when the live PR head is a commit the worktree lacks, fetch the live PR head as in step 4 (`git fetch origin refs/pull/<n>/head` or the PR\'s head ref); check `git merge-base --is-ancestor HEAD "$live_head"`: when it succeeds (the worktree HEAD is behind the live head; a fast-forward), for a new-PR item keep the job branch checked out and move it to the live head (`git -C "<worktree>" checkout auto-mode/<motion>-<item-slug>`, then `git -C "<worktree>" reset --hard <live_head>`), while for a PR-sourced item check out the detached worktree at the live head (`git -C "<worktree>" checkout --detach <live_head>`), then re-run peer-review\'s review at the live PR head and `check` and `review` again; when it fails (the histories diverged), do not reset --hard or discard local commits — park the item with `--needs owner`, or rebase/cherry-pick the local commits onto the fetched live head and re-run peer-review\'s review at the live PR head and `check` and `review` again',
-    'When the worktree HEAD is a local commit the PR head lacks, publish it as above, re-run peer-review at the new head, and re-run `check` and `review`; when the live PR head is a commit the worktree lacks, fetch the live PR head as in step 4 (`git fetch origin refs/pull/<n>/head` or the PR\'s head ref); check `git merge-base --is-ancestor HEAD "$live_head"`: when it succeeds (the worktree HEAD is behind the live head; a fast-forward), for a new-PR item keep the job branch checked out and move it to the live head (`git -C "<worktree>" checkout auto-mode/<motion>-<item-slug>`, then `git -C "<worktree>" reset --hard <live_head>`), while for a PR-sourced item check out the detached worktree at the live head (`git -C "<worktree>" checkout --detach <live_head>`), then re-run peer-review at the live PR head and `check` and `review` again with the new reviewed head; when it fails (the histories diverged), do not reset --hard or discard local commits — park the item with `--needs owner`, or rebase/cherry-pick the local commits onto the fetched live head and re-run peer-review at the live PR head and `check` and `review` again with the new reviewed head',
-    'publishing first as above: when the worktree HEAD is a local commit not yet on the PR head, push it and re-run peer-review at the new head; when the live PR head is a commit the worktree lacks, fetch the live PR head as in step 4 (`git fetch origin refs/pull/<n>/head` or the PR\'s head ref); check `git merge-base --is-ancestor HEAD "$live_head"`: when it succeeds (the worktree HEAD is behind the live head; a fast-forward), for a new-PR item keep the job branch checked out and move it to the live head (`git -C "<worktree>" checkout auto-mode/<motion>-<item-slug>`, then `git -C "<worktree>" reset --hard <live_head>`), while for a PR-sourced item check out the detached worktree at the live head (`git -C "<worktree>" checkout --detach <live_head>`), then re-run peer-review at the live PR head and publish any commits it makes; when it fails (the histories diverged), do not reset --hard or discard local commits — park the item with `--needs owner`, or rebase/cherry-pick the local commits onto the fetched live head and re-run peer-review at the live PR head and `check` and `review` again',
+    'when the worktree HEAD is a local commit not yet pushed (it differs from the live PR head), publish it as in step 8, re-run peer-review at the new head, and re-run `check` and `review`; when the live PR head is a commit the worktree lacks, fetch the live PR head as in step 4 (`git fetch origin refs/pull/<n>/head` or the PR\'s head ref); read the live PR head (`live_head=$(gh pr view <n> --json headRefOid --jq .headRefOid)`) and check `git merge-base --is-ancestor HEAD "$live_head"`: when it succeeds (the worktree HEAD is behind the live head; a fast-forward), for a new-PR item keep the job branch checked out and move it to the live head (`git -C "<worktree>" checkout auto-mode/<motion>-<item-slug>`, then `git -C "<worktree>" reset --hard <live_head>`), while for a PR-sourced item check out the detached worktree at the live head (`git -C "<worktree>" checkout --detach <live_head>`), then re-run peer-review\'s review at the live PR head and `check` and `review` again; when it fails (the histories diverged), do not reset --hard or discard local commits — park the item with `--needs owner`, or rebase/cherry-pick the local commits onto the fetched live head and re-run peer-review\'s review at the live PR head and `check` and `review` again',
+    'When the worktree HEAD is a local commit the PR head lacks, publish it as above, re-run peer-review at the new head, and re-run `check` and `review`; when the live PR head is a commit the worktree lacks, fetch the live PR head as in step 4 (`git fetch origin refs/pull/<n>/head` or the PR\'s head ref); read the live PR head (`live_head=$(gh pr view <n> --json headRefOid --jq .headRefOid)`) and check `git merge-base --is-ancestor HEAD "$live_head"`: when it succeeds (the worktree HEAD is behind the live head; a fast-forward), for a new-PR item keep the job branch checked out and move it to the live head (`git -C "<worktree>" checkout auto-mode/<motion>-<item-slug>`, then `git -C "<worktree>" reset --hard <live_head>`), while for a PR-sourced item check out the detached worktree at the live head (`git -C "<worktree>" checkout --detach <live_head>`), then re-run peer-review at the live PR head and `check` and `review` again with the new reviewed head; when it fails (the histories diverged), do not reset --hard or discard local commits — park the item with `--needs owner`, or rebase/cherry-pick the local commits onto the fetched live head and re-run peer-review at the live PR head and `check` and `review` again with the new reviewed head',
+    'publishing first as above: when the worktree HEAD is a local commit not yet on the PR head, push it and re-run peer-review at the new head; when the live PR head is a commit the worktree lacks, fetch the live PR head as in step 4 (`git fetch origin refs/pull/<n>/head` or the PR\'s head ref); read the live PR head (`live_head=$(gh pr view <n> --json headRefOid --jq .headRefOid)`) and check `git merge-base --is-ancestor HEAD "$live_head"`: when it succeeds (the worktree HEAD is behind the live head; a fast-forward), for a new-PR item keep the job branch checked out and move it to the live head (`git -C "<worktree>" checkout auto-mode/<motion>-<item-slug>`, then `git -C "<worktree>" reset --hard <live_head>`), while for a PR-sourced item check out the detached worktree at the live head (`git -C "<worktree>" checkout --detach <live_head>`), then re-run peer-review at the live PR head and publish any commits it makes; when it fails (the histories diverged), do not reset --hard or discard local commits — park the item with `--needs owner`, or rebase/cherry-pick the local commits onto the fetched live head and re-run peer-review at the live PR head and `check` and `review` again',
     'If the worktree HEAD is ahead of the live PR head (a local unpublished commit), publish it as in step 8, re-run peer-review at the new head, then `check` and `review`',
 )
 
@@ -1988,7 +1988,6 @@ ROUND19_ANCESTRY_LITERALS = (
     'When the worktree HEAD differs from the live PR head, establish the ancestry direction before pushing: read the live PR head (`live_head=$(gh pr view <n> --json headRefOid --jq .headRefOid)`) and run `git merge-base --is-ancestor "$live_head" HEAD`.',
     'When that check fails (non-zero: the worktree lacks the live PR head, or the histories diverged), do not push; fetch the live PR head as in step 4 (`git fetch origin refs/pull/<n>/head` or the PR\'s head ref); run `git merge-base --is-ancestor HEAD "$live_head"`: when it succeeds (the worktree HEAD is behind the live head; a fast-forward), for a new-PR item keep the job branch checked out and move it to the live head (`git -C "<worktree>" checkout auto-mode/<motion>-<item-slug>`, then `git -C "<worktree>" reset --hard <live_head>`), while for a PR-sourced item check out the detached worktree at the live head (`git -C "<worktree>" checkout --detach <live_head>`), then re-run peer-review at the live PR head and `check` and `review` again with the new reviewed head; when it fails (the histories diverged), do not reset --hard or discard local commits — park the item with `--needs owner`, or rebase/cherry-pick the local commits onto the fetched live head and re-run peer-review at the live PR head and `check` and `review` again with the new reviewed head.',
     'Only when `git merge-base --is-ancestor "$live_head" HEAD` succeeds — the worktree HEAD is ahead of the live PR head, from local commits made during review — does the publish apply:',
-    'live_head=$(gh pr view <n> --json headRefOid --jq .headRefOid)',
 )
 ROUND19_REFSPEC_LITERALS = (
     "default_branch=$(gh repo view --json defaultBranchRef --jq .defaultBranchRef.name)",
@@ -2189,9 +2188,9 @@ ROUND29_LEASE_RELEASE_LITERALS = (
     "- Any other argument, or a usage error (exit 2) — report the `detail`, release the lease with `end --token <t>` when one is held, and stop.",
     "- exit 2 — command-line misuse; `error: \"usage\"` and `detail`: report them, release the lease with `end --token <t>` when one is held, and stop.",
 )
-ROUND29_RESUME_FETCH_CHECKOUT_LITERAL = '- `reviewed` — continue at step 8 from the publish step, then `check`; the recorded `head_sha` is the reviewed head (the live PR head recorded at the last review) and `<reviewed-base>` is the job\'s recorded `base_sha` (not a fresh read of the live base tip). If the worktree HEAD is ahead of the live PR head (a local unpublished commit), publish it as in step 8, re-run peer-review at the new head, then `check` and `review`, then record the new reviewed head and base with `job --stage reviewed --pr <n> --head <reviewed-head> --base <reviewed-base> --review-doc=\'<path>\'`. When `review` must be re-run after a moved head or base: push a local unpublished worktree HEAD first, re-run peer-review at the new head, and re-run `check` and `review`; when the live PR head is a commit the worktree lacks, fetch the live PR head as in step 4 (`git fetch origin refs/pull/<n>/head` or the PR\'s head ref); check `git merge-base --is-ancestor HEAD "$live_head"`: when it succeeds (the worktree HEAD is behind the live head; a fast-forward), for a new-PR item keep the job branch checked out and move it to the live head (`git -C "<worktree>" checkout auto-mode/<motion>-<item-slug>`, then `git -C "<worktree>" reset --hard <live_head>`), while for a PR-sourced item check out the detached worktree at the live head (`git -C "<worktree>" checkout --detach <live_head>`), then re-run peer-review at the live PR head (publishing any commits it makes); when it fails (the histories diverged), do not reset --hard or discard local commits — park the item with `--needs owner`, or rebase/cherry-pick the local commits onto the fetched live head and re-run peer-review at the live PR head and `check` and `review` again; when the base moved — including when the job\'s recorded `base_sha` differs from the live base tip — treat it as `moved_base`: capture the new base tip as `<reviewed-base>`, re-run peer-review against the new base tip, record the job again with `--stage reviewed --pr <n> --head <reviewed-head> --base <reviewed-base> --review-doc=\'<path>\'`, then re-run `check` and `review` passing `--base <reviewed-base>`; reuse the review-doc path from the job\'s `review_doc` field unless peer-review writes a new document, and record the review again with `job --stage reviewed --pr <n> --head <reviewed-head> --base <reviewed-base> --review-doc=\'<path>\'`. Every reviewed-stage `job` record in this bullet omits `--opens-pr` and `--branch` (it updates the existing job and keeps its recorded `opens_pr`: true for a new-PR job, false for a PR-sourced job).'
+ROUND29_RESUME_FETCH_CHECKOUT_LITERAL = '- `reviewed` — continue at step 8 from the publish step, then `check`; the recorded `head_sha` is the reviewed head (the live PR head recorded at the last review) and `<reviewed-base>` is the job\'s recorded `base_sha` (not a fresh read of the live base tip). If the worktree HEAD is ahead of the live PR head (a local unpublished commit), publish it as in step 8, re-run peer-review at the new head, then `check` and `review`, then record the new reviewed head and base with `job --stage reviewed --pr <n> --head <reviewed-head> --base <reviewed-base> --review-doc=\'<path>\'`. When `review` must be re-run after a moved head or base: push a local unpublished worktree HEAD first, re-run peer-review at the new head, and re-run `check` and `review`; when the live PR head is a commit the worktree lacks, fetch the live PR head as in step 4 (`git fetch origin refs/pull/<n>/head` or the PR\'s head ref); read the live PR head (`live_head=$(gh pr view <n> --json headRefOid --jq .headRefOid)`) and check `git merge-base --is-ancestor HEAD "$live_head"`: when it succeeds (the worktree HEAD is behind the live head; a fast-forward), for a new-PR item keep the job branch checked out and move it to the live head (`git -C "<worktree>" checkout auto-mode/<motion>-<item-slug>`, then `git -C "<worktree>" reset --hard <live_head>`), while for a PR-sourced item check out the detached worktree at the live head (`git -C "<worktree>" checkout --detach <live_head>`), then re-run peer-review at the live PR head (publishing any commits it makes); when it fails (the histories diverged), do not reset --hard or discard local commits — park the item with `--needs owner`, or rebase/cherry-pick the local commits onto the fetched live head and re-run peer-review at the live PR head and `check` and `review` again; when the base moved — including when the job\'s recorded `base_sha` differs from the live base tip — treat it as `moved_base`: capture the new base tip as `<reviewed-base>`, re-run peer-review against the new base tip, record the job again with `--stage reviewed --pr <n> --head <reviewed-head> --base <reviewed-base> --review-doc=\'<path>\'`, then re-run `check` and `review` passing `--base <reviewed-base>`; reuse the review-doc path from the job\'s `review_doc` field unless peer-review writes a new document, and record the review again with `job --stage reviewed --pr <n> --head <reviewed-head> --base <reviewed-base> --review-doc=\'<path>\'`. Every reviewed-stage `job` record in this bullet omits `--opens-pr` and `--branch` (it updates the existing job and keeps its recorded `opens_pr`: true for a new-PR job, false for a PR-sourced job).'
 ROUND29_LEASE_RELEASE_CLAUSE = "release the lease with `end --token <t>` when one is held"
-ROUND29_FETCH_CHECKOUT_CLAUSE = 'fetch the live PR head as in step 4 (`git fetch origin refs/pull/<n>/head` or the PR\'s head ref); check `git merge-base --is-ancestor HEAD "$live_head"`: when it succeeds (the worktree HEAD is behind the live head; a fast-forward), for a new-PR item keep the job branch checked out and move it to the live head (`git -C "<worktree>" checkout auto-mode/<motion>-<item-slug>`, then `git -C "<worktree>" reset --hard <live_head>`), while for a PR-sourced item check out the detached worktree at the live head (`git -C "<worktree>" checkout --detach <live_head>`)'
+ROUND29_FETCH_CHECKOUT_CLAUSE = 'fetch the live PR head as in step 4 (`git fetch origin refs/pull/<n>/head` or the PR\'s head ref); read the live PR head (`live_head=$(gh pr view <n> --json headRefOid --jq .headRefOid)`) and check `git merge-base --is-ancestor HEAD "$live_head"`: when it succeeds (the worktree HEAD is behind the live head; a fast-forward), for a new-PR item keep the job branch checked out and move it to the live head (`git -C "<worktree>" checkout auto-mode/<motion>-<item-slug>`, then `git -C "<worktree>" reset --hard <live_head>`), while for a PR-sourced item check out the detached worktree at the live head (`git -C "<worktree>" checkout --detach <live_head>`)'
 ROUND29_FETCH_CHECKOUT_CLAUSE_RUN = 'fetch the live PR head as in step 4 (`git fetch origin refs/pull/<n>/head` or the PR\'s head ref); run `git merge-base --is-ancestor HEAD "$live_head"`: when it succeeds (the worktree HEAD is behind the live head; a fast-forward), for a new-PR item keep the job branch checked out and move it to the live head (`git -C "<worktree>" checkout auto-mode/<motion>-<item-slug>`, then `git -C "<worktree>" reset --hard <live_head>`), while for a PR-sourced item check out the detached worktree at the live head (`git -C "<worktree>" checkout --detach <live_head>`)'
 ROUND29_FETCH_CLAUSE = "fetch the live PR head as in step 4 (`git fetch origin refs/pull/<n>/head` or the PR's head ref)"
 ROUND29_NEW_PR_RECOVERY_CLAUSE = "for a new-PR item keep the job branch checked out and move it to the live head (`git -C \"<worktree>\" checkout auto-mode/<motion>-<item-slug>`, then `git -C \"<worktree>\" reset --hard <live_head>`)"
@@ -2231,8 +2230,8 @@ def _round29_fetch_checkout_violations(text: str) -> list[str]:
     problems: list[str] = []
     if text.count(ROUND29_RESUME_FETCH_CHECKOUT_LITERAL) != 1:
         problems.append("resume reviewed fetch/checkout line missing or repeated")
-    if text.count(ROUND29_FETCH_CHECKOUT_CLAUSE) != 5:
-        problems.append("fetch/checkout clause count is not 5")
+    if text.count(ROUND29_FETCH_CHECKOUT_CLAUSE) != 4:
+        problems.append("fetch/checkout clause count is not 4")
     if text.count(ROUND29_FETCH_CHECKOUT_CLAUSE_RUN) != 1:
         problems.append("fetch/checkout run clause count is not 1")
     for marker in ROUND29_FETCH_CHECKOUT_LINE_MARKERS:
@@ -4615,7 +4614,7 @@ ROUND75_PR_ATTACH_LITERAL = (
     "`--pr cannot be recorded on a job that did not record --opens-pr at "
     "creation` (checked after the read-only policy and lease checks and the "
     "existing-job scan, before the lease-record write, any open-PR fetch or "
-    "cap check, and re-checked under the lock before the lease-record write; "
+    "cap check, and re-checked under the lock before the job row and state write; "
     "jobs whose `item_key` starts `pr:` are exempt, so a flagless `pr:N` job "
     "can record `--pr N` on update, flagless non-PR jobs still exit 2 `usage` "
     "with that detail, flagless job creation stays valid, and jobs created "
@@ -4702,7 +4701,7 @@ ROUND76_UV_GROUP_TABLE_LITERAL = (
     "`table` fields in group-table entries fail closed as `unclassified`"
 )
 ROUND76_PR_ATTACH_RECHECK_LITERAL = (
-    "and re-checked under the lock before the lease-record write"
+    "and re-checked under the lock before the job row and state write"
 )
 ROUND76_PR_ITEM_EXEMPT_LITERAL = (
     "jobs whose `item_key` starts `pr:` are exempt, so a flagless `pr:N` job "
@@ -4774,4 +4773,125 @@ class TestRound76ChangelogPins:
         assert any(
             "old R76 CHANGELOG literal present" in problem
             for problem in _round76_changelog_violations(mutated)
+        )
+
+
+
+ROUND77_LIVE_HEAD_ASSIGNMENT = (
+    "live_head=$(gh pr view <n> --json headRefOid --jq .headRefOid)"
+)
+ROUND77_RECOVERY_LINE_MARKERS = (
+    "`review --head` exit 1 with `moved_head` or `moved_base` writes no receipt",
+    "review --token <t> --pr <n> --head <reviewed-head> --base <reviewed-base> --verdict",
+    "`deny` whose `reasons` include `moved_head` or `moved_base`",
+    "- `reviewed` — continue at step 8 from the publish step",
+)
+
+
+def _round77_live_head_violations(text: str) -> list[str]:
+    problems: list[str] = []
+    for marker in ROUND77_RECOVERY_LINE_MARKERS:
+        line = _line_containing(text, marker)
+        count = line.count(ROUND77_LIVE_HEAD_ASSIGNMENT)
+        if count != 1:
+            problems.append(
+                "recovery line live_head assignment count is not 1: "
+                f"{marker!r} ({count})"
+            )
+    total = text.count(ROUND77_LIVE_HEAD_ASSIGNMENT)
+    if total != 5:
+        problems.append(f"command live_head assignment total is not 5: {total}")
+    return problems
+
+
+class TestRound77CommandPins:
+    def test_inline_live_head_assignment_on_recovery_lines_is_pinned(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        assert _round77_live_head_violations(text) == []
+
+    @pytest.mark.parametrize("marker", ROUND77_RECOVERY_LINE_MARKERS)
+    def test_removing_inline_live_head_assignment_reds(self, marker):
+        text = COMMAND.read_text(encoding="utf-8")
+        line = _line_containing(text, marker)
+        mutated_line = line.replace(ROUND77_LIVE_HEAD_ASSIGNMENT, "", 1)
+        assert mutated_line != line
+        mutated = text.replace(line, mutated_line, 1)
+        assert mutated != text
+        assert _round77_live_head_violations(mutated)
+
+    def test_duplicating_inline_live_head_assignment_reds(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        line = _line_containing(text, ROUND77_RECOVERY_LINE_MARKERS[0])
+        mutated_line = line.replace(
+            ROUND77_LIVE_HEAD_ASSIGNMENT,
+            ROUND77_LIVE_HEAD_ASSIGNMENT + " " + ROUND77_LIVE_HEAD_ASSIGNMENT,
+            1,
+        )
+        assert mutated_line != line
+        mutated = text.replace(line, mutated_line, 1)
+        assert mutated != text
+        assert any(
+            "not 1" in problem
+            for problem in _round77_live_head_violations(mutated)
+        )
+
+
+ROUND77_MOTION_LABEL_LITERAL = (
+    "Issue label matching for motion selection is case-insensitive: observed "
+    "issue labels and policy `motion_labels` values are casefolded for "
+    "`bugs`, `security`, `backlog` and `stack`, while stored policy values "
+    "stay as authored and non-string labels never match."
+)
+ROUND77_PR_ATTACH_RECHECK_LITERAL = (
+    "and re-checked under the lock before the job row and state write"
+)
+ROUND77_PR_ATTACH_OLD_LITERAL = (
+    "and re-checked under the lock before the lease-record write"
+)
+ROUND77_CHANGELOG_CLAIMS = (
+    ROUND77_MOTION_LABEL_LITERAL,
+    ROUND77_PR_ATTACH_RECHECK_LITERAL,
+)
+ROUND77_OLD_CHANGELOG_LITERALS = (
+    ROUND77_PR_ATTACH_OLD_LITERAL,
+)
+
+
+def _round77_changelog_violations(text: str) -> list[str]:
+    problems = [
+        f"R77 CHANGELOG claim missing or repeated: {literal}"
+        for literal in ROUND77_CHANGELOG_CLAIMS
+        if text.count(literal) != 1
+    ]
+    problems.extend(
+        f"old R77 CHANGELOG literal present: {literal}"
+        for literal in ROUND77_OLD_CHANGELOG_LITERALS
+        if literal in text
+    )
+    return problems
+
+
+class TestRound77ChangelogPins:
+    def test_round77_changelog_claims_are_pinned(self):
+        changelog = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+        assert _round77_changelog_violations(changelog) == []
+
+    @pytest.mark.parametrize("literal", ROUND77_CHANGELOG_CLAIMS)
+    def test_deleting_round77_changelog_claim_reds(self, literal):
+        changelog = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+        mutated = changelog.replace(literal, "", 1)
+        assert mutated != changelog
+        assert any(
+            literal in problem
+            for problem in _round77_changelog_violations(mutated)
+        )
+
+    @pytest.mark.parametrize("old", ROUND77_OLD_CHANGELOG_LITERALS)
+    def test_restoring_old_round77_changelog_literal_reds(self, old):
+        changelog = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+        mutated = changelog + "\n" + old + "\n"
+        assert mutated != changelog
+        assert any(
+            "old R77 CHANGELOG literal present" in problem
+            for problem in _round77_changelog_violations(mutated)
         )
