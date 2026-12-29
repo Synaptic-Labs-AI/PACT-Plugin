@@ -6,8 +6,12 @@ Summary: The cloud roster: an append-only record, written by hooks on the
          format, record validation, the append, and the fold that reads it.
 Used by: dispatch_gate.py (writes `intent` and `foreign`), roster_writer.py (writes `bind`
          and `confirm`), shared/actor_identity.py (reads a name for an
-         agent_id: R1) and shared/intentional_wait.py (reads the types an owner
-         name was spawned with: R2). Design: docs/architecture/cloud-roster.md.
+         agent_id: R1), shared/intentional_wait.py and
+         shared/dispatch_helpers.py (read the types an owner name was spawned
+         with: R2), shared/turn_end_gate.py (matches an agent's meta.json to a
+         lead spawn), shared/pact_context.py (is the cloud team in use), and
+         task_claim_gate.py, file_tracker.py and validate_handoff.py (only
+         `applies`). Design: docs/architecture/cloud-roster.md.
 
 WHY. A cloud session has no team config, so a teammate's NAME exists only in
 its platform meta.json, which the teammate's own OS user can rewrite or
@@ -53,7 +57,7 @@ FOLD (pure, in `load_roster`):
   7. `foreign` records never attach to anything; they only appear in the
      ordered spawn events the type join reads.
 
-WHAT A BINDING IS WORTH (enforced by the readers, shared/actor_identity.py):
+WHAT A BINDING IS WORTH FOR A NAME (enforced by shared/actor_identity.py):
 a CONFIRMED binding (the lead's PostToolUse pairing) names the agent even
 when its meta.json is gone; a bind-only binding (SubagentStart) names it only
 when meta.json carries the same name. A ROSTER NAME IS CLAIMABLE ONLY
@@ -87,7 +91,13 @@ meta.json consistently". ACCEPTED RESIDUALS (user decision Q1, design §7):
     orphan. While it is still the latest event and under 10 minutes old, it
     can take the bind of an UNNAMED same-type lead spawn (which records no
     intent of its own); that bind-only binding names nobody, because the
-    unnamed agent's meta.json carries no matching name.
+    unnamed agent's meta.json carries no matching name. That agent can take
+    the orphan's name by writing it into its own meta.json. The name then
+    also decides whose turn end it is, whether it gets the launch advice,
+    and the label on its edits. Two uses need no name: once such a bind
+    attaches the orphan, its name counts as a running specialist, and an
+    agent whose meta.json copies the orphan's tool_use_id, name and type
+    skips the prose HANDOFF check at turn end.
     There is no expiry: nothing distinguishes a denied spawn from a
     foreground agent still running before its first handback (its confirm
     arrives only then);

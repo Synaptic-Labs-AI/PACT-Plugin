@@ -13,9 +13,9 @@ next steps) in their transcript text. Agent Teams teammates, in-process or
 cloud, are excluded from that check on purpose: a teammate's HANDOFF is its
 task metadata, which the task gates validate, and its turn ends are ordinary
 idles, so a prose check would refuse every idle. Teammates get only the
-background-work check. The session agent's own type is excluded too, in every
-session: SubagentStop frames of that type, for runs nobody dispatched, were
-seen in the cloud.
+background-work check. In a cloud session the session agent's own type is
+excluded too: SubagentStop frames of that type, for runs nobody dispatched,
+were seen there.
 
 Note: Task protocol compliance (status, metadata) is NOT validated here.
 Task state may still be in flux at SubagentStop time (agents self-manage
@@ -291,6 +291,21 @@ def _is_teammate_frame(input_data: dict) -> bool:
         return False
 
 
+def _is_cloud_session_agent_frame(input_data: dict) -> bool:
+    """True iff this SubagentStop carries the session agent's own type and the
+    team is a cloud team (no config). Any error yields False, which keeps the
+    check."""
+    if not pact_context.is_lead(input_data):
+        return False
+    try:
+        from shared import cloud_roster
+
+        pact_context.init(input_data)
+        return cloud_roster.applies(pact_context.get_team_name())
+    except Exception:
+        return False
+
+
 def _handoff_refusals(agent_type: str, transcript: str) -> tuple:
     """(refusal texts, refusal classes) for a PACT agent's closing message."""
     refusals = []
@@ -365,7 +380,7 @@ def main():
         # changes the output: for a frame the prose check would otherwise see.
         if (
             is_pact_agent(agent_type)
-            and not pact_context.is_lead(input_data)
+            and not _is_cloud_session_agent_frame(input_data)
             and not _is_teammate_frame(input_data)
         ):
             refusals, refusal_classes = _handoff_refusals(agent_type, transcript)

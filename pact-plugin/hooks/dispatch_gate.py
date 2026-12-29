@@ -509,8 +509,10 @@ def evaluate_dispatch(
                 "name_not_unique")
 
     # ⑧ Task assignment — TaskCreate must precede Agent spawn so the
-    # teammate has work on arrival (resolved via the SSOT session team).
-    if not has_task_assigned(session_team, name):
+    # teammate has work on arrival. The task folder can have another name than
+    # the session team.
+    task_store = resolve_task_dir()
+    if not has_task_assigned(task_store.name if task_store else session_team, name):
         return ("DENY",
                 f"PACT dispatch_gate: no Task assigned to owner={name!r} "
                 f"in team {session_team!r}. Create Task A (teachback) + "

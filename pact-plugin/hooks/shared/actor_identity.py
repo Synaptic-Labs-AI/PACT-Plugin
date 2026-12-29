@@ -204,6 +204,8 @@ def resolve_actor(input_data: Any, team_name: str) -> ActorIdentity:
 
 def roster_backed_name(input_data: Any, team_name: str) -> str:
     """The frame's teammate name when the cloud roster backs it, else "". Never raises."""
+    if not cloud_roster.applies(team_name):
+        return ""  # local: skip resolve_actor's scan of the agent definition files
     actor = resolve_actor(input_data, team_name)
     return (actor.name or "") if actor.source in ROSTER_BACKED_SOURCES else ""
 

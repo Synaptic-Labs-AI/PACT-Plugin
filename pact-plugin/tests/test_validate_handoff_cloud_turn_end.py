@@ -7,8 +7,9 @@ Used by: the pact-plugin test suite.
 
 Two questions are kept apart. PROSE: may this frame skip the prose check? The
 roster naming the agent is enough, and so is metadata whose toolUseId, name and
-type all match one lead spawn. ROLE: whose turn end is it? Only the roster
-answers that, because the answer decides which jobs are charged to whom.
+type all match one lead spawn that is not confirmed for another agent. ROLE:
+whose turn end is it? Only the roster answers that, because the answer decides
+which jobs are charged to whom.
 
 The proof is the process tests: the real hook against files written where
 production writes them. The in-process cells at the end only say which function
@@ -18,6 +19,7 @@ The frame and metadata shape is fixtures/cloud_turn_end_frames.py's, taken from 
 captured cloud session.
 """
 
+import json
 from dataclasses import dataclass, field
 
 import pytest
@@ -87,6 +89,7 @@ def _meta(name: "str | None" = NAME, tool_use_id=OWN_SPAWN, **fields):
 TEAMMATE = (True, True)  # skips_prose, is_teammate
 JOINED = (True, False)  # known to be a teammate, but not which one
 SIBLING_BOUND = [_spawn(), _bind(agent_id=OTHER_AGENT)]
+SIBLING_CONFIRMED = [*SIBLING_BOUND, roster.confirm(OWN_SPAWN, OTHER_AGENT, TYPE)]
 
 # The turn end of ONE agent (AGENT). Every checked cell differs from a skipping
 # one in a single input, so it cannot pass for an unrelated reason.
@@ -113,6 +116,15 @@ CELLS = {
     "15-roster-unreadable": Cell([], _meta(), raw_lines=("not json",)),
     "16-team-config-present": Cell(
         [_spawn(), _bind(), _confirm()], _meta(), has_config=True),
+    # The metadata names a spawn that the roster gives to another agent. A binding
+    # joins by type and can be wrong; a confirmation comes from the lead's own call.
+    "17-its-spawn-bound-to-another": Cell(SIBLING_BOUND, _meta(), *JOINED),
+    "18-its-spawn-confirmed-for-another": Cell(SIBLING_CONFIRMED, _meta()),
+    # Cell 05 with the PACT: prefix on one side only.
+    "19-unbound-namespaced-spawn-type": Cell(
+        [roster.intent(OWN_SPAWN, NAME, NAMESPACED)], _meta(), *JOINED),
+    "20-unbound-namespaced-frame-type": Cell(
+        [_spawn()], _meta(), *JOINED, frame_type=NAMESPACED),
     # Cell 05 with one field of the spawn match broken in each.
     "join-control-spawn-depth": Cell([_spawn()], _meta(spawnDepth=2)),
     "join-control-frame-type": Cell([_spawn()], _meta(), frame_type="pact-frontend-coder"),
@@ -184,11 +196,30 @@ def test_only_a_roster_backed_name_gives_the_teammate_role(tmp_path, cell):
     ]
 
 
+def test_an_id_of_another_shape_is_not_matched_to_a_spawn(tmp_path):
+    """Cell 05 for an agent_id that no roster record can hold."""
+    world = _world(tmp_path, CELLS[UNBOUND])
+    agent_id = f"a{NAME}-0123456789abcdef"
+    cloud.write_metadata(world.config, LEAD_SID, agent_id, _meta())
+    frame = cloud.subagent_stop(
+        world.config, LEAD_SID, agent_id, TYPE, last_assistant_message=POOR_CLOSING)
+    out = only_decision(run(world, frame))
+
+    assert out.get("decision") == "block" and PROSE_REFUSAL in out["reason"], out
+
+
 @pytest.mark.parametrize("agent_type", [LEAD_TYPE, "pact-orchestrator"])
-def test_the_orchestrators_own_type_gets_no_prose_check(tmp_path, agent_type):
+@pytest.mark.parametrize("has_config", [False, True], ids=["cloud", "local"])
+def test_the_orchestrators_own_type_skips_the_prose_check_only_in_the_cloud(
+        tmp_path, has_config, agent_type):
     # No roster and no metadata, so nothing but the type can exempt the frame.
-    world = _world(tmp_path, Cell(None))
-    assert only_decision(run(world, _stop(world, agent_type))) == SUPPRESS
+    world = _world(tmp_path, Cell(None, has_config=has_config))
+    out = only_decision(run(world, _stop(world, agent_type)))
+
+    if has_config:
+        assert out.get("decision") == "block" and PROSE_REFUSAL in out["reason"], out
+    else:
+        assert out == SUPPRESS
 
 
 def test_a_stop_without_a_closing_text_is_accepted(tmp_path):
@@ -217,10 +248,12 @@ def test_a_teammate_is_blocked_over_its_own_unflagged_job(tmp_path):
     assert world.told(LEAD_SID) == ["bown1"]
 
 
-def test_a_wait_on_the_teammates_own_task_covers_its_job(tmp_path):
+@pytest.mark.parametrize("task_folder", [TEAM, LEAD_SID], ids=["team-name", "session-id"])
+def test_a_wait_on_the_teammates_own_task_covers_its_job(tmp_path, task_folder):
     world = _world(tmp_path, CELLS[BOUND])
     _launch(world, "bown1")
     world.add_task(7, NAME, wait=valid_wait())
+    (world.config / "tasks" / TEAM).rename(world.config / "tasks" / task_folder)
     out = only_decision(run(world, _stop(world, closing=GOOD_HANDOFF, jobs=[job("bown1")])))
 
     assert out == SUPPRESS
@@ -347,6 +380,26 @@ def test_only_a_teammate_gets_the_launch_advisory(tmp_path, name, advised):
     out = output(world.run(frame, script=HOOKS_DIR / "wait_filler_gate.py")) or {}
 
     assert ("additionalContext" in out.get("hookSpecificOutput", {})) is advised, out
+
+
+@pytest.mark.parametrize("name, opening", [
+    (BOUND, "As a teammate,"),
+    ("09-unnamed-no-roster-row", "As an Agent-tool subagent,"),
+], ids=["teammate", "unnamed"])
+def test_the_filler_wait_advice_fits_the_agent(tmp_path, name, opening):
+    """The advice comes with the later denials, and the task folder has another name."""
+    world = _world(tmp_path, CELLS[name])
+    (world.config / "tasks" / TEAM).rename(world.config / "tasks" / LEAD_SID)
+    frame = {
+        "hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "true"},
+        "session_id": LEAD_SID, "agent_id": AGENT, "agent_type": TYPE, "cwd": str(world.project),
+        "transcript_path": cloud.lead_transcript(world.config, LEAD_SID),
+    }
+    for _ in range(4):
+        proc = world.run(frame, script=HOOKS_DIR / "wait_filler_gate.py")
+    reason = json.loads(proc.stdout)["hookSpecificOutput"]["permissionDecisionReason"]
+
+    assert proc.returncode == 2 and opening in reason, reason
 
 
 # --------------------------------------------------------------------------

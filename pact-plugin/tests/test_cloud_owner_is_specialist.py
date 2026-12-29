@@ -56,10 +56,14 @@ def world(tmp_path, monkeypatch):
     dispatch_helpers._specialist_registry.cache_clear()
 
 
-def _spawned(world: World, *spawns) -> None:
-    roster.write_roster(world.config, TEAM, [
-        roster.intent(roster.tool_use_id(n), name, agent_type)
-        for n, (name, agent_type) in enumerate(spawns, 1)])
+def _spawned(world: World, *spawns, refused=()) -> None:
+    """Spawns that each started an agent, then spawns that were refused."""
+    records = []
+    for n, (name, agent_type) in enumerate([*spawns, *refused], 1):
+        records.append(roster.intent(roster.tool_use_id(n), name, agent_type))
+        if n <= len(spawns):
+            records.append(roster.confirm(roster.tool_use_id(n), roster.agent_id(n), agent_type))
+    roster.write_roster(world.config, TEAM, records)
 
 
 def _the_team(world: World) -> None:
@@ -98,6 +102,35 @@ def test_an_unknown_name_and_a_missing_roster_are_not_specialists(world):
     assert is_pact_specialist_owner(CODER, TEAM) is False
     _spawned(world, (CODER, TYPE))
     assert is_pact_specialist_owner("someone-else", TEAM) is False
+
+
+@pytest.mark.parametrize("started, refused, specialist", [
+    ([], [TYPE], False),
+    ([TYPE], [TYPE], True),
+    ([TYPE], ["general-purpose"], False),
+], ids=["refused-only", "started-then-refused", "refused-with-another-type"])
+def test_a_refused_spawn_alone_makes_no_specialist(world, started, refused, specialist):
+    _spawned(world, *[(CODER, t) for t in started], refused=[(CODER, t) for t in refused])
+    assert is_pact_specialist_owner(CODER, TEAM) is specialist
+
+
+def test_of_two_overlapping_spawns_the_unbound_one_is_no_specialist_until_confirmed(world):
+    """Both spawns are asked for before either starts: the first start binds to
+    the second spawn, so the first name has no agent until the lead's confirm."""
+    first, second = roster.tool_use_id(1), roster.tool_use_id(2)
+    records = [roster.intent(first, CODER, TYPE), roster.intent(second, "coder2", TYPE)]
+    roster.write_roster(world.config, TEAM, records)
+    for agent in (roster.agent_id(1), roster.agent_id(2)):
+        world.run({**roster.subagent_start_frame(world.config, agent, TYPE),
+                   "session_id": LEAD_SID, "cwd": str(world.project)},
+                  script=HOOKS_DIR / "roster_writer.py")
+    assert [r["tu"] for r in roster.read_roster(world.config, TEAM) if r["k"] == "bind"] == [second]
+    assert is_pact_specialist_owner(CODER, TEAM) is False
+    assert is_pact_specialist_owner("coder2", TEAM) is True
+
+    roster.write_roster(world.config, TEAM, [
+        *records, roster.confirm(first, roster.agent_id(1), TYPE)])
+    assert is_pact_specialist_owner(CODER, TEAM) is True
 
 
 @pytest.mark.parametrize("agent_type, specialist", [(TYPE, False), (NAMESPACED, True)])

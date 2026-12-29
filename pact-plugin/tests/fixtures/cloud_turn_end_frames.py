@@ -4,10 +4,11 @@ Summary: The SubagentStop frame and the subagent metadata file of an agent in
          a cloud session, whose team has no config.json.
 Used by: tests/test_validate_handoff_cloud_turn_end.py.
 
-SUBAGENT_STOP, METADATA and the entries of background_tasks have the key sets of
-a captured session (Claude Code 2.1.358, entrypoint `remote`). The frame and the
-metadata are those of a pact-preparer's first stop, at its teachback gate. Every
-value that names a session, path, model or id is synthetic.
+SUBAGENT_STOP and METADATA have the key sets of a captured session (Claude Code
+2.1.358, entrypoint `remote`): those of a pact-preparer's first stop, at its
+teachback gate, as issue #1777 shows them. The issue leaves out the closing text,
+and its background_tasks list is empty, so it does not show the shape of the
+entries here. Every value that names a session, path, model or id is synthetic.
 """
 
 import json

@@ -49,7 +49,7 @@ from .actor_identity import roster_backed_name
 from .subagent_meta import META_MAX_BYTES, subagent_launcher_id, subagent_metadata  # noqa: F401  # re-export: moved to subagent_meta
 from .paths import get_claude_config_dir
 from .session_journal import append_event_checked, make_event
-from .task_utils import iter_team_task_jsons
+from .task_utils import iter_team_task_jsons, resolve_task_dir
 # Re-exported: the watcher command shape lives beside the arm-command
 # builder, so the producer and this consumer cannot drift apart.
 from .wait_target import is_holder_wait_command, is_wait_watcher_command  # noqa: F401
@@ -318,8 +318,11 @@ def is_teammate_turn_end(input_data: Any, team: str) -> bool:
 
 def _spawned_by_lead(input_data: Any, team: str) -> bool:
     """True iff the agent's metadata names one of the lead's own named spawns
-    in the cloud roster: same tool_use_id, name and type, at depth 1."""
-    if not subagent_launcher_id(input_data):
+    in the cloud roster: same tool_use_id, name and type, at depth 1. False when
+    the lead's own confirm gave that spawn to another agent; a bind alone can be
+    wrong, so it refuses nobody."""
+    agent_id = subagent_launcher_id(input_data)
+    if not agent_id:
         return False
     roster = cloud_roster.load_roster(team)
     meta = subagent_metadata(input_data)
@@ -331,6 +334,12 @@ def _spawned_by_lead(input_data: Any, team: str) -> bool:
         intent is not None
         and intent.name == meta.get("name")
         and cloud_roster.strip_type(intent.type) == cloud_roster.strip_type(agent_type)
+        and not any(
+            b.tool_use_id == intent.tool_use_id
+            and b.agent_id != agent_id
+            and b.strength == cloud_roster.STRENGTH_CONFIRMED
+            for b in roster.bindings.values()
+        )
     )
 
 
@@ -458,7 +467,9 @@ def _is_own_row(record: dict, name: str, agent_id: Any) -> bool:
 
 
 def _tasks_with_valid_wait(team: str, name: str) -> list:
-    tasks = list(iter_team_task_jsons(team))
+    # The task folder can have another name than the team.
+    store = resolve_task_dir()
+    tasks = list(iter_team_task_jsons(store.name if store else team))
     anchor_ids, _anchor_completed = background_work.owner_anchor_tasks(tasks, name)
     return [
         t for t in tasks

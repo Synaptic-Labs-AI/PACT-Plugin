@@ -1,8 +1,9 @@
 """
 Location: pact-plugin/tests/test_file_tracker_cloud_names.py
 Summary: The edit-conflict warning between agents that share the lead's session
-         and one agent type: cloud teammates, named from the cloud roster, and
-         unnamed subagents in a local team.
+         and one agent type: cloud agents, told apart by agent id and named from
+         the cloud roster, and unnamed subagents in a local team, which count
+         as one editor.
 Used by: the pact-plugin test suite.
 
 file_tracker runs as a real subprocess, once for each edit.
@@ -14,6 +15,7 @@ import json
 
 import pytest
 from fixtures import roster_frames as roster
+from shared import actor_identity
 from test_stop_background_gate import HOOKS_DIR, LEAD_SID, TEAM, World, output
 
 TYPE = "pact-backend-coder"
@@ -37,7 +39,7 @@ def local(tmp_path) -> World:
     return World(tmp_path)
 
 
-def _edit(world: World, agent_id: str, agent_type: str, name: str = "shared.py") -> str:
+def _edit(world: World, agent_id: "str | None", agent_type: str, name: str = "shared.py") -> str:
     """One edit by this agent. Returns the warning it draws, or ""."""
     out = output(world.run({
         "hook_event_name": "PostToolUse", "session_id": LEAD_SID, "agent_id": agent_id,
@@ -59,9 +61,58 @@ def test_two_cloud_teammates_of_one_type_conflict_by_name(cloud):
     assert _editors(cloud) == ["coder-one", "coder-two"]
 
 
-def test_two_local_unnamed_subagents_of_one_type_conflict(local):
+def test_two_local_unnamed_subagents_of_one_type_are_one_editor(local):
     assert _edit(local, FIRST, "general-purpose") == ""
-    assert "was also edited by" in _edit(local, SECOND, "general-purpose")
+    assert _edit(local, SECOND, "general-purpose") == ""
+    rows = json.loads((local.config / "teams" / TEAM / "file-edits.json").read_text())
+    assert [row["session_id"] for row in rows] == [LEAD_SID, LEAD_SID]
+
+
+def test_a_local_team_never_resolves_the_actor(local, monkeypatch):
+    """That resolution scans the agent definition files, and its answer is unused."""
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(local.config))
+    calls = []
+    monkeypatch.setattr(actor_identity, "resolve_actor", lambda *args: calls.append(args))
+    assert actor_identity.roster_backed_name(
+        {"agent_id": FIRST, "agent_type": TYPE}, TEAM) == ""
+    assert calls == []
+
+
+def test_the_warning_tells_another_agent_of_the_readers_type_from_the_reader(cloud):
+    third = roster.agent_id(3)
+    roster.write_roster(cloud.config, TEAM, [
+        roster.intent(roster.tool_use_id(3), "coder-three", TYPE),
+        roster.confirm(roster.tool_use_id(3), third, TYPE)])
+    assert _edit(cloud, FIRST, TYPE) == ""
+    assert "also edited by another backend-coder." in _edit(cloud, SECOND, TYPE)
+    # The reader has a name here, and the others carry its type.
+    warning = _edit(cloud, third, TYPE)
+    assert warning.count(f"another backend-coder (agent {FIRST[:8]})") == 2, warning
+    assert "session" not in warning.split("also edited by")[1]
+
+
+def _old_row(world: World, label: str) -> None:
+    """A row from before rows held an agent id: the lead's session instead."""
+    (world.config / "teams" / TEAM / "file-edits.json").write_text(json.dumps([{
+        "file": str((world.project / "shared.py").resolve()), "agent": label,
+        "session_id": LEAD_SID, "tool": "Edit", "ts": 1}]))
+
+
+@pytest.mark.parametrize("agent_id", [FIRST, roster.agent_id(9)], ids=["named", "unnamed"])
+def test_an_agents_own_row_from_before_an_upgrade_is_no_conflict(cloud, agent_id):
+    _old_row(cloud, "backend-coder")
+    assert _edit(cloud, agent_id, TYPE) == ""
+
+
+@pytest.mark.parametrize("label", ["orchestrator", "frontend-coder"])
+def test_an_old_row_of_the_lead_or_another_type_still_conflicts(cloud, label):
+    _old_row(cloud, label)
+    assert f"was also edited by {label}." in _edit(cloud, FIRST, TYPE)
+
+
+def test_the_leads_own_edit_still_conflicts_with_a_teammates(cloud):
+    _edit(cloud, None, "PACT:pact-orchestrator")
+    assert "was also edited by" in _edit(cloud, FIRST, TYPE)
 
 
 @pytest.mark.parametrize("where, agent_type", [("cloud", TYPE), ("local", "general-purpose")])

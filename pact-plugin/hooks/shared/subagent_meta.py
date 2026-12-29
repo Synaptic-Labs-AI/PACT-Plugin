@@ -8,7 +8,9 @@ Summary: Registry-free readers of harness-written subagent data: the frame's
 Used by: shared/actor_identity.py (the self-completion actor resolver, which
          re-exports `valid_name` and `MAX_NAME_CHARS`), shared/cloud_roster.py,
          shared/background_work.py and shared/turn_end_gate.py (which
-         re-export these names for their existing callers), peer_inject.py.
+         re-export these names for their existing callers), peer_inject.py,
+         dispatch_gate.py, roster_writer.py, task_claim_gate.py and
+         file_tracker.py.
 
 TRUST BOUNDARY (load-bearing): actor_identity is an AUTHORITY surface and
 reads frame data only through this module. This module must never import the
@@ -185,6 +187,8 @@ def subagent_launcher_id(input_data: Any) -> str:
         roster_writer's `bind`) write nothing;
       - actor_identity does not take its subagent step (step 4), and
         task_claim_gate's cloud tier stays a no-op.
+      - turn_end_gate does not match the frame to a lead spawn, and
+        file_tracker keeps the session id as the editor's key.
     Each is the under-acting direction.
     """
     agent_id = input_data.get("agent_id") if isinstance(input_data, dict) else None
