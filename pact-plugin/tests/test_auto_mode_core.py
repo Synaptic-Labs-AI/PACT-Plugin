@@ -10,6 +10,8 @@ repositories. CLI wiring lives in test_auto_mode_cli.py.
 import fcntl
 import json
 import os
+import random
+import re
 import subprocess
 import threading
 import time
@@ -55664,3 +55666,1108 @@ class TestRound84Independent:
         assert classes == self._classify(
             self._content_facts("Pipfile", old, new)
         )
+
+
+class TestRound85Remediation:
+    _content_facts = staticmethod(_content_facts)
+    HEAD_SHA = "AbCdEf0123" * 4
+    BASE_SHA = "0123456789abcdef" * 2 + "01234567"
+
+    def _classify(self, facts):
+        return auto_mode.classify_boundary(facts, _policy())
+
+    def _pr(self, number=12, head=None, base="main"):
+        return {
+            "number": number,
+            "title": f"PR {number}",
+            "author": "michael-wojcik",
+            "headRefOid": head or self.HEAD_SHA,
+            "baseRefOid": self.BASE_SHA,
+            "headRefName": "feat",
+            "baseRefName": base,
+        }
+
+    def _parked_ledger(self, item_key, motion, pr, *, answered=True):
+        rows = [
+            _job(job_id="j1", item_key=item_key, motion=motion, pr=pr),
+            _row("job-end", job_id="j1", outcome="parked"),
+            _row(
+                "park",
+                item_key=item_key,
+                needs="owner",
+                tried="t",
+                recommendation="r",
+            ),
+        ]
+        if answered:
+            rows.append(_row("answer", item_key=item_key, text="proceed"))
+        return rows
+
+    # --- R85-1: linear secret scanning ---
+
+    def test_round85_secret_patterns_linear_and_detection_preserved(self):
+        assert len(auto_mode._SECRET_PATTERNS) >= 3
+        for line in (
+            'api_key = "abcdefgh1234"',
+            '"password": "hunter22"',
+            "'access_token': 'abcdefgh123'",
+            "API_KEY=abcdefgh12345",
+            "api_key = abcdefgh1234",
+            "-----BEGIN RSA " + "PRIVATE KEY-----",
+            "ghp_" + "a" * 12,
+            "github_pat_" + "a" * 12,
+        ):
+            assert auto_mode._line_has_secret(line) is True, line
+        for line in (
+            'api_key = "short"',
+            "token = 'abc'",
+            "prefix ghp_ is inert",
+            "PRIVATE KEY-----",
+        ):
+            assert auto_mode._line_has_secret(line) is False, line
+
+        units = ("api_key", "password", "secret", "access_token", "ghp_")
+        for unit in units + ("PRIVATE KEY-----",):
+            line = (unit * (20 * 1024 // len(unit) + 1))[: 20 * 1024]
+            for index, pattern in enumerate(auto_mode._SECRET_PATTERNS):
+                start = time.perf_counter()
+                pattern.search(line)
+                assert time.perf_counter() - start < 0.1, (unit, index)
+        for unit in units:
+            line = (unit * (1024 * 1024 // len(unit) + 1))[: 1024 * 1024]
+            start = time.perf_counter()
+            auto_mode._line_has_secret(line)
+            assert time.perf_counter() - start < 0.5, unit
+            facts = _facts(
+                files=[_file("src/x.py")],
+                paths=["src/x.py"],
+                numstat={
+                    "src/x.py": {"added": 1, "deleted": 0, "binary": False}
+                },
+                added_lines={"src/x.py": [line]},
+            )
+            start = time.perf_counter()
+            classes = self._classify(facts)
+            elapsed = time.perf_counter() - start
+            assert isinstance(classes, list)
+            assert elapsed < 1.0, (unit, elapsed)
+            assert ("secrets" in classes) == (unit == "ghp_"), (
+                unit,
+                classes,
+            )
+        line_20k = ("api_key" * (20 * 1024 // 7 + 1))[: 20 * 1024]
+        new_txt = _facts(
+            files=[_file("notes.txt", status="A", old_mode="000000")],
+            paths=["notes.txt"],
+            numstat={
+                "notes.txt": {"added": 1, "deleted": 0, "binary": False}
+            },
+            added_lines={"notes.txt": [line_20k]},
+        )
+        start = time.perf_counter()
+        assert self._classify(new_txt) == []
+        assert time.perf_counter() - start < 0.1
+
+    # --- R85-2: Rust raw strings and per-line string reset ---
+
+    def test_round85_rust_raw_strings_recognized_and_isolated(self):
+        for lines in (
+            ['const S: &str = r#"C:\\"#;', "#[test]", "fn t() {}"],
+            ['const S: &str = r"C:\\";', "#[test]"],
+            ['let s = r#"a " b"#;', "#[test]"],
+            ['let s = r##"a "# b"##;', "#[test]"],
+            ['let b = br#"C:\\"#;', "#[test]"],
+            ['let c = cr#"C:\\"#;', "#[test]"],
+            ['let s = r#"a " b', 'c"#;', "#[test]"],
+            ['let s = "abc', "#[test]", "fn t() {}"],
+            ['let s = r#x;', "#[test]"],
+            ['#[attr = r#"a ] " b"#, test]'],
+        ):
+            assert auto_mode._has_rust_test_marker(lines) is True, lines
+        for lines in (
+            ['#[doc = r#"a " b"#]'],
+            ['let s = r#"#[test]"#;'],
+            ['let s = r#"a " b', "#[test]"],
+            ['let s = br#"#[test]"#;', "fn t() {}"],
+        ):
+            assert auto_mode._has_rust_test_marker(lines) is False, lines
+        for lines in (
+            [r"""const C: char = '"'; #[test] fn t() {}"""],
+            [r"""const C: char = '\"'; #[test] fn t() {}"""],
+            [r"""const C: char = '\''; #[test] fn t() {}"""],
+            [r"""#[foo(']', test)]"""],
+            [r"""#[foo('"', test)]"""],
+        ):
+            assert auto_mode._has_rust_test_marker(lines) is True, lines
+        for lines in (
+            [r"""let s = "#[test]";"""],
+            [r"""const C: char = '"'; let s = "#[test]";"""],
+            [r"""#[foo('[', ignore)]"""],
+            [r"""fn f<'static>(x: &'static str) {}"""],
+        ):
+            assert auto_mode._has_rust_test_marker(lines) is False, lines
+        raw_deleted = _facts(
+            files=[_file("src/lib.rs", status="D", old_mode="100644")],
+            paths=["src/lib.rs"],
+            numstat={
+                "src/lib.rs": {"added": 0, "deleted": 5, "binary": False}
+            },
+            deleted_lines={
+                "src/lib.rs": [
+                    'const S: &str = r#"C:\\"#;',
+                    "#[test]",
+                    "fn t() {",
+                    "assert_eq!(1, 1);",
+                    "}",
+                ]
+            },
+        )
+        assert "fewer_tests" in self._classify(raw_deleted)
+        plain_deleted = _facts(
+            files=[_file("src/lib.rs", status="D", old_mode="100644")],
+            paths=["src/lib.rs"],
+            numstat={
+                "src/lib.rs": {"added": 0, "deleted": 3, "binary": False}
+            },
+            deleted_lines={
+                "src/lib.rs": ["fn t() {", "assert_eq!(1, 1);", "}"]
+            },
+        )
+        assert "fewer_tests" not in self._classify(plain_deleted)
+
+    # --- R85-3: attribute-local bracket closing and parent parity ---
+
+    @staticmethod
+    def _legacy_scan_rust_attribute(lines, start_line, start_col, after_open):
+        code_chars = list(lines[start_line][start_col:after_open])
+        stack_depth = 1
+        block_depth = 0
+        in_string = False
+        line_index = start_line
+        pos = after_open
+        while line_index < len(lines):
+            line = lines[line_index]
+            while pos < len(line):
+                if block_depth:
+                    if line.startswith("/*", pos):
+                        block_depth += 1
+                        pos += 2
+                    elif line.startswith("*/", pos):
+                        block_depth -= 1
+                        pos += 2
+                    else:
+                        pos += 1
+                    continue
+                if in_string:
+                    ch = line[pos]
+                    code_chars.append(ch)
+                    if ch == "\\" and pos + 1 < len(line):
+                        code_chars.append(line[pos + 1])
+                        pos += 2
+                        continue
+                    if ch == '"':
+                        in_string = False
+                    pos += 1
+                    continue
+                if line.startswith("//", pos):
+                    pos = len(line)
+                    break
+                if line.startswith("/*", pos):
+                    block_depth = 1
+                    pos += 2
+                    continue
+                ch = line[pos]
+                if ch == '"':
+                    in_string = True
+                    code_chars.append(ch)
+                    pos += 1
+                elif ch in "([{":
+                    stack_depth += 1
+                    code_chars.append(ch)
+                    pos += 1
+                elif ch in ")]}":
+                    if ch == "]" and stack_depth == 1:
+                        code_chars.append(ch)
+                        return "".join(code_chars), line_index, pos + 1
+                    if stack_depth > 1:
+                        stack_depth -= 1
+                    code_chars.append(ch)
+                    pos += 1
+                else:
+                    code_chars.append(ch)
+                    pos += 1
+            line_index += 1
+            if line_index < len(lines):
+                code_chars.append("\n")
+            pos = 0
+        return None
+
+    @classmethod
+    def _legacy_rust_test_marker(cls, lines):
+        stripped_lines = [line.strip() for line in lines if isinstance(line, str)]
+        line_index = 0
+        block_depth = 0
+        while line_index < len(stripped_lines):
+            line = stripped_lines[line_index]
+            pos = 0
+            in_string = False
+            while pos < len(line):
+                if block_depth:
+                    if line.startswith("/*", pos):
+                        block_depth += 1
+                        pos += 2
+                    elif line.startswith("*/", pos):
+                        block_depth -= 1
+                        pos += 2
+                    else:
+                        pos += 1
+                    continue
+                if in_string:
+                    if line[pos] == "\\":
+                        pos += 2
+                        continue
+                    if line[pos] == '"':
+                        in_string = False
+                    pos += 1
+                    continue
+                if line.startswith("//", pos):
+                    break
+                if line.startswith("/*", pos):
+                    block_depth = 1
+                    pos += 2
+                    continue
+                if line[pos] == '"':
+                    in_string = True
+                    pos += 1
+                    continue
+                inner = line.startswith("#![", pos)
+                outer = line.startswith("#[", pos)
+                if inner or outer:
+                    after_open = pos + (3 if inner else 2)
+                    found = cls._legacy_scan_rust_attribute(
+                        stripped_lines, line_index, pos, after_open
+                    )
+                    if found is not None:
+                        attr_text, end_line, end_col = found
+                        if re.search(r"\btest\b", attr_text):
+                            return True
+                        line_index = end_line
+                        line = stripped_lines[line_index]
+                        pos = end_col
+                        in_string = False
+                        continue
+                    pos += 1
+                    continue
+                pos += 1
+            line_index += 1
+        return False
+
+    def test_round85_rust_malformed_bracket_parity(self):
+        for lines, expected in (
+            (["(#[test)"], False),
+            (["(#[}test]"], True),
+            (["(#[foo) test]"], True),
+            (["x( #[test)"], False),
+            (["fn f(#[test)"], False),
+            (["fn f(#[ignore] #[test)"], False),
+            (["foo(", "#[test)"], False),
+            (["#[test]"], True),
+            (["#[tokio::test]"], True),
+            (["#[cfg(test)]"], True),
+            (["#[cfg(", "    test", ")]"], True),
+            (["#[ignore]"], False),
+            (["fn plain() {}"], False),
+        ):
+            assert auto_mode._has_rust_test_marker(lines) is expected, lines
+        for lines in (
+            ["(#[test)"],
+            ['const C: char = \']\'; #[test]'],
+            ["#[foo(']', test)]"],
+        ):
+            assert (
+                auto_mode._has_rust_test_marker(lines)
+                == self._legacy_rust_test_marker(lines)
+            ), lines
+        malformed = _facts(
+            files=[_file("src/lib.rs")],
+            paths=["src/lib.rs"],
+            numstat={
+                "src/lib.rs": {"added": 1, "deleted": 2, "binary": False}
+            },
+            added_lines={"src/lib.rs": ["(#[test)"]},
+            deleted_lines={"src/lib.rs": ["#[test]", "fn t() {}"]},
+        )
+        assert self._classify(malformed) == []
+
+    def test_round85_rust_seed85_fuzz_matches_parent(self):
+        rng = random.Random(85)
+        tokens = [
+            "#[",
+            "#![",
+            "]",
+            ")",
+            "}",
+            "(",
+            "[",
+            "{",
+            "test",
+            "ignore",
+            " ",
+            "x",
+            "foo",
+            '"',
+            "'",
+        ]
+        mismatches = []
+        for _ in range(20000):
+            line = "".join(
+                rng.choice(tokens) for _ in range(rng.randint(1, 12))
+            )
+            actual = auto_mode._has_rust_test_marker([line])
+            legacy = self._legacy_rust_test_marker([line])
+            if actual != legacy:
+                mismatches.append((line, actual, legacy))
+        assert mismatches == [], mismatches[:5]
+
+    def test_round85_rust_scanner_bracket_cost_linear(self):
+        for lines in (
+            ["(#[foo(" * 4000],
+            ["#[foo(" * 8000],
+            ["]#[" * 8000],
+        ):
+            start = time.perf_counter()
+            assert auto_mode._has_rust_test_marker(lines) is False
+            assert time.perf_counter() - start < 2.0, lines[0][:20]
+
+    # --- R85-4: huge non-decimal ints in inline constraints ---
+
+    def test_round85_huge_int_inline_constraints_parse_and_classify(self):
+        big_hex = "f" * 5000
+        big_octal = "7" * 5000
+        big_binary = "1" * 14502
+        cases = (
+            (
+                "pyproject.toml",
+                "[tool.poetry.dependencies]\n"
+                'requests = { version = "^1.0", python = [0x'
+                + big_hex
+                + "] }\n",
+                "requests",
+                '"^1.0"',
+                '"^2.0"',
+            ),
+            (
+                "pyproject.toml",
+                "[tool.poetry.dependencies]\n"
+                'requests = { version = "^1.0", python = 0x'
+                + big_hex
+                + " }\n",
+                "requests",
+                '"^1.0"',
+                '"^2.0"',
+            ),
+            (
+                "pyproject.toml",
+                "[tool.poetry.dependencies]\n"
+                'requests = { version = "^1.0", python = [0o'
+                + big_octal
+                + "] }\n",
+                "requests",
+                '"^1.0"',
+                '"^2.0"',
+            ),
+            (
+                "pyproject.toml",
+                "[tool.poetry.dependencies]\n"
+                'requests = { version = "^1.0", python = [0b'
+                + big_binary
+                + "] }\n",
+                "requests",
+                '"^1.0"',
+                '"^2.0"',
+            ),
+            (
+                "Pipfile",
+                "[packages]\n"
+                'foo = { version = "==1.0", markers = [0x'
+                + big_hex
+                + "] }\n",
+                "foo",
+                '"==1.0"',
+                '"==2.0"',
+            ),
+        )
+        for path, old, key, old_version, new_version in cases:
+            parser = (
+                auto_mode._parse_toml_content
+                if path == "pyproject.toml"
+                else auto_mode._parse_pipfile_content
+            )
+            first, first_bad = parser(old)
+            second, second_bad = parser(old)
+            assert first_bad is False and second_bad is False
+            assert first.markers[key] == second.markers[key]
+            assert first.markers[key]
+            new = old.replace(old_version, new_version)
+            classes = self._classify(self._content_facts(path, old, new))
+            assert isinstance(classes, list)
+            assert "major_updates" in classes
+            assert "unclassified" not in classes
+            assert classes == self._classify(
+                self._content_facts(path, old, new)
+            )
+
+        first, first_bad = auto_mode._parse_toml_content(
+            "[tool.poetry.dependencies]\n"
+            'requests = { version = "^1.0", python = [0x'
+            + "f" * 5000
+            + "] }\n"
+        )
+        second, second_bad = auto_mode._parse_toml_content(
+            "[tool.poetry.dependencies]\n"
+            'requests = { version = "^1.0", python = [0x'
+            + "e" * 5000
+            + "] }\n"
+        )
+        assert first_bad is False and second_bad is False
+        assert first.markers["requests"] != second.markers["requests"]
+        assert any(
+            token.startswith("python=[0x")
+            for token in first.markers["requests"]
+        )
+
+    # --- R85-5: cap-neutral retry for answered parked non-PR items ---
+
+    def test_round85_answered_parked_issue_open_owned_pr_starts(self):
+        policy = _policy(motions=["bugs"], open_pr_cap=1)
+        pr = self._pr(12)
+        issue = {"number": 1, "title": "Bug", "labels": ["bug"]}
+        answered = self._parked_ledger("issue:1", "bugs", 12)
+        result = auto_mode.select_next(
+            policy,
+            _main_health(),
+            "tip1",
+            [issue],
+            [pr],
+            [],
+            {12: ["src/a.py"]},
+            answered,
+            policy_sha="p" * 40,
+            default_branch="main",
+        )
+        assert result["action"] == "start", result
+        assert result["item"]["item_key"] == "issue:1"
+        assert result["item"]["pr_number"] == 12
+        expected_cap = {
+            "open_auto_owned": 1,
+            "unfinished_jobs": 0,
+            "limit": 1,
+            "remaining": 0,
+        }
+        assert result["cap"] == expected_cap
+
+        unanswered = self._parked_ledger(
+            "issue:1", "bugs", 12, answered=False
+        )
+        blocked = auto_mode.select_next(
+            policy,
+            _main_health(),
+            "tip1",
+            [issue],
+            [pr],
+            [],
+            {12: ["src/a.py"]},
+            unanswered,
+            policy_sha="p" * 40,
+            default_branch="main",
+        )
+        assert blocked["action"] == "none"
+        assert blocked["reason"] == "cap_reached"
+        assert blocked["cap"] == expected_cap
+
+        other_pr = self._pr(13)
+        other_rows = [
+            _job(job_id="j2", item_key="pr:13", motion="backlog", pr=13),
+            _row("job-end", job_id="j2", outcome="merge-ready"),
+        ]
+        closed = auto_mode.select_next(
+            policy,
+            _main_health(),
+            "tip1",
+            [issue],
+            [other_pr],
+            [],
+            {13: ["src/b.py"]},
+            answered + other_rows,
+            policy_sha="p" * 40,
+            default_branch="main",
+        )
+        assert closed["action"] == "none"
+        assert closed["reason"] == "cap_reached"
+        assert closed["cap"]["open_auto_owned"] == 1
+
+        pr12_ledger = [
+            _job(job_id="j1", item_key="pr:12", motion="backlog", pr=12),
+            _row("job-end", job_id="j1", outcome="parked"),
+            _row(
+                "park",
+                item_key="pr:12",
+                needs="owner",
+                tried="t",
+                recommendation="r",
+            ),
+            _row("answer", item_key="pr:12", text="proceed"),
+        ]
+        pr_retry = auto_mode.select_next(
+            _policy(motions=["backlog"], open_pr_cap=1),
+            _main_health(),
+            "tip1",
+            [],
+            [pr],
+            [],
+            {12: ["src/a.py"]},
+            pr12_ledger,
+            policy_sha="p" * 40,
+            default_branch="main",
+        )
+        assert pr_retry["action"] == "start", pr_retry
+        assert pr_retry["item"]["item_key"] == "pr:12"
+        assert pr_retry["cap"] == expected_cap
+
+    def test_round85_answered_parked_origin_open_owned_pr_starts(self):
+        policy = _policy(motions=["create"], open_pr_cap=1)
+        proposal = "Add widget"
+        key = auto_mode.create_item_key(proposal)
+        pr = self._pr(12)
+        answered = self._parked_ledger(key, "create", 12)
+        result = auto_mode.select_next(
+            policy,
+            _main_health(),
+            "tip1",
+            [],
+            [pr],
+            [],
+            {12: ["package.json"]},
+            answered,
+            proposal=proposal,
+            policy_sha="p" * 40,
+            default_branch="main",
+        )
+        assert result["action"] == "start", result
+        assert result["item"]["item_key"] == key
+        assert result["item"]["pr_number"] == 12
+        assert result["cap"]["open_auto_owned"] == 1
+        unanswered = self._parked_ledger(
+            key, "create", 12, answered=False
+        )
+        blocked = auto_mode.select_next(
+            policy,
+            _main_health(),
+            "tip1",
+            [],
+            [pr],
+            [],
+            {12: ["package.json"]},
+            unanswered,
+            proposal=proposal,
+            policy_sha="p" * 40,
+            default_branch="main",
+        )
+        assert blocked["action"] == "none"
+        assert blocked["reason"] == "cap_reached"
+
+    # --- R85-6: pnpm flow merge depth bound ---
+
+    def test_round85_pnpm_flow_depth_bounded_fail_closed(self):
+        for depth, expected_bad in ((50, False), (64, False), (65, True)):
+            text = (
+                "unknownSection: "
+                + "[" * depth
+                + "]" * depth
+                + "\n"
+            )
+            _, bad = auto_mode._parse_pnpm_workspace_content(text)
+            assert bad is expected_bad, depth
+        deep = "unknownSection: " + "[" * 1500 + "]" * 1500 + "\n"
+        start = time.perf_counter()
+        _, bad = auto_mode._parse_pnpm_workspace_content(deep)
+        assert bad is True
+        assert time.perf_counter() - start < 2.0
+        facts = self._content_facts(
+            "pnpm-workspace.yaml",
+            "packages:\n  - packages/*\n",
+            deep,
+        )
+        start = time.perf_counter()
+        classes = self._classify(facts)
+        assert classes == ["unclassified"]
+        assert time.perf_counter() - start < 2.0
+
+
+class TestRound85Independent:
+    _content_facts = staticmethod(_content_facts)
+    HEAD_SHA = "1122334455" * 4
+    BASE_SHA = "abcdef0123" * 4
+
+    def _classify(self, facts):
+        return auto_mode.classify_boundary(facts, _policy())
+
+    def _pr(self, number=37, base="main"):
+        return {
+            "number": number,
+            "title": f"PR {number}",
+            "author": "michael-wojcik",
+            "headRefOid": self.HEAD_SHA,
+            "baseRefOid": self.BASE_SHA,
+            "headRefName": "feat-r85",
+            "baseRefName": base,
+        }
+
+    def _parked_ledger(self, item_key, motion, pr_number, *, answered=True):
+        rows = [
+            _job(job_id="j1", item_key=item_key, motion=motion, pr=pr_number),
+            _row("job-end", job_id="j1", outcome="parked"),
+            _row(
+                "park",
+                item_key=item_key,
+                needs="owner",
+                tried="t",
+                recommendation="r",
+            ),
+        ]
+        if answered:
+            rows.append(_row("answer", item_key=item_key, text="proceed"))
+        return rows
+
+    def _select(self, policy, issues, prs, ledger, **kwargs):
+        return auto_mode.select_next(
+            policy,
+            _main_health(),
+            "tip1",
+            issues,
+            prs,
+            [],
+            {item["number"]: ["src/app.py"] for item in prs},
+            ledger,
+            policy_sha="p" * 40,
+            default_branch="main",
+            **kwargs,
+        )
+
+    # --- R85-1: linear secret scanning ---
+
+    def test_round85_ind_secret_scan_cost_and_detection(self):
+        for line in (
+            'api_key = "abcdefgh1234"',
+            'pass' 'word: "abcdefghij"',
+            "secret=abcdefgh1234",
+            'access_token: "abcdefghij"',
+            "-----BEGIN RSA " + "PRIVATE KEY-----",
+            "ghp_" + "b" * 16,
+        ):
+            assert auto_mode._line_has_secret(line) is True, line
+        for line in (
+            'api_key = "short"',
+            'token = "abcdefgh1234"',
+            "prefix ghp_ is inert",
+            "PRIVATE KEY-----",
+            "password = abc",
+        ):
+            assert auto_mode._line_has_secret(line) is False, line
+
+        units = ("api_key", "password", "secret", "access_token")
+        for unit in units:
+            line20 = (unit * (20 * 1024 // len(unit) + 1))[: 20 * 1024]
+            for pattern in auto_mode._SECRET_PATTERNS:
+                start = time.perf_counter()
+                pattern.search(line20)
+                assert time.perf_counter() - start < 0.1, unit
+            facts20 = _facts(
+                files=[_file("notes.txt", status="A", old_mode="000000")],
+                paths=["notes.txt"],
+                numstat={
+                    "notes.txt": {"added": 1, "deleted": 0, "binary": False}
+                },
+                added_lines={"notes.txt": [line20]},
+            )
+            start = time.perf_counter()
+            assert isinstance(self._classify(facts20), list)
+            assert time.perf_counter() - start < 0.1, unit
+
+            line1m = (unit * (1024 * 1024 // len(unit) + 1))[: 1024 * 1024]
+            start = time.perf_counter()
+            auto_mode._line_has_secret(line1m)
+            assert time.perf_counter() - start < 0.5, unit
+            facts1m = _facts(
+                files=[_file("notes.txt", status="A", old_mode="000000")],
+                paths=["notes.txt"],
+                numstat={
+                    "notes.txt": {"added": 1, "deleted": 0, "binary": False}
+                },
+                added_lines={"notes.txt": [line1m]},
+            )
+            start = time.perf_counter()
+            classes = self._classify(facts1m)
+            assert isinstance(classes, list)
+            assert time.perf_counter() - start < 1.0, unit
+
+    # --- R85-2: raw-string literals in the Rust marker scan ---
+
+    def test_round85_ind_rust_raw_strings_and_char_literals(self):
+        for lines in (
+            ['let s = r#"a " b"#;', "#[test]", "fn t() {}"],
+            ['const S: &str = r#"C:\\"#;', "#[test]", "fn t() {}"],
+            ['let s = r#"a " b', 'c"#;', "#[test]"],
+            ['let s = r##"a "# b"##;', "#[test]"],
+            ['let s = br#"a " b"#;', "#[test]"],
+            ['let s = cr#"a " b"#;', "#[test]"],
+            ['let s = "unterminated', "#[test]"],
+            [r"""const C: char = '"'; #[test] fn t() {}"""],
+            [r"""const C: char = ']'; #[test] fn t() {}"""],
+            [r"""const C: char = '\''; #[test] fn t() {}"""],
+            [r"""const C: char = '\"'; #[test] fn t() {}"""],
+            [r"""const C: char = '\\'; #[test] fn t() {}"""],
+            [r"""fn f<'a>(x: &'a str) {} #[test] fn t() {}"""],
+            [r"""#[foo('"', test)]"""],
+        ):
+            assert auto_mode._has_rust_test_marker(lines) is True, lines
+        for lines in (
+            ['#[doc = r#"a " b"#]'],
+            ['let s = r#"#[test]"#;'],
+            ['let s = br#"#[test]"#;', "fn t() {}"],
+            [r"""const C: char = '"'; let s = "#[test]";"""],
+            [r"""fn f<'static>(x: &'static str) {}"""],
+            [r"""#[foo('[', ignore)]"""],
+        ):
+            assert auto_mode._has_rust_test_marker(lines) is False, lines
+
+        raw_deleted = [
+            'const S: &str = r#"C:\\"#;',
+            "#[test]",
+            "fn t() {",
+            "assert_eq!(1, 1);",
+            "}",
+        ]
+        assert auto_mode._has_rust_test_marker(raw_deleted) is True
+        raw_facts = _facts(
+            files=[_file("src/lib.rs")],
+            paths=["src/lib.rs"],
+            numstat={
+                "src/lib.rs": {"added": 1, "deleted": 5, "binary": False}
+            },
+            added_lines={"src/lib.rs": ['const S: &str = r#"D:\\"#;']},
+            deleted_lines={"src/lib.rs": raw_deleted},
+        )
+        assert self._classify(raw_facts) == ["fewer_tests"]
+
+        no_test = raw_deleted[:1] + raw_deleted[2:]
+        assert auto_mode._has_rust_test_marker(no_test) is False
+        no_test_facts = _facts(
+            files=[_file("src/lib.rs")],
+            paths=["src/lib.rs"],
+            numstat={
+                "src/lib.rs": {"added": 1, "deleted": 4, "binary": False}
+            },
+            added_lines={"src/lib.rs": ['const S: &str = r#"D:\\"#;']},
+            deleted_lines={"src/lib.rs": no_test},
+        )
+        assert self._classify(no_test_facts) == []
+
+    # --- R85-3: malformed-bracket parity table (measured on 83f467ce) ---
+
+    def test_round85_ind_rust_malformed_bracket_parity(self):
+        # Expected values were measured against the 83f467ce parent snapshot
+        # while authoring; this test is self-contained and never reads it.
+        parity_table = (
+            (["(#[test)"], False),
+            (["(#[}test]"], True),
+            (["(#[foo) test]"], True),
+            (["x( #[test)"], False),
+            (["fn f(#[test)"], False),
+            (["fn f(#[ignore] #[test)"], False),
+            (["foo(", "#[test)"], False),
+            (["#[test]"], True),
+            (["#[tokio::test]"], True),
+            (["#[cfg(test)]"], True),
+            (["#[cfg(", "    test", ")]"], True),
+            (["#[ignore]"], False),
+            (["]#[test]"], True),
+            (["(#[test])"], True),
+            (["[#[test]]"], True),
+            (["{#[test}]"], True),
+            (["{#[test]}"], True),
+            (["(#[foo] test)"], False),
+            (["(#[foo) test]"], True),
+            (["(#[foo}) test]"], True),
+            (["((#[test)"], False),
+            (["((#[test))"], False),
+            (["x(#[test)"], False),
+            (["#[foo)]"], False),
+            (["#[foo(]"], False),
+            (["#[foo([)] test]"], True),
+            (["#[test", ")"], False),
+            (["#[foo(", "test)"], False),
+            (["#[foo(", "test)]"], True),
+            (["#[foo", "(", "test", ")]"], True),
+            (["foo(", "bar(", "#[test)"], False),
+            (["x = ']' ; #[test]"], True),
+            (["x = '[' ; #[test]"], True),
+            (["x = ')' ; #[test]"], True),
+            (["const C: char = ']'; #[test]"], True),
+            (['let s = "#[test]";'], False),
+            (['let s = r#"#[test]"#;'], False),
+            (["#[foo(']', test)]"], True),
+            (["#[foo('(', ignore)]"], False),
+            (['#[doc = r#"a " b"#]'], False),
+            (['let s = r#"a " b"#;', "#[test]"], True),
+            (['let s = r#"a " b', 'c"#;', "#[test]"], True),
+            (['let s = "abc', "#[test]"], True),
+            (["#[foo(])]", "test"], False),
+            (["#[foo[)] test]"], False),
+            (["#[foo{)] test]"], False),
+            (["#[foo(} test]"], True),
+            (["/* #[test] */ #[ignore]"], False),
+            (['let x = "a\\"b"; #[test]'], True),
+            (["let x = '\\''; #[test]"], True),
+            (['r#"C:\\\\"#; #[test]'], True),
+            (['let s = br#"a " b"#;', "#[test]"], True),
+            (['let s = cr##"a "# b"##;', "#[test]"], True),
+            (['let s = r#"a " b', 'c"#;', "#[ignore]"], False),
+        )
+        for lines, expected in parity_table:
+            assert auto_mode._has_rust_test_marker(lines) is expected, lines
+
+        malformed = _facts(
+            files=[_file("src/lib.rs")],
+            paths=["src/lib.rs"],
+            numstat={
+                "src/lib.rs": {"added": 1, "deleted": 2, "binary": False}
+            },
+            added_lines={"src/lib.rs": ["(#[test)"]},
+            deleted_lines={"src/lib.rs": ["#[test]", "fn t() {}"]},
+        )
+        assert self._classify(malformed) == []
+
+    # --- R85-4: huge non-decimal ints in inline constraints ---
+
+    def test_round85_ind_huge_int_inline_constraint_fallback(self):
+        big_hex = "f" * 5000
+        big_other = "e" * 5000
+        big_octal = "7" * 5000
+        big_binary = "1" * 14502
+        cases = (
+            (
+                "pyproject.toml",
+                "[tool.poetry.dependencies]\n"
+                'requests = { version = "^1.0", python = [0x'
+                + big_hex
+                + "] }\n",
+                "requests",
+                '"^1.0"',
+                '"^2.0"',
+                "python=[0x",
+            ),
+            (
+                "pyproject.toml",
+                "[tool.poetry.dependencies]\n"
+                'requests = { version = "^1.0", python = 0x'
+                + big_hex
+                + " }\n",
+                "requests",
+                '"^1.0"',
+                '"^2.0"',
+                "python=0x",
+            ),
+            (
+                "pyproject.toml",
+                "[tool.poetry.dependencies]\n"
+                'requests = { version = "^1.0", python = 0o'
+                + big_octal
+                + " }\n",
+                "requests",
+                '"^1.0"',
+                '"^2.0"',
+                "python=0x",
+            ),
+            (
+                "pyproject.toml",
+                "[tool.poetry.dependencies]\n"
+                'requests = { version = "^1.0", python = 0b'
+                + big_binary
+                + " }\n",
+                "requests",
+                '"^1.0"',
+                '"^2.0"',
+                "python=0x",
+            ),
+            (
+                "Pipfile",
+                "[packages]\n"
+                'foo = { version = "==1.0", markers = [0x'
+                + big_hex
+                + "] }\n",
+                "foo",
+                '"==1.0"',
+                '"==2.0"',
+                "markers=[0x",
+            ),
+        )
+        for path, old, key, old_version, new_version, prefix in cases:
+            parser = (
+                auto_mode._parse_toml_content
+                if path == "pyproject.toml"
+                else auto_mode._parse_pipfile_content
+            )
+            first, first_bad = parser(old)
+            second, second_bad = parser(old)
+            assert first_bad is False and second_bad is False
+            tokens1 = sorted(first.markers[key])
+            tokens2 = sorted(second.markers[key])
+            assert tokens1 and tokens1 == tokens2
+            assert any(
+                token.startswith(prefix) for token in tokens1
+            ), tokens1[:1]
+            new = old.replace(old_version, new_version)
+            facts = self._content_facts(path, old, new)
+            classes = self._classify(facts)
+            assert isinstance(classes, list)
+            assert "major_updates" in classes
+            assert "unclassified" not in classes
+            assert classes == self._classify(facts)
+
+        old_first = (
+            "[tool.poetry.dependencies]\n"
+            'requests = { version = "^1.0", python = [0x'
+            + big_hex
+            + "] }\n"
+        )
+        old_other = (
+            "[tool.poetry.dependencies]\n"
+            'requests = { version = "^1.0", python = [0x'
+            + big_other
+            + "] }\n"
+        )
+        first, _ = auto_mode._parse_toml_content(old_first)
+        other, _ = auto_mode._parse_toml_content(old_other)
+        assert first.markers["requests"] != other.markers["requests"]
+
+    # --- R85-5: cap-neutral retry for answered parked non-PR items ---
+
+    def test_round85_ind_select_next_cap_retry_paths(self):
+        cap_one = _policy(motions=["bugs"], open_pr_cap=1)
+        pr37 = self._pr(37)
+        issue7 = {"number": 7, "title": "Broken widget", "labels": ["bug"]}
+        expected_cap = {
+            "open_auto_owned": 1,
+            "unfinished_jobs": 0,
+            "limit": 1,
+            "remaining": 0,
+        }
+        answered = self._parked_ledger("issue:7", "bugs", 37)
+        result = self._select(cap_one, [issue7], [pr37], answered)
+        assert result["action"] == "start", result
+        assert result["item"]["item_key"] == "issue:7"
+        assert result["item"]["pr_number"] == 37
+        assert result["cap"] == expected_cap
+        unanswered = self._parked_ledger(
+            "issue:7", "bugs", 37, answered=False
+        )
+        blocked = self._select(cap_one, [issue7], [pr37], unanswered)
+        assert blocked["action"] == "none"
+        assert blocked["reason"] == "cap_reached"
+        assert blocked["cap"] == expected_cap
+
+        create_policy = _policy(motions=["create"], open_pr_cap=1)
+        proposal = "Add gadget"
+        key = auto_mode.create_item_key(proposal)
+        origin_answered = self._parked_ledger(key, "create", 37)
+        origin = self._select(
+            create_policy, [], [pr37], origin_answered, proposal=proposal
+        )
+        assert origin["action"] == "start", origin
+        assert origin["item"]["item_key"] == key
+        assert origin["item"]["pr_number"] == 37
+        assert origin["cap"] == expected_cap
+        origin_blocked = self._select(
+            create_policy,
+            [],
+            [pr37],
+            self._parked_ledger(key, "create", 37, answered=False),
+            proposal=proposal,
+        )
+        assert origin_blocked["action"] == "none"
+        assert origin_blocked["reason"] == "cap_reached"
+
+        pr_ledger = [
+            _job(job_id="j1", item_key="pr:37", motion="backlog", pr=37),
+            _row("job-end", job_id="j1", outcome="parked"),
+            _row(
+                "park",
+                item_key="pr:37",
+                needs="owner",
+                tried="t",
+                recommendation="r",
+            ),
+            _row("answer", item_key="pr:37", text="proceed"),
+        ]
+        pr_retry = self._select(
+            _policy(motions=["backlog"], open_pr_cap=1),
+            [],
+            [pr37],
+            pr_ledger,
+        )
+        assert pr_retry["action"] == "start", pr_retry
+        assert pr_retry["item"]["item_key"] == "pr:37"
+        assert pr_retry["cap"] == expected_cap
+
+        other_pr = self._pr(38)
+        other_rows = [
+            _job(job_id="j2", item_key="pr:38", motion="backlog", pr=38),
+            _row("job-end", job_id="j2", outcome="merge-ready"),
+        ]
+        closed = self._select(
+            _policy(motions=["bugs"], open_pr_cap=1),
+            [issue7],
+            [other_pr],
+            answered + other_rows,
+        )
+        assert closed["action"] == "none"
+        assert closed["reason"] == "cap_reached"
+        assert closed["cap"] == expected_cap
+        assert closed["item"] is None
+
+    # --- R85-6: pnpm flow nesting depth bound ---
+
+    def test_round85_ind_pnpm_flow_depth_bounded(self):
+        for depth, expected_bad in (
+            (30, False),
+            (50, False),
+            (64, False),
+            (65, True),
+        ):
+            text = "unknownSection: " + "[" * depth + "]" * depth + "\n"
+            _, bad = auto_mode._parse_pnpm_workspace_content(text)
+            assert bad is expected_bad, depth
+        deep = "unknownSection: " + "[" * 1500 + "]" * 1500 + "\n"
+        start = time.perf_counter()
+        _, bad = auto_mode._parse_pnpm_workspace_content(deep)
+        assert bad is True
+        assert time.perf_counter() - start < 2.0
+        facts = self._content_facts(
+            "pnpm-workspace.yaml",
+            "packages:\n  - packages/*\n",
+            deep,
+        )
+        start = time.perf_counter()
+        classes = self._classify(facts)
+        assert classes == ["unclassified"]
+        assert time.perf_counter() - start < 2.0
+        depth65 = "unknownSection: " + "[" * 65 + "]" * 65 + "\n"
+        classes65 = self._classify(
+            self._content_facts(
+                "pnpm-workspace.yaml",
+                "packages:\n  - packages/*\n",
+                depth65,
+            )
+        )
+        assert classes65 == ["unclassified"]

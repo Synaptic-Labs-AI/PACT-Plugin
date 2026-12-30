@@ -429,16 +429,31 @@ _DATA_DELETION_PATTERNS = (
 )
 
 _SECRET_PATTERNS = (
-    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
+    re.compile(r"-----BEGIN [A-Z ]{0,128}PRIVATE KEY-----"),
     re.compile(
-        r"(?i)(?:api[_-]?key|secret|password|access[_-]?token)\w*[\"']?\s*[:=]\s*"
-        r"(?:[\"'][^\"']{8,}[\"']|"
-        r"(?!(?:[A-Za-z_][A-Za-z0-9_]*\.)*[A-Za-z_][A-Za-z0-9_]*\s*[\(\[{])"
-        r"(?=[A-Za-z0-9_+/=.!@#$%^&*~?|:\-]*[0-9+/=!@#$%^&*~?|:\-])"
-        r"[A-Za-z0-9_+/=.!@#$%^&*~?|:\-]{12,})"
+        r"(?i)(?:api[_-]?key|secret|password|access[_-]?token)\w{0,64}[\"']?\s{0,64}[:=]\s{0,64}"
+        r"(?:[\"'][^\"']{8,1024}[\"']|"
+        r"(?!(?:[A-Za-z_][A-Za-z0-9_]{0,64}\.){0,64}[A-Za-z_][A-Za-z0-9_]{0,64}\s{0,64}[\(\[{])"
+        r"(?=[A-Za-z0-9_+/=.!@#$%^&*~?|:\-]{0,1024}[0-9+/=!@#$%^&*~?|:\-])"
+        r"[A-Za-z0-9_+/=.!@#$%^&*~?|:\-]{12,1024})"
     ),
-    re.compile(r"\b(?:ghp_|gho_|github_pat_)\w+"),
+    re.compile(r"\b(?:ghp_|gho_|github_pat_)\w{1,256}"),
 )
+
+
+def _line_has_secret(line: str) -> bool:
+    if (
+        "PRIVATE KEY-----" in line
+        and _SECRET_PATTERNS[0].search(line) is not None
+    ):
+        return True
+    if (":" in line or "=" in line) and _SECRET_PATTERNS[1].search(line) is not None:
+        return True
+    if any(
+        token in line for token in ("ghp_", "gho_", "github_pat_")
+    ) and _SECRET_PATTERNS[2].search(line) is not None:
+        return True
+    return False
 
 _BILLING_RE = re.compile(
     r"(billing|payments?|stripe|subscriptions?|invoices?|checkout|pricing|charges?|refunds?)",
@@ -964,18 +979,62 @@ def _rust_char_literal_end(line: str, pos: int):
     return None
 
 
-def _rust_bracket_matches(lines):
-    """Precompute bracket matches and attribute openers in one scan."""
-    matches = {}
-    stack = []
+def _rust_raw_string_start(line: str, pos: int):
+    """Return (hash_count, after_open_quote) for a raw string at pos, or None."""
+    if pos >= len(line):
+        return None
+    if pos > 0 and (line[pos - 1].isalnum() or line[pos - 1] in "_'"):
+        return None
+    if line.startswith("br", pos) or line.startswith("cr", pos):
+        index = pos + 2
+    elif line[pos] == "r":
+        index = pos + 1
+    else:
+        return None
+    hashes_start = index
+    while index < len(line) and line[index] == "#":
+        index += 1
+    if index < len(line) and line[index] == '"':
+        return index - hashes_start, index + 1
+    return None
+
+
+def _rust_raw_string_close(line: str, quote_pos: int, hashes: int):
+    """Return the index after a matching raw-string close, or None."""
+    if quote_pos >= len(line) or line[quote_pos] != '"':
+        return None
+    index = quote_pos + 1
+    remaining = hashes
+    while remaining and index < len(line) and line[index] == "#":
+        index += 1
+        remaining -= 1
+    if remaining:
+        return None
+    return index
+
+
+def _rust_scan_brackets(lines, *, skip_char_literals):
+    """Tokenize bracket and attribute positions from Rust source lines."""
+    tokens = []
     candidates = []
+    candidate_token_indices = set()
     block_depth = 0
     in_string = False
+    raw_hashes = None
     line_index = 0
     while line_index < len(lines):
         line = lines[line_index]
         pos = 0
         while pos < len(line):
+            if raw_hashes is not None:
+                if line[pos] == '"':
+                    end = _rust_raw_string_close(line, pos, raw_hashes)
+                    if end is not None:
+                        raw_hashes = None
+                        pos = end
+                        continue
+                pos += 1
+                continue
             if block_depth:
                 if line.startswith("/*", pos):
                     block_depth += 1
@@ -1005,30 +1064,90 @@ def _rust_bracket_matches(lines):
                 in_string = True
                 pos += 1
                 continue
-            if ch == "'":
+            if ch == "'" and skip_char_literals:
                 end = _rust_char_literal_end(line, pos)
                 if end is not None:
                     pos = end
                     continue
                 pos += 1
                 continue
+            raw_start = _rust_raw_string_start(line, pos)
+            if raw_start is not None:
+                raw_hashes, pos = raw_start
+                continue
             if ch == "#":
                 inner = line.startswith("#![", pos)
                 outer = line.startswith("#[", pos)
                 if inner or outer:
-                    candidates.append((line_index, pos, 3 if inner else 2))
+                    open_len = 3 if inner else 2
+                    candidates.append((line_index, pos, open_len))
+                    token_index = len(tokens)
+                    tokens.append((line_index, pos + open_len - 1, "["))
+                    candidate_token_indices.add(token_index)
+                    pos += open_len
+                    continue
                 pos += 1
                 continue
-            if ch in "([{":
-                stack.append((line_index, pos, ch))
-            elif ch in ")]}" and stack:
-                if len(stack) == 1 and stack[-1][2] == "[" and ch != "]":
-                    pos += 1
-                    continue
-                open_line, open_col, _ = stack.pop()
-                matches[(open_line, open_col)] = (line_index, pos)
+            if ch in "([{)]}":
+                tokens.append((line_index, pos, ch))
             pos += 1
+        if raw_hashes is None:
+            in_string = False
         line_index += 1
+    return tokens, candidates, candidate_token_indices
+
+
+def _rust_match_brackets(tokens, candidate_token_indices):
+    """Match attribute openers to closers using the parent depth rule.
+
+    Nested brackets consume a closer regardless of type, a non-']' closer at
+    attribute depth one is ignored, and ']' at depth one closes the attribute.
+    """
+    matches = {}
+    pending = []
+    monotonic = []
+    balance = 0
+    for token_index, (token_line, token_col, ch) in enumerate(tokens):
+        prefix_value = balance
+        while monotonic and monotonic[-1][1] >= prefix_value:
+            monotonic.pop()
+        prev_less = monotonic[-1][0] if monotonic else -1
+        monotonic.append((token_index, prefix_value))
+        if ch == "]":
+            while pending and pending[-1] >= prev_less:
+                open_index = pending.pop()
+                open_line, open_col, _ = tokens[open_index]
+                matches[(open_line, open_col)] = (token_line, token_col)
+        balance += 1 if ch in "([{" else -1
+        if token_index in candidate_token_indices:
+            pending.append(token_index)
+    return matches
+
+
+def _rust_bracket_matches(lines):
+    """Precompute bracket matches and attribute openers in one scan.
+
+    Matches each attribute opener with the parent depth rule. Raw strings
+    skip their contents; normal strings end at line boundaries. An attribute
+    that cannot close under char-literal skipping falls back to the parent's
+    char-blind scan, so malformed input keeps parent parity without changing
+    balanced char-literal attributes.
+    """
+    tokens, candidates, candidate_token_indices = _rust_scan_brackets(
+        lines, skip_char_literals=True
+    )
+    matches = _rust_match_brackets(tokens, candidate_token_indices)
+    candidate_keys = {
+        (line, pos + open_len - 1) for line, pos, open_len in candidates
+    }
+    if not candidate_keys.issubset(matches) and any("'" in line for line in lines):
+        alt_tokens, _, alt_indices = _rust_scan_brackets(
+            lines, skip_char_literals=False
+        )
+        alt_matches = _rust_match_brackets(alt_tokens, alt_indices)
+        for key in candidate_keys:
+            if key not in matches and key in alt_matches:
+                matches[key] = alt_matches[key]
     return matches, candidates
 
 
@@ -1039,12 +1158,24 @@ def _rust_attribute_code(
     code_chars = list(lines[start_line][start_col:after_open])
     block_depth = 0
     in_string = False
+    raw_hashes = None
     line_index = start_line
     pos = after_open
     while line_index <= end_line:
         line = lines[line_index]
         limit = end_col if line_index == end_line else len(line)
         while pos < limit:
+            if raw_hashes is not None:
+                if line[pos] == '"':
+                    end = _rust_raw_string_close(line, pos, raw_hashes)
+                    if end is not None and end <= limit:
+                        code_chars.append(line[pos:end])
+                        raw_hashes = None
+                        pos = end
+                        continue
+                code_chars.append(line[pos])
+                pos += 1
+                continue
             if block_depth:
                 if line.startswith("/*", pos):
                     block_depth += 1
@@ -1073,6 +1204,12 @@ def _rust_attribute_code(
                 pos += 2
                 continue
             ch = line[pos]
+            raw_start = _rust_raw_string_start(line, pos)
+            if raw_start is not None and raw_start[1] <= limit:
+                raw_hashes, after_quote = raw_start
+                code_chars.append(line[pos:after_quote])
+                pos = after_quote
+                continue
             if ch == '"':
                 in_string = True
                 code_chars.append(ch)
@@ -1094,6 +1231,7 @@ def _rust_attribute_code(
         line_index += 1
         code_chars.append("\n")
         pos = 0
+        in_string = False
     return "".join(code_chars)
 
 
@@ -3156,14 +3294,38 @@ def select_next(
             return head_sha.lower()
         return None
 
-    retryable_prs = set(stale_prs) | {
-        number
-        for number in owned
-        if parked_answered(f"pr:{number}", ledger)
-        or pr_origin_answered_ineligible(number)
+    non_pr_retryable_pr_by_item = {}
+    parked_non_pr_keys = {
+        row.get("item_key")
+        for row in ledger
+        if row.get("event") in ("park", "answer")
+        and isinstance(row.get("item_key"), str)
+        and not row["item_key"].startswith("pr:")
     }
+    for item_key in parked_non_pr_keys:
+        if not parked_answered(item_key, ledger):
+            continue
+        pr_number = owned_open_pr_for_item(item_key)
+        if pr_number is not None and not is_non_default_base(pr_number):
+            non_pr_retryable_pr_by_item[item_key] = pr_number
+
+    retryable_prs = (
+        set(stale_prs)
+        | {
+            number
+            for number in owned
+            if parked_answered(f"pr:{number}", ledger)
+            or pr_origin_answered_ineligible(number)
+        }
+        | set(non_pr_retryable_pr_by_item.values())
+    )
 
     cap_blocked = cap["open_auto_owned"] + cap["unfinished_jobs"] >= cap["limit"]
+    non_pr_retryable_available = any(
+        not parked_unanswered(f"pr:{number}", ledger)
+        and not pr_origin_parked_unanswered(number)
+        for number in non_pr_retryable_pr_by_item.values()
+    )
     stale_regate_available = any(
         not parked_unanswered(f"pr:{number}", ledger)
         and not pr_origin_parked_unanswered(number)
@@ -3173,7 +3335,7 @@ def select_next(
             or not pr_origin_parked_answered(number)
         )
         for number in retryable_prs
-    )
+    ) or non_pr_retryable_available
     if cap_blocked and not stale_regate_available:
         return {
             "action": "none",
@@ -3288,7 +3450,7 @@ def select_next(
         if not cap_blocked:
             return True
         if not item_key.startswith("pr:"):
-            return False
+            return item_key in non_pr_retryable_pr_by_item
         try:
             number = int(item_key.split(":", 1)[1])
         except ValueError:
@@ -12690,7 +12852,9 @@ def _yaml_flow_collection_end(text: str, start: int) -> int | None:
     return None
 
 
-def _yaml_flow_merge_key_value_bearing(value: str) -> bool:
+def _yaml_flow_merge_key_value_bearing(value: str, depth: int = 1) -> bool:
+    if depth > _PNPM_WORKSPACE_MAX_DEPTH:
+        return True
     text = value.strip()
     if not text:
         return False
@@ -12711,7 +12875,7 @@ def _yaml_flow_merge_key_value_bearing(value: str) -> bool:
                 key, raw_value = split
             if _pnpm_flow_map_key_norm(key) == "<<":
                 return True
-            if raw_value and _yaml_flow_merge_key_value_bearing(raw_value):
+            if raw_value and _yaml_flow_merge_key_value_bearing(raw_value, depth + 1):
                 return True
         return False
     if text.startswith("["):
@@ -12720,12 +12884,16 @@ def _yaml_flow_merge_key_value_bearing(value: str) -> bool:
         items = _pnpm_split_inline_list(text[1:-1])
         if items is None:
             return False
-        return any(_yaml_flow_merge_key_value_bearing(item) for item in items)
+        return any(
+            _yaml_flow_merge_key_value_bearing(item, depth + 1) for item in items
+        )
     return False
 
 
-def _yaml_flow_merge_key_bearing(content: str) -> bool:
+def _yaml_flow_merge_key_bearing(content: str, depth: int = 1) -> bool:
     """True when a flow collection in content has a nested `<<` mapping key."""
+    if depth > _PNPM_WORKSPACE_MAX_DEPTH:
+        return True
     text = content.strip()
     if not text:
         return False
@@ -12761,12 +12929,14 @@ def _yaml_flow_merge_key_bearing(content: str) -> bool:
         if char in "{[":
             end = _yaml_flow_collection_end(text, index)
             if end is not None:
-                if _yaml_flow_merge_key_value_bearing(text[index : end + 1]):
+                if _yaml_flow_merge_key_value_bearing(
+                    text[index : end + 1], depth
+                ):
                     return True
                 index = end + 1
                 scalar_start = False
                 continue
-            return _yaml_flow_merge_key_value_bearing(text[index:])
+            return _yaml_flow_merge_key_value_bearing(text[index:], depth)
         if char.isspace() or char in ":[{,":
             scalar_start = True
         else:
@@ -13375,6 +13545,56 @@ _INLINE_DEP_HANDLED_KEYS = frozenset(
 )
 
 
+_INLINE_FALLBACK_MAX_DEPTH = 64
+
+
+def _inline_constraint_fallback_token(value, depth: int = 0) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, int):
+        return hex(value)
+    if depth >= _INLINE_FALLBACK_MAX_DEPTH:
+        return f"<{type(value).__name__}:depth>"
+    if isinstance(value, list):
+        members = ",".join(
+            _inline_constraint_fallback_token(item, depth + 1) for item in value
+        )
+        return f"[{members}]"
+    if isinstance(value, tuple):
+        members = ",".join(
+            _inline_constraint_fallback_token(item, depth + 1) for item in value
+        )
+        if len(value) == 1:
+            members += ","
+        return f"({members})"
+    if isinstance(value, dict):
+        items = sorted(
+            value.items(),
+            key=lambda item: (
+                _inline_constraint_fallback_token(item[0], depth + 1),
+                _inline_constraint_fallback_token(item[1], depth + 1),
+            ),
+        )
+        members = ",".join(
+            _inline_constraint_fallback_token(key, depth + 1)
+            + ":"
+            + _inline_constraint_fallback_token(item, depth + 1)
+            for key, item in items
+        )
+        return "{" + members + "}"
+    try:
+        return repr(value)
+    except (ValueError, RecursionError):
+        return f"<{type(value).__name__}:unrepresentable>"
+
+
+def _inline_constraint_repr_key(value) -> str:
+    try:
+        return repr(value)
+    except (ValueError, RecursionError):
+        return _inline_constraint_fallback_token(value)
+
+
 def _inline_constraint_scalar(value) -> str:
     if isinstance(value, str):
         return json.dumps(re.sub(r"\s+", " ", value.strip()))
@@ -13382,15 +13602,21 @@ def _inline_constraint_scalar(value) -> str:
         try:
             ordered = sorted(value)
         except TypeError:
-            ordered = sorted(value, key=repr)
+            ordered = sorted(value, key=_inline_constraint_repr_key)
         try:
             return json.dumps(ordered)
         except (TypeError, ValueError):
-            return repr(ordered)
+            try:
+                return repr(ordered)
+            except (ValueError, RecursionError):
+                return _inline_constraint_fallback_token(ordered)
     try:
         return json.dumps(value, sort_keys=True, separators=(",", ":"))
     except (TypeError, ValueError):
-        return repr(value)
+        try:
+            return repr(value)
+        except (ValueError, RecursionError):
+            return _inline_constraint_fallback_token(value)
 
 
 def _constraint_token(field: str, value) -> str:
@@ -14531,9 +14757,7 @@ def classify_boundary(diff_facts: dict, policy: dict) -> list[str]:
         matched["data_deletion_or_migration"] = True
 
     if any(_boundary_matches_any(SECRET_PATH_GLOBS, path) for path in paths) or any(
-        pattern.search(line)
-        for pattern in _SECRET_PATTERNS
-        for line in non_test_added_lines
+        _line_has_secret(line) for line in non_test_added_lines
     ):
         matched["secrets"] = True
 
