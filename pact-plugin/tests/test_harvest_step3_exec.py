@@ -89,10 +89,11 @@ class Run:
         ns.update(
             Path=Path, datetime=datetime, timezone=timezone,
             task_list_dir=f"/cfg/tasks/{this}" if this else "",
-            realign_events=[{"type": "team_realigned", "from": t} for t in realign],
-            journal=list(journal),
+            journal=[*({"type": "team_realigned", "from": t} for t in realign), *journal],
             tasklist_ids=list(tasklist),
-            census={team: set(ids) for team, ids in (census or {}).items()},
+            # Step 1 gives every store it lists a key, also when it admits no id.
+            census={team: set((census or {}).get(team, ()))
+                    for team in (this, *realign, *(census or {}))},
             processed_tokens=set(processed),
             forced_ids=set(forced),
             report=self._report,
@@ -206,12 +207,17 @@ def test_another_sessions_file_of_the_same_number_is_not_united():
     assert [(h, m) for _, h, m in run.processed] == [(H, None)]
 
 
-# 1e -- mutant: an old event is compared with a store that only a name gives
-def test_an_old_format_event_is_compared_with_the_realigned_stores_only():
-    stores = {_MIDDLE: {"5": task(owner="other")}, THIS: {"5": task()}}
-    run = Run([{"type": "session_start", "team": _MIDDLE}, ev("5")], stores, realign=())
-    assert run.sections() == [None]
-    assert all(team != _MIDDLE for team, _ in run.reads)
+# 1e -- mutant: an old event is compared with a store that Step 1 did not list
+@pytest.mark.parametrize("naming", [
+    {"type": "session_start", "team": _MIDDLE},
+    {"type": "team_realigned", "from": _MIDDLE, "to": THIS},
+], ids=["start", "from"])
+@pytest.mark.parametrize("listed", [False, True])
+def test_an_old_format_event_is_compared_with_the_listed_stores_only(naming, listed):
+    run = Run([naming, ev("5")], {_MIDDLE: {"5": task()}}, realign=(),
+              census={_MIDDLE: ()} if listed else {})
+    assert run.sections() == [f"team={_MIDDLE}" if listed else None]
+    assert ((_MIDDLE, "5") in run.reads) == listed
 
 
 # 1f -- mutant: the recovery keeps only one form of a token of the session

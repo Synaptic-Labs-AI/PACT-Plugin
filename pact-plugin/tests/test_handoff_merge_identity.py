@@ -1277,7 +1277,7 @@ class TestHarvestRuleProse:
         and admission is per store."""
         assert (
             "for team in from_stores:\n"
-            "    for task_id in census.get(team, set()):\n"
+            "    for task_id in census[team]:\n"
             "        candidates.add((team, task_id))" in SKILL_TEXT
         )
         disk_only = self._from_disk_only_branch()
@@ -1690,17 +1690,14 @@ class TestHarvestRuleProse:
         assert "Skipping leaves the event UNMATCHED" not in SKILL_TEXT
 
     def test_s3_realign_team_names_go_through_the_shared_filter(self):
-        """`from_stores` and `from_teams` are built from journal-supplied
-        names, so they go through `safe_from_teams`: a non-str, an unsafe
+        """`from_teams` is built from journal-supplied names, so they go
+        through `safe_from_teams`: a non-str, an unsafe
         path component and this team's own name never enter a list, and
-        each rejection is reported."""
-        assert (
-            "from_stores, _ = safe_from_teams(realign_events, this_team)"
-            in SKILL_TEXT
-        )
-        assert "from_teams, from_reports = safe_from_teams(\n    [*realign_events," in SKILL_TEXT
+        each rejection is reported. `from_stores` only narrows that list."""
+        assert "from_teams, from_reports = safe_from_teams(\n    [{\"from\": e.get(field)}" in SKILL_TEXT
+        assert "from_stores = [team for team in from_teams if team in census]" in SKILL_TEXT
         assert "for line in dict.fromkeys(from_reports):" in SKILL_TEXT
-        assert "Never join a `from` that route rejected into a path" in SKILL_TEXT
+        assert "Never join a name that route rejected into a path" in SKILL_TEXT
 
     def test_step31_item1_uses_only_the_metadata_step3_passed(self):
         """Step 3.1 reads task-file siblings ONLY through the metadata Step 3

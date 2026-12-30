@@ -20,6 +20,7 @@ line number.
 import ast
 import copy
 import functools
+import itertools
 import re
 from collections import Counter
 
@@ -138,9 +139,13 @@ def arms():
         if not marks:
             out.append((name, fn))
             continue
-        argname, values = marks[0].args[0], marks[0].args[1]
-        for value in values:
-            out.append((f"{name}[{value!r}]", lambda fn=fn, a=argname, v=value: fn(**{a: v})))
+        # One mark can name several arguments, and marks can be stacked.
+        names = [[n.strip() for n in m.args[0].split(",")] for m in marks]
+        for combo in itertools.product(*(m.args[1] for m in marks)):
+            kwargs = {}
+            for argnames, value in zip(names, combo):
+                kwargs.update(zip(argnames, value if len(argnames) > 1 else (value,)))
+            out.append((f"{name}[{combo!r}]", functools.partial(fn, **kwargs)))
     return out
 
 

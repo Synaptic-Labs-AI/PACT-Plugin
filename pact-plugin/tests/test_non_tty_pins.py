@@ -1082,16 +1082,39 @@ def test_a_failed_pin_shows_where_the_text_parts(text, shown):
      "The task files under {config_dir}/tasks/{prior store}/ carry a quiescent completed task"),
     ("skills/pact-handoff-harvest/SKILL.md",
      "1. Read {config_dir}/tasks/{prior store}/, the folder of step 3. Directory absent,"),
-    # Every name the journal gives a session counts; only a realigned `from` is censused.
+    # Every name the journal gives a session counts; one list decides which stores are read
+    # in full.
     ("skills/pact-handoff-harvest/SKILL.md",
      "each from and to of a team_realigned event and each team, saved_team and session_id of "
      'a session_start event is a name of this session. Pass all of them, each as {"from": '
      "name}, to the safe_from_teams route: it keeps each valid name that is not this team, "
      "once. That list is from_teams wherever this file routes an event; the Step 3 block "
-     "builds it from the journal. Census ONLY the stores that a from names: another name can "
-     "be a live session's team, so there read only the task file of an id that a journal "
-     "event names under it. For the census, read team_realigned events the same way as source "
-     "1 (--type team_realigned) and pass them to the same route."),
+     "builds it from the journal and reports each rejection. Never join a name that route "
+     "rejected into a path. **Decide here, once, which of these names' stores to list.** List "
+     "a kept name's store unless the name is another session's. The team of the journal's "
+     "first session_start event is never another session's, and neither is a name that holds "
+     "no session id (session- and its first 8 characters, or the full id). For each other "
+     "name, run find '{config_dir}/pact-sessions/' -mindepth 2 -maxdepth 2 -type d -name "
+     "'XXXXXXXX*' ! -name '{session_id}', with those 8 characters and this session's id, the "
+     "last part of $SESSION_DIR; {config_dir} is $CLAUDE_CONFIG_DIR when set and non-empty, "
+     "otherwise $HOME/.claude. If it prints a line, the name is another session's. If it errors, do not list the "
+     "store, and report the error. In a store you do not list, read only the task file of an "
+     "id that a journal event names under that name. For each store {from} you list, run the "
+     "source 3 census on its directory"),
+    ("skills/pact-handoff-harvest/SKILL.md",
+     "Decide it by content against the stores whose names you hold: this team's store, and "
+     "each other store you list (Step 1 source 4)."),
+    ("skills/pact-handoff-harvest/SKILL.md",
+     "census is the Step 1 metadata census over that store and each store that source 4 lists "
+     "for that session, with its id and its journal in place of yours;"),
+    ("protocols/pact-state-recovery.md",
+     "saved_team (the team recorded for this session before this start)"),
+    ("protocols/pact-state-recovery.md",
+     "and the in-progress tasks in every task store of the previous session: each team its "
+     "journal names, the team whose config names it as lead, and the folders named for its id "
+     "2. Either present"),
+    ("protocols/pact-state-recovery.md",
+     "so that the harvest covers the session's other names."),
     ("skills/pact-handoff-harvest/SKILL.md",
      "processed_tokens is every token in your section that starts with {prior team}/ or with "
      "another name of that session (Step 1 source 4), both as it is and with that prefix "
