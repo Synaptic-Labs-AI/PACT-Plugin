@@ -439,7 +439,12 @@ _SECRET_PATTERNS = (
     ),
     re.compile(r"\b(?:ghp_|gho_|github_pat_)\w{1,256}"),
     re.compile(
-        r"\b[A-Z][A-Z0-9_]{0,64}[\"']?\s{0,64}[:=]\s{0,64}"
+        r"\b"
+        r"(?=[A-Z][A-Z0-9_]{0,64}[\"']?\s{0,64}[:=])"
+        r"(?=(?:[A-Z0-9_]{0,63}_)?"
+        r"(?:CREDENTIALS|CREDENTIAL|PASSWORD|PASSWD|SECRETS|SECRET|TOKENS|TOKEN|KEYS|KEY)"
+        r"(?:_[A-Z0-9_]{0,63})?[\"']?\s{0,64}[:=])"
+        r"[A-Z][A-Z0-9_]{0,64}[\"']?\s{0,64}[:=]\s{0,64}"
         r"(?!(?:[A-Za-z_][A-Za-z0-9_]{0,64}\.){0,64}[A-Za-z_][A-Za-z0-9_]{0,64}\s{0,64}[\(\[{])"
         r"[A-Za-z]{12,1024}(?![A-Za-z0-9_])"
     ),
@@ -558,6 +563,9 @@ _REQ_SPEC_RE = re.compile(
 _REQ_OP_RE = re.compile(r"^(?:==|>=|<=|~=|!=|>|<)")
 _REQ_URL_RE = re.compile(
     r"""^["']?([A-Za-z0-9_.\-]+)\s*(?:\[[^\]]+\])?\s*@\s*(?P<payload>\S+)"""
+)
+_REQ_EXTRAS_HEAD_RE = re.compile(
+    r"""^["']?[A-Za-z0-9_.\-]+\s*\[\s*([^\]]*?)\s*\]"""
 )
 _REQ_DIRECT_URL_SCHEMES = frozenset(
     {
@@ -1934,12 +1942,26 @@ def _read_state_unlocked(root: Path) -> dict:
 def _write_state_unlocked(root: Path, state: dict) -> None:
     temp_path = root / f".state.json.{os.getpid()}.tmp"
     fd = None
+
+    def _discard_temp() -> None:
+        nonlocal fd
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+            fd = None
+        try:
+            temp_path.unlink()
+        except OSError:
+            pass
+
     try:
         # Create the temp file at 0600 from the start so the lease token is
         # never readable under the default umask before chmod.
         fd = os.open(
             temp_path,
-            os.O_WRONLY | os.O_CREAT | os.O_TRUNC,
+            os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW,
             0o600,
         )
         os.fchmod(fd, 0o600)
@@ -1951,17 +1973,11 @@ def _write_state_unlocked(root: Path, state: dict) -> None:
             os.fsync(handle.fileno())
         os.replace(temp_path, root / "state.json")
     except OSError as exc:
-        try:
-            temp_path.unlink()
-        except OSError:
-            pass
+        _discard_temp()
         raise FactError("state_unwritable", f"cannot write state.json: {exc}")
-    finally:
-        if fd is not None:
-            try:
-                os.close(fd)
-            except OSError:
-                pass
+    except BaseException:
+        _discard_temp()
+        raise
 
 
 def _append_ledger_unlocked(root: Path, row: dict) -> None:
@@ -2171,15 +2187,31 @@ def _valid_job_base(job: dict) -> str | None:
 
 
 def _most_recent_pr_job(ledger: list[dict], pr: int) -> dict | None:
+    """Most recently created job whose latest state belongs to PR ``pr``.
+
+    Creation order is each job's first job-row occurrence in the ledger;
+    ties (if any) break on the last occurrence's ledger order.
+    """
     latest = latest_jobs(ledger)
-    recent = None
-    for row in ledger:
+    first_order: dict[str, int] = {}
+    last_order: dict[str, int] = {}
+    for index, row in enumerate(ledger):
         if row.get("event") != "job":
             continue
-        job = latest.get(row.get("job_id"))
-        if job is not None and job.get("pr") == pr:
-            recent = job
-    return recent
+        job_id = row.get("job_id")
+        if not isinstance(job_id, str):
+            continue
+        first_order.setdefault(job_id, index)
+        last_order[job_id] = index
+    candidates = [
+        (first_order[job_id], last_order.get(job_id, first_order[job_id]), job)
+        for job_id, job in latest.items()
+        if job.get("pr") == pr and job_id in first_order
+    ]
+    if not candidates:
+        return None
+    candidates.sort(key=lambda item: (item[0], item[1]))
+    return candidates[-1][2]
 
 
 def _resolve_pr_base(ledger: list[dict], pr: int):
@@ -4966,6 +4998,31 @@ def _requirement_marker_tail(
     return normalized or None
 
 
+def _requirement_extras_token(
+    text: str, *, strip_backslash: bool = False
+) -> str | None:
+    """Order-insensitive PEP 508 extras marker token for a requirement line."""
+    if not isinstance(text, str):
+        return None
+    candidate = text.strip()
+    if strip_backslash:
+        candidate = candidate.rstrip("\\").strip()
+    candidate = _strip_requirement_comment(candidate)
+    match = _REQ_EXTRAS_HEAD_RE.match(candidate)
+    if match is None:
+        return None
+    parts = [part.strip() for part in match.group(1).split(",")]
+    if not parts or any(
+        re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.\-]*", part) is None
+        for part in parts
+    ):
+        return None
+    extras = sorted({_python_dist_name(part) for part in parts})
+    if not extras:
+        return None
+    return "extras:" + ",".join(extras)
+
+
 def _join_requirement_continuations(lines):
     """Join trailing-backslash continuation lines like pip's join_lines."""
     joined = []
@@ -5539,6 +5596,11 @@ def _manifest_pairs_for_lines(lines, kind: str):
             if kind == "requirements"
             else None
         )
+        extras_marker = (
+            _requirement_extras_token(line, strip_backslash=True)
+            if kind == "requirements"
+            else None
+        )
         for name, version in parsed:
             pairs.setdefault(name, []).append(version)
             if source:
@@ -5549,6 +5611,8 @@ def _manifest_pairs_for_lines(lines, kind: str):
                 )
             if marker:
                 pairs.record_marker(name, marker)
+            if extras_marker:
+                pairs.record_marker(name, extras_marker)
             for digest in hashes:
                 pairs.record_hash(name, version, digest)
     if kind == "go_mod":
@@ -14019,6 +14083,10 @@ def _inline_constraint_tokens(spec: dict) -> list[str]:
     return tokens
 
 
+# Depth-990 [tool.*] tables stay valid; deeper tool tables fail closed.
+_TOML_TOOL_WALK_MAX_DEPTH = 990
+
+
 def _parse_toml_content(text: str):
     text = _strip_manifest_bom(text)
     try:
@@ -14087,11 +14155,14 @@ def _parse_toml_content(text: str):
                 source = _requirement_item_source(item)
                 editable_path = _editable_path_provenance(item)
                 marker = _requirement_marker_tail(item)
+                extras_marker = _requirement_extras_token(item)
                 for name, version in parsed:
                     pairs.setdefault(name, []).append(version)
                     pairs.record_source(name, version, source)
                     if marker:
                         pairs.record_marker(name, marker)
+                    if extras_marker:
+                        pairs.record_marker(name, extras_marker)
                     if editable_path:
                         pairs.editable_provenance.setdefault(
                             name, set()
@@ -14169,102 +14240,111 @@ def _parse_toml_content(text: str):
                 ):
                     bad = True
 
-            def walk_tool(node, path=()):
-                nonlocal bad
-                if isinstance(node, dict):
-                    for key, value in node.items():
-                        if (
-                            key == "dependency-groups"
-                            and len(path) >= 2
-                            and path[0] == "hatch"
-                            and path[1] == "envs"
-                        ):
-                            continue
-                        if key == "sources" and path == ("uv",):
-                            if not isinstance(value, dict):
+            stack = [(iter(tool.items()), (), 0)]
+            while stack:
+                iterator, path, depth = stack[-1]
+                try:
+                    key, value = next(iterator)
+                except StopIteration:
+                    stack.pop()
+                    continue
+                if (
+                    key == "dependency-groups"
+                    and len(path) >= 2
+                    and path[0] == "hatch"
+                    and path[1] == "envs"
+                ):
+                    continue
+                if key == "sources" and path == ("uv",):
+                    if not isinstance(value, dict):
+                        bad = True
+                    else:
+                        for raw_name, entry in value.items():
+                            if (
+                                not isinstance(raw_name, str)
+                                or not raw_name.strip()
+                            ):
                                 bad = True
-                            else:
-                                for raw_name, entry in value.items():
-                                    if (
-                                        not isinstance(raw_name, str)
-                                        or not raw_name.strip()
-                                    ):
-                                        bad = True
-                                        continue
-                                    source, source_bad = _uv_pyproject_source(
-                                        entry
-                                    )
-                                    if source_bad or not source:
-                                        bad = True
-                                        continue
-                                    uv_sources.setdefault(
-                                        _python_dist_name(raw_name), []
-                                    ).append(source)
-                            continue
-                        if path == ("uv",) and key in (
-                            "override-dependencies",
-                            "constraint-dependencies",
-                        ):
-                            if isinstance(value, list):
-                                add_list(value)
-                            else:
-                                bad = True
-                            continue
-                        if path == ("poetry",) and key == "source":
-                            identity, table_bad = (
-                                _pyproject_index_table_identity(value)
+                                continue
+                            source, source_bad = _uv_pyproject_source(
+                                entry
                             )
-                            if table_bad:
+                            if source_bad or not source:
                                 bad = True
-                            if identity:
-                                source_tables["poetry.source"] = identity
-                            continue
-                        if path == ("uv",) and key == "index":
-                            identity, table_bad = (
-                                _pyproject_index_table_identity(value)
+                                continue
+                            uv_sources.setdefault(
+                                _python_dist_name(raw_name), []
+                            ).append(source)
+                    continue
+                if path == ("uv",) and key in (
+                    "override-dependencies",
+                    "constraint-dependencies",
+                ):
+                    if isinstance(value, list):
+                        add_list(value)
+                    else:
+                        bad = True
+                    continue
+                if path == ("poetry",) and key == "source":
+                    identity, table_bad = (
+                        _pyproject_index_table_identity(value)
+                    )
+                    if table_bad:
+                        bad = True
+                    if identity:
+                        source_tables["poetry.source"] = identity
+                    continue
+                if path == ("uv",) and key == "index":
+                    identity, table_bad = (
+                        _pyproject_index_table_identity(value)
+                    )
+                    if table_bad:
+                        bad = True
+                    if identity:
+                        source_tables["uv.index"] = identity
+                    continue
+                if key in _TOOL_DEP_KEYS:
+                    if isinstance(value, dict):
+                        if path and path[0] == "poetry":
+                            # Poetry's [tool.poetry.dependencies]
+                            # python constraint is the interpreter
+                            # range, not a package dependency.
+                            value = {
+                                dep: spec
+                                for dep, spec in value.items()
+                                if dep != "python"
+                            }
+                        add_mapping(
+                            value,
+                            allow_group_lists=key
+                            in (
+                                "dev-dependencies",
+                                "optional-dependencies",
+                                "dependency-groups",
+                            ),
+                        )
+                    elif isinstance(value, list):
+                        add_list(value)
+                    else:
+                        bad = True
+                    continue
+                if isinstance(value, dict):
+                    if depth + 1 > _TOML_TOOL_WALK_MAX_DEPTH:
+                        return {}, True
+                    stack.append(
+                        (iter(value.items()), path + (key,), depth + 1)
+                    )
+                elif isinstance(value, list):
+                    children = [
+                        item for item in value if isinstance(item, dict)
+                    ]
+                    if children:
+                        if depth + 1 > _TOML_TOOL_WALK_MAX_DEPTH:
+                            return {}, True
+                        for item in reversed(children):
+                            stack.append(
+                                (iter(item.items()), path + (key,), depth + 1)
                             )
-                            if table_bad:
-                                bad = True
-                            if identity:
-                                source_tables["uv.index"] = identity
-                            continue
-                        if key in _TOOL_DEP_KEYS:
-                            if isinstance(value, dict):
-                                if path and path[0] == "poetry":
-                                    # Poetry's [tool.poetry.dependencies]
-                                    # python constraint is the interpreter
-                                    # range, not a package dependency.
-                                    value = {
-                                        dep: spec
-                                        for dep, spec in value.items()
-                                        if dep != "python"
-                                    }
-                                add_mapping(
-                                    value,
-                                    allow_group_lists=key
-                                    in (
-                                        "dev-dependencies",
-                                        "optional-dependencies",
-                                        "dependency-groups",
-                                    ),
-                                )
-                            elif isinstance(value, list):
-                                add_list(value)
-                            else:
-                                bad = True
-                            continue
-                        if isinstance(value, dict):
-                            walk_tool(value, path + (key,))
-                        elif isinstance(value, list):
-                            for item in value:
-                                if isinstance(item, dict):
-                                    walk_tool(item, path + (key,))
-                elif isinstance(node, list):
-                    for item in node:
-                        if isinstance(item, dict):
-                            walk_tool(item, path)
-
-            walk_tool(tool)
     for section_name in ("dependencies", "dev-dependencies", "optional-dependencies"):
         if section_name in doc:
             value = doc.get(section_name)
@@ -15011,15 +15091,23 @@ def _analyse_manifest_content_pair(
         if not isinstance(old_text, str):
             bad = True
         else:
-            old_pairs, parsed_bad = _parse_manifest_content(old_text, kind, path)
+            try:
+                old_pairs, parsed_bad = _parse_manifest_content(
+                    old_text, kind, path
+                )
+            except RecursionError:
+                old_pairs, parsed_bad = {}, True
             bad = bad or parsed_bad
     if new_text is not None:
         if not isinstance(new_text, str):
             bad = True
         else:
-            new_pairs, parsed_bad = _parse_manifest_content(
-                new_text, kind, path, npm_prior=npm_prior
-            )
+            try:
+                new_pairs, parsed_bad = _parse_manifest_content(
+                    new_text, kind, path, npm_prior=npm_prior
+                )
+            except RecursionError:
+                new_pairs, parsed_bad = {}, True
             bad = bad or parsed_bad
     major, disjoint = _compare_dependency_maps(
         old_pairs,
@@ -15173,25 +15261,30 @@ def classify_boundary(diff_facts: dict, policy: dict) -> list[str]:
         path_added = added.get(path) or []
         path_deleted = deleted.get(path) or []
         if rust_path and not is_test_path:
-            hunk_dict = added_hunks if isinstance(added_hunks, dict) else deleted_hunks
-            if isinstance(hunk_dict, dict):
+            added_groups = (
+                (added_hunks.get(path) or [])
+                if isinstance(added_hunks, dict)
+                else []
+            )
+            deleted_groups = (
+                (deleted_hunks.get(path) or [])
+                if isinstance(deleted_hunks, dict)
+                else []
+            )
+            rust_groups = [
+                hunk
+                for hunk in list(added_groups) + list(deleted_groups)
+                if hunk
+            ]
+            if rust_groups:
                 # Scan each hunk on its own so an unclosed raw-string opener
                 # in one hunk cannot hide a test marker in a later hunk.
-                rust_groups = [
-                    hunk
-                    for hunk in (
-                        (added_hunks if isinstance(added_hunks, dict) else {}).get(path)
-                        or []
-                    )
-                    + (
-                        (deleted_hunks if isinstance(deleted_hunks, dict) else {}).get(path)
-                        or []
-                    )
-                ]
                 marker_found = any(
                     _has_rust_test_marker(hunk) for hunk in rust_groups
                 )
             else:
+                # Empty or partial hunk maps carry no group for this path:
+                # fall back to the flat added/deleted line lists.
                 marker_found = (
                     _has_rust_test_marker(path_added)
                     or _has_rust_test_marker(path_deleted)
