@@ -22,6 +22,7 @@ import functools
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -562,6 +563,21 @@ def _empty_git_unanswered_note():
                   getattr(git_helpers, "_REGISTERED_HOOKS", None)):
         if cache is not None:
             cache.clear()
+
+
+@pytest.fixture(autouse=True)
+def _restore_sigterm_handler():
+    """Put the process's SIGTERM handler back after every test.
+
+    ``pact_wait.main()`` installs one for its process's life. A test that calls it
+    in-process would leave it to every later test in the worker, and a child
+    forked there would exit 143 on SIGTERM instead of dying by the signal.
+    """
+    before = signal.getsignal(signal.SIGTERM)
+    yield
+    # Only when changed: a test's own patch of ``signal.signal`` may still be active.
+    if signal.getsignal(signal.SIGTERM) is not before:
+        signal.signal(signal.SIGTERM, before)
 
 
 @pytest.fixture(autouse=True)

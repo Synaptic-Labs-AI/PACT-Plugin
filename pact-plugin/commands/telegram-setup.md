@@ -32,10 +32,10 @@ test -f ~/.claude/pact-telegram/.env && echo "EXISTS" || echo "MISSING"  # match
 
 ## Step 3: Validate Token Format
 
-Validate the token matches the pattern `\d+:[A-Za-z0-9_-]{35}`:
+Validate the token matches the pattern `[0-9]+:[A-Za-z0-9_-]{35}`:
 
 ```bash
-echo "$TOKEN" | grep -qE '^\d+:[A-Za-z0-9_-]{35}$'
+echo "$TOKEN" | grep -qE '^[0-9]+:[A-Za-z0-9_-]{35}$'
 ```
 
 - If **valid**: Continue to Step 4.

@@ -1,20 +1,31 @@
 """
 Location: pact-plugin/tests/test_non_tty_pins.py
-Summary: ENUMERATE-AND-ASSERT pins for the current Agent Team dispatch
-contract (#1673) and preserved non-TTY evidence (#1658/#1309). Every current
-Agent(...) dispatch site is named, team-scoped, ToolSearch-enabled, and free
-of legacy Agent execution-mode parameters. Ordered A–H recovery guidance is
-pinned by branch-specific markers inside stable structural regions. Exactly
-one operational legacy note lives in the plugin README; the root README and
-current probe arms carry none. Dated runbook evidence and the persona's Bash
-watcher flag remain intact. Sites are enumerated DYNAMICALLY from the tree,
-and the counted baselines make additions deliberate rather than silently
-passing an empty enumeration.
+Summary: ENUMERATE-AND-ASSERT pins for the Agent Team dispatch contract and the
+preserved non-TTY evidence (#1658/#1309/#1774). Every Agent(...) dispatch site
+is named, team-scoped and ToolSearch-enabled, and carries the spawn flag rule:
+`run_in_background: false` when the live Agent schema has that parameter,
+otherwise left out. A site is any call of a tool named Agent with an argument, in
+the scanned files: the tracked Markdown directly in the plugin's agents/, commands/,
+protocols/, reference/ and templates/ folders, in each skill's folder and its
+references/, and the plugin and root READMEs. "Agent" touching its bracket, with any
+prefix or marks, is always a call. With a space between, it is a call only when the
+brackets show a spawn's parameter with its value, or open with a quoted value, "{" or a
+<placeholder>; other brackets are prose. A subagent_type outside a call must be pinned.
+NOT SEEN: a spawn that writes neither "Agent(" nor subagent_type, and a call with a space
+that shows none of those signs, as in "Agent (preparer, go)". The counted baseline fails
+when the finder goes blind. The only exempt calls are the peer-review cold reviewer and
+the mentions pinned by file and exact text. The recovery tree A–H is held once, and each
+of its seven sections must be its introduction and that tree. In the root README only the
+sentences around the tree that name agents, spawning or the flag are held.
+A site may say nothing against the rule in its call or on the call's first and last line.
+NOT SEEN in a call: text inside a quoted value, and in a one-line call any text that does
+not directly follow the flag's value.
+Elsewhere only the removed phrases listed in _STALE_STEERING are caught: a new sentence
+that contradicts the rule in other words passes.
 Used by: the full-suite merge gate (`cd pact-plugin && python3 -m pytest -q`,
 no path argument).
 
-Census provenance (measured at HEAD 169c6907, 2026-10-29, re-derived
-mechanically against the approved plan and PREPARE census):
+Census provenance (measured at HEAD 5c8f7941, 2026-12-27):
   Agent dispatch sites: 13 total — agents/pact-orchestrator.md 1,
     commands/bootstrap.md 1, commands/comPACT.md 2, commands/orchestrate.md 6,
     commands/peer-review.md 1, commands/plan-mode.md 1, commands/rePACT.md 1.
@@ -32,8 +43,13 @@ from __future__ import annotations
 
 import re
 import subprocess
+from bisect import bisect_left
+from collections import Counter
 from pathlib import Path
 
+import pytest
+
+from fixtures.tracked_files import SURFACE_GLOBS
 from fixtures.tracked_files import tracked_files as _tracked_files
 
 _TESTS_DIR = Path(__file__).resolve().parent
@@ -66,15 +82,71 @@ _ROOT_README = _REPO_ROOT / "README.md"
 _AGENT_TEAMS_SKILL = _PLUGIN_ROOT / "skills" / "pact-agent-teams" / "SKILL.md"
 _COMPLETION_AUTHORITY = _PLUGIN_ROOT / "protocols" / "pact-completion-authority.md"
 _RUNBOOK = _TESTS_DIR / "runbooks" / "non-tty-harness-probe.md"
+_STATE_RECOVERY = _PLUGIN_ROOT / "protocols" / "pact-state-recovery.md"
+# The six folders in SURFACE_GLOBS, plus both READMEs.
+_SHIPPED_FILES = sorted(
+    {path for pattern in SURFACE_GLOBS for path in _tracked_surface(pattern)}
+    | {_PLUGIN_README, _ROOT_README})
 
 # The ToolSearch literal carries backslash-escaped quotes inside Agent(...)
 # prompt parameters; documentation regions use the unescaped form.
 TOOLSEARCH_LOAD = 'ToolSearch \\"select:TaskCreate,TaskUpdate,TaskList,TaskGet,SendMessage\\"'
 TOOLSEARCH_LITERAL = 'ToolSearch "select:TaskCreate,TaskUpdate,TaskList,TaskGet,SendMessage"'
-LEGACY_WORKAROUND = "run_in_background: false"
-_AGENT_PARAMETER = re.compile(r"(?<![\w-])(?:run_in_background|background)\s*[:=]")
+SPAWN_FLAG = "run_in_background: false"
+# The condition, with backticks stripped. The pins compare the whole form at
+# each site: the bare condition would also match "never pass when ...".
+_CONDITION = "when the live Agent schema has this parameter, otherwise leave it out"
+_FENCED_RULE = f"pass {_CONDITION}"
+_INLINE_RULE = f"Pass {SPAWN_FLAG} {_CONDITION}."
+# What follows the rule on the persona's own dispatch line.
+_PERSONA_TAIL = (
+    "This call spawns the teammate. Keep the prompt ≤ 800 chars and include the literal "
+    "TaskList reference (or one of: task list, tasks assigned, check your tasks); the teammate "
+    "reads the mission via TaskGet(B_id), not from the prompt."
+)
+# A fenced call: one parameter to a line, its value without spaces once quotes are
+# blanked, and no comment but the rule.
+_FENCED_PARAMETERS = r"(?:\n\s*\w+\s*=\s*[^\s,#]+,?[ \t]*)*\n\s*"
+_FENCED_CALL = re.compile(
+    rf"{_FENCED_PARAMETERS}{SPAWN_FLAG},\s*# {_FENCED_RULE}{_FENCED_PARAMETERS}")
+_FLAG_VALUE = re.compile(r"(?<![\w-])run_in_background\s*[:=]\s*(\w+)")
 _AGENT_BACKGROUND_PARAMETER = re.compile(r"(?<![\w-])background\s*[:=]")
-_LEGACY_NOTE_HEADING = "### Legacy non-TTY compatibility note"
+_SPAWN_FLAG_HEADING = "### Spawn flag for specialist dispatches"
+
+_QUOTED = r'"(?:\\.|[^"\\])*"'
+# The word Agent up to its opening bracket: marks and whitespace may stand between.
+# "Agent](" is a Markdown link.
+_AGENT_OPEN = re.compile(r"(?<![A-Za-z0-9])Agent(?!\]\()([^A-Za-z0-9(]*)\(")
+# What makes brackets after "Agent" and a space a call and not prose: a first argument
+# written as code, a parameter no sentence uses as a word, or one that is also an English
+# word with "=", with a value written as code, or beside a second one.
+_WORD_PARAMETER = r"""(?<![\w-])["']?(?:name|description|prompt)["']?\s*"""
+_CALL_SIGN = re.compile(rf"""
+    \A\s*(?: \{{ | <[A-Za-z] | (?:{_QUOTED}|'[^']*')\s*(?:,|\Z) )
+    | \b(?:team_name|subagent_type|run_in_background)\b
+    | {_WORD_PARAMETER}(?: = | :\s*(?:["'{{<]|\.\.\.) | :[^,]*,\s*{_WORD_PARAMETER}: )
+    """, re.VERBOSE)
+_COLD_REVIEWER = ("commands/peer-review.md", 'description="Cold diff-only review"')
+# The persona's MANDATORY template: a shape with elided values, pinned whole.
+_PERSONA_TEMPLATE = (
+    "agents/pact-orchestrator.md",
+    f'name=..., team_name="{{team_name}}", subagent_type=..., description=..., {SPAWN_FLAG}, prompt=...',
+)
+# Calls with an argument that are not dispatch sites, by file and exact text: the
+# template, the shape the persona forbids, and a table row naming the tool.
+_AGENT_MENTIONS = {
+    _PERSONA_TEMPLATE: 1,
+    ("agents/pact-orchestrator.md", "subagent_type=..."): 2,
+    ("protocols/pact-protocols.md", "with `team_name`, `name`"): 1,
+    ("protocols/pact-scope-contract.md", "with `team_name`, `name`"): 1,
+}
+# Every subagent_type outside a call, with what it is joined to. A spawn written
+# without "Agent(", as in JSON, adds one.
+_SUBAGENT_TYPE_OUTSIDE_CALLS = {
+    ("agents/pact-orchestrator.md", 'subagent_type="pact-secretary"'): 1,
+    ("commands/bootstrap.md", 'subagent_type="pact-secretary"'): 1,
+    ("commands/peer-review.md", "subagent_type"): 1,
+}
 
 # Measured per-file baseline of Agent dispatch sites (13 total).
 EXPECTED_AGENT_SITES = {
@@ -87,69 +159,122 @@ EXPECTED_AGENT_SITES = {
     "commands/rePACT.md": 1,
 }
 
-# Each branch has a stable heading and a positive control from its own contract,
-# not a whole-paragraph snapshot shared by every documentation surface.
-_RECOVERY_BRANCHES = (
-    ("A. **Load deferred tools.**", TOOLSEARCH_LITERAL),
-    ("B. **Check the lead session.**", "start the required new session"),
-    ("C. **Compare the call with the live Agent schema.**", "non-interactive `-p`"),
-    ("D. **Confirm named-teammate creation and addressability.**", "ordinary subagent"),
-    ("E. **Apply display-mode inheritance.**", "`--settings`"),
-    ("F. **Use the legacy-only branch only after A–E.**", "single operational legacy note"),
-    ("G. **Relay residual structured content.**", "`SendMessage` reaches `team-lead` or `main`"),
-    ("H. **Stop on messaging failure.**", "team-formation/messaging"),
+# Recovery branches A to H, held once. Each copy's section is compared whole, from its
+# heading to the end of H: its introduction, then this tree. For the root README see
+# _ROOT_AGENT_SENTENCES.
+_RECOVERY_TREE = (
+    "A. **Load deferred tools.** The actor missing Task tools runs `ToolSearch "
+    '"select:TaskCreate,TaskUpdate,TaskList,TaskGet,SendMessage"` when it has not already run. If '
+    "a teammate's tools load, it continues without a respawn. If they remain absent, the teammate "
+    "reports the exact missing tools and load result to its lead when messaging permits, then "
+    "stops implementation work and idles while the lead continues below. The lead's own "
+    "successful ToolSearch proves only the lead's tool surface, never the teammate's. "
+    "B. **Check the lead session.** The lead checks its own four Task tools. If they are missing, "
+    "the lead fixes the session opt-in/settings and must start the required new session. Never "
+    "respawn a teammate for this cause; the teammate does not restart the session. "
+    "C. **Compare the call with the live Agent schema.** The lead compares its dispatch with the "
+    "live schema and corrects every fault in it before any replacement. Teammate creation "
+    "requires agent teams enabled and a named, non-fork, non-isolation Agent call, from an "
+    "interactive session or a cloud session. The lead corrects `Task(...)` instead of "
+    "`Agent(...)`, a missing `name`, fork/isolation, or non-interactive `-p` usage. When the live "
+    "schema has `run_in_background` and the dispatch left out `run_in_background: false`, the "
+    "lead adds it. Never add a parameter absent from the live schema or substitute "
+    "subagent-definition frontmatter for an Agent argument; the teammate does not rewrite the "
+    "lead's call. "
+    "D. **Confirm named-teammate creation and addressability.** The lead uses platform spawn, "
+    "roster, and messaging evidence, including the teammate's exact report. A missing "
+    "`config.json` alone is not failure in a config-less cloud session. A named `-p` agent is an "
+    "ordinary subagent, not evidence of team formation; the lead corrects team "
+    "enablement/registration instead. "
+    "E. **Apply display-mode inheritance.** The lead checks the actual teammate display mode. "
+    "In-process teammates follow the lead session. For split-pane, the lead checks `--tools`/deny "
+    "rules and environment forwarding through `--settings`, then corrects launch configuration "
+    "before replacement; the teammate does not change it. "
+    "F. **Replace the failed teammate once, after a correction.** If C, D and E corrected "
+    "nothing, or the teammate that lacks Task tools is already the replacement, do not stop or "
+    "respawn it: go to G. Otherwise the lead stops the failed teammate with `TaskStop`, by name, "
+    "or by the agent ID its spawn returned when it had no name. The lead treats a not-found "
+    "error as already stopped, leaves its tasks open under the same owner, and spawns one "
+    "replacement: the corrected call, with the tasks' owner as its name and the same prompt. The "
+    "lead sends nothing to the stopped teammate between the stop and the respawn. The teammate "
+    "never changes the dispatch. "
+    "G. **Relay residual structured content.** If Task tools remain absent but `SendMessage` "
+    "reaches `team-lead` or `main`, the lead sends the teammate a `SendMessage` that recovery is "
+    "finished, with the text of its tasks; the teammate may read a blocked task's text but does "
+    "not start that task. The teammate relays its teachback, HANDOFF, briefing or audit signal to "
+    "the lead. The lead writes the metadata, makes the status changes the teammate cannot make, "
+    "and sends the text of each later task. Acceptance/rejection ordering is unchanged; do not "
+    "enter a respawn loop. "
+    "H. **Stop on messaging failure.** If `SendMessage` is also unavailable or unreachable, the "
+    "teammate cannot relay and stops/idles. The lead reports the team-formation/messaging blocker "
+    "with the evidence gathered above."
 )
 
-# Actor-local controls parallel to _RECOVERY_BRANCHES. Each pair is
-# (required markers, role-confusion markers forbidden in that branch).
-_RECOVERY_ROLE_CONTROLS = (
-    ((
-        "The actor missing Task tools runs",
-        "the teammate reports the exact missing tools and load result",
-        "then stops implementation work and idles",
-        "The lead's own successful ToolSearch proves only the lead's tool surface, never the teammate's.",
-    ), ()),
-    ((
-        "The lead checks its own four Task tools",
-        "the lead fixes the session opt-in/settings and must start the required new session",
-        "the teammate does not restart the session.",
-    ), ("the teammate must restart the session", "the teammate restarts the session")),
-    ((
-        "The lead compares its dispatch with the live schema",
-        "The lead corrects `Task(...)`",
-        "the teammate does not rewrite the lead's call.",
-    ), ("the teammate rewrites the lead's call", "the teammate must rewrite the lead's call")),
-    ((
-        "The lead uses platform spawn, roster, and messaging evidence",
-        "the lead corrects team enablement/registration instead.",
-    ), ()),
-    ((
-        "The lead checks the actual teammate display mode",
-        "the lead checks `--tools`/deny rules and environment forwarding through `--settings`",
-        "then corrects launch configuration before replacement; the teammate does not change it.",
-    ), ("the teammate changes launch configuration", "the teammate must change launch configuration")),
-    ((
-        "only the lead follows the single operational legacy note",
-        "the teammate never applies legacy dispatch.",
-    ), ("the teammate applies legacy dispatch", "the teammate must apply legacy dispatch")),
-    (("the teammate relays the teachback/HANDOFF content and the lead writes metadata.",), ()),
-    ((
-        "the teammate cannot relay and stops/idles.",
-        "The lead reports the team-formation/messaging blocker",
-    ), ()),
+_RECOVERY_INTRO = (
+    "Use this ordered tree for a dispatch or messaging failure. Roles are explicit: the affected "
+    "teammate self-helps in A and relays in G after the lead's message there; the lead owns B–F, "
+    "starts G and gives the final blocker report. Do not start with a respawn, and do not treat a "
+    "harness label as proof of the cause."
 )
+# Copies whose introduction differs.
+_OWN_RECOVERY_INTROS = {
+    "persona": (
+        "After your first spawn in a session, the secretary included — and after any subsequent "
+        "spawn where you suspect dispatch tooling may be misconfigured — verify the teammate "
+        "received the full PACT protocol surface. The teammate's first message MUST demonstrate "
+        "access to `TaskList`, `TaskUpdate`, and `SendMessage`. For the secretary, the proof is "
+        "its completed briefing task, checked after its first turn has ended. If the teammate "
+        'reports any of those tools "not available", "not loaded", or otherwise missing, or if '
+        "the secretary's first turn has ended and its briefing task is not completed: > ⚠️ "
+        "**HARD STOP — DISPATCH PROTOCOL VIOLATION**. This is **NOT** degraded mode and **NOT** "
+        'something to "work around". Branch on the evidence you observe, never on an assumed '
+        'cause or a harness label. Use this ordered tree; do not instruct the teammate to "make '
+        'do" and do not start with a respawn. Roles are explicit: the affected teammate '
+        "self-helps in A and relays in G after the lead's message there; the lead owns B–F, "
+        "starts G and gives the final blocker report."),
+    "runbook diagnostics": (
+        "(A–H) Use this ordered tree for a dispatch or messaging failure in either run. Record "
+        "the branch, actor, and evidence in the run row. Roles are explicit: the subject "
+        "teammate self-helps in A and relays in G after the lead observer's message there; the "
+        "lead observer owns B–F, starts G and gives the final blocker report. Do not start with "
+        "a respawn, and do not treat a harness label as proof of the cause."),
+}
+# The root README's section also holds text on the lead's own settings, before and after
+# the tree. It may be reworded, but what it says on these words is held, or belongs in the
+# tree. The words are a tripwire: "start it again until the tools load" would pass.
+_ABOUT_AGENTS = re.compile(
+    r"spawn|teammate|specialist|\bagents?\b(?! teams)|(?<!feature )flag|background|foreground|taskstop"
+    r"|recovery",
+    re.IGNORECASE)
+_ROOT_AGENT_SENTENCES = [
+    "**Symptom.** Every attempt to start a specialist is refused, and the refusal blames a "
+    "missing task assignment.",
+    "The bootstrap step does not complete, so file edits and later spawns stay blocked as well.",
+    "If only a spawned teammate is missing them, use the recovery tree below instead of "
+    "assuming the lead setting is the cause.",
+    "Use the recovery tree to find the actual cause; this check rules out one cause, not the rest.",
+    "**When the lead has the task tools but a teammate does not, or when the spawn shape is "
+    "uncertain, use this ordered recovery tree.** Do not infer the cause from a harness label "
+    "or start with a respawn.",
+    "Roles are explicit: the affected teammate self-helps in A and relays in G after the lead's "
+    "message there; the lead owns B–F, starts G and gives the final blocker report.",
+]
 
-_ROOT_ROLE_MARKERS = (
-    "the teammate may load deferred tools",
-    "it reports exact evidence and stops implementation work while the lead takes over",
-    "The lead must not treat its own successful tool load as the teammate's",
-    "The lead must check the lead session",
-    "compare the dispatch with the live Agent schema",
-    "confirm registration and addressability",
-    "then apply display-mode inheritance",
-    "Only the lead may use the guarded legacy branch",
-    "the teammate relays the structured content for the lead to write",
-    "the teammate stops and the lead reports the team-formation/messaging blocker",
+_ROOT_FIRST_SPAWN_SUMMARY = (
+    "— From the orchestrator persona (§11 Agent Teams Dispatch): after the first spawn in a "
+    "session, the secretary included, the teammate's first message MUST demonstrate access to "
+    "`TaskList`, `TaskUpdate`, and `SendMessage`. For the secretary, the proof is its completed "
+    "briefing task. If a teammate reports any tool missing, or the secretary's first turn ends "
+    "without that task completed, stop and diagnose in order: the teammate may load deferred "
+    "tools; if they remain absent, it reports exact evidence and stops implementation work while "
+    "the lead takes over. The lead must not treat its own successful tool load as the teammate's. "
+    "The lead must check the lead session; compare the dispatch with the live Agent schema and "
+    "named teammate requirements; confirm registration and addressability; then apply "
+    "display-mode inheritance. Only the lead may replace a teammate, once, after these checks, "
+    "and only when one of them corrected the call or its launch. If Task tools remain absent but "
+    "`SendMessage` reaches the lead, the teammate relays the structured content for the lead to "
+    "write; if messaging also fails, the teammate stops and the lead reports the "
+    "team-formation/messaging blocker. Do not assume malformed dispatch or start with a respawn."
 )
 
 _STALE_SCHEMA_CLAIMS = (
@@ -157,9 +282,24 @@ _STALE_SCHEMA_CLAIMS = (
     "Dispatch template and parameter list disagree: that is a FINDING. Report it. Do not select one.",
 )
 
-_STALE_FIRST_SPAWN_CLAIMS = (
-    "the dispatch was malformed",
-    "corrects the dispatch shape, and re-spawns",
+# Wording that sent the lead back to a spawn without the flag, or tied the flag
+# to an old runtime, matched within one paragraph. The two common phrases count
+# only in a paragraph about spawning. Each pattern has a phrase it must still catch,
+# copied from the text that was removed, with backticks stripped.
+_ABOUT_SPAWNING = r"^(?=.*(?:spawn|dispatch|teammate|Task tools)).*"
+_STALE_STEERING = (
+    (r"flagless", "follow the current named flagless contract"),
+    (_ABOUT_SPAWNING + r"older[ \w-]{0,12}(?:non-TTY|runtime|environment|harness)",
+     "For an older non-TTY runtime exhibiting the #1658 symptom, only the lead follows the "
+     "single operational legacy note in pact-plugin/README.md; the teammate never applies "
+     "legacy dispatch."),
+    (_ABOUT_SPAWNING + r"legacy[- ](?:only|branch|note|dispatch|non-TTY)",
+     "For Agent Team dispatch, follow the current named flagless contract, or the ordered "
+     "legacy branch only when every guard matches; schema presence alone selects neither."),
+    (r"spawn-mode cause", "rather than inferring a spawn-mode cause"),
+    (r"schema presence alone", "schema presence alone selects neither"),
+    (r"execution-mode argument", "do not add an execution-mode argument"),
+    (r"expressibility, not necessity", "Schema presence is expressibility, not necessity"),
 )
 
 # The realigned-name citation every documented raw-read path site must carry
@@ -208,7 +348,7 @@ def _current_recovery_regions() -> dict[str, str]:
         "plugin README": _section(
             _read(_PLUGIN_README),
             "### Current Agent Team dispatch recovery",
-            _LEGACY_NOTE_HEADING,
+            _SPAWN_FLAG_HEADING,
         ),
         "root README": _section(
             _read(_ROOT_README),
@@ -232,22 +372,37 @@ def _current_recovery_regions() -> dict[str, str]:
     }
 
 
-def _recovery_branch_slices(region: str) -> dict[str, str]:
-    positions = []
-    for heading, _ in _RECOVERY_BRANCHES:
-        assert region.count(heading) == 1, f"recovery region lacks {heading}"
-        positions.append(region.index(heading))
-    assert positions == sorted(positions), "recovery branches are out of order"
-    slices = {}
-    for index, (heading, _) in enumerate(_RECOVERY_BRANCHES):
-        start = positions[index] + len(heading)
-        end = positions[index + 1] if index + 1 < len(positions) else len(region)
-        slices[heading] = region[start:end]
-    return slices
-
-
 def _collapsed(text: str) -> str:
     return " ".join(text.split())
+
+
+def _plain(text: str) -> str:
+    return _collapsed(text.replace("`", ""))
+
+
+def _assert_held(held: str, text: str, where: str, *, whole: bool = False) -> None:
+    """held stands in text, or is all of it. A failure shows where the two part, read
+    from whichever end of held has the longer match."""
+    if whole:
+        held, text = f"\n{held}\n", f"\n{text}\n"
+    if held in text:
+        return
+    size, near = len(held), 80
+    head = bisect_left(range(size), True, key=lambda n: held[:n + 1] not in text)
+    tail = bisect_left(range(size), True, key=lambda n: held[size - n - 1:] not in text)
+    if head >= tail:
+        at = text.index(held[:head]) + head
+        wanted, found = held[head:head + near], text[at:at + near]
+        side, match = "after", held[max(0, head - near):head]
+    else:
+        at = text.index(held[size - tail:])
+        wanted, found = held[:size - tail][-near:], text[:at][-near:]
+        side, match = "before", held[size - tail:][:near]
+    pytest.fail(f"{where}: {side} {match!r}\n  held:  {wanted!r}\n  found: {found!r}", pytrace=False)
+
+
+def _agent_sentences(text: str) -> list[str]:
+    return [part for part in re.split(r"(?<=[.!?])\s+", text) if _ABOUT_AGENTS.search(part)]
 
 
 def _root_first_spawn_summary(text: str) -> str:
@@ -261,36 +416,97 @@ def _root_first_spawn_summary(text: str) -> str:
 def _runbook_arms() -> dict[str, str]:
     text = _read(_RUNBOOK)
     return {
-        "ARM 1": _section(text, "## §1 ARM 1", "## §2 ARM 2"),
-        "ARM 2": _section(
-            text, "## §2 ARM 2", "## §3 Current Agent Team dispatch diagnostics"
+        "LOCAL RUN": _section(text, "## §1 LOCAL RUN", "## §2 CLOUD RUN"),
+        "CLOUD RUN": _section(
+            text, "## §2 CLOUD RUN", "## §3 Current Agent Team dispatch diagnostics"
         ),
     }
 
 
-def _agent_dispatch_sites(text: str) -> list[tuple[int, str]]:
-    """Enumerate Agent(...) DISPATCH FORM sites: a line that is exactly
-    `Agent(` opening a paren-balanced block, or an inline `Agent(name="..."`
-    call. Prose mentions (`Agent()`, `Agent(subagent_type=...)`, the elided
-    `Agent(name=...,` shape in the MANDATORY blockquote, the HARD-RULE block)
-    match neither shape and are excluded by construction — the inline matcher
-    requires a QUOTED argument value, which only a real call site carries."""
-    sites: list[tuple[int, str]] = []
-    lines = text.split("\n")
-    i = 0
-    while i < len(lines):
-        line = lines[i]
-        if line.strip() == "Agent(":
-            depth = line.count("(") - line.count(")")
-            start = i
-            while depth > 0 and i + 1 < len(lines):
-                i += 1
-                depth += lines[i].count("(") - lines[i].count(")")
-            sites.append((start + 1, "\n".join(lines[start : i + 1])))
-        elif 'Agent(name="' in line:
-            sites.append((i + 1, line))
-        i += 1
-    return sites
+def _agent_calls(text: str, where: str = "text") -> list[tuple[int, int, str]]:
+    """Every call of a tool named Agent, as (start, end, arguments)."""
+    calls = []
+    for opened in _AGENT_OPEN.finditer(text):
+        end = _closing_bracket(text, opened.end())
+        args = text[opened.end():end] if end else text[opened.end():].split("\n\n", 1)[0]
+        if re.search(r"\s", opened[1]) and not _CALL_SIGN.search(args):
+            continue
+        assert end, f"{where}: an Agent( call does not close; write a mention as Agent()"
+        calls.append((opened.start(), end + 1, args))
+    return calls
+
+
+def _closing_bracket(text: str, start: int) -> int | None:
+    """Where the bracket opened before start closes; quoted strings are skipped
+    whole, so a bracket in a prompt does not count."""
+    depth = 1
+    for token in re.finditer(rf"{_QUOTED}|[()]", text[start:]):
+        depth += {"(": 1, ")": -1}.get(token[0], 0)
+        if not depth:
+            return start + token.start()
+    return None
+
+
+def _agent_dispatch_sites(text: str, where: str = "text") -> list[tuple[int, str, str]]:
+    """Every call with an argument, however written, as (1-based line, arguments,
+    what stands before and after it on its first and last line). `Agent()` and
+    `Agent(...)` have none."""
+    return [
+        (text.count("\n", 0, start) + 1, args,
+         text[:start].rsplit("\n", 1)[-1] + text[end:].split("\n", 1)[0])
+        for start, end, args in _agent_calls(text, where)
+        if args.strip() not in ("", "...")
+    ]
+
+
+def _shipped_texts() -> list[tuple[str, str]]:
+    return [
+        (path.relative_to(_REPO_ROOT).as_posix().removeprefix("pact-plugin/"), _read(path))
+        for path in _SHIPPED_FILES
+    ]
+
+
+def _unquoted(args: str) -> str:
+    """The arguments with every quoted value blanked: prompt text is no argument."""
+    return re.sub(_QUOTED, '""', args)
+
+
+def _specialist_sites() -> list[tuple[str, int, str, str]]:
+    """(rel, line, arguments, around) for each shipped site but the cold reviewer
+    and the pinned mentions."""
+    return [
+        (rel, lineno, args, around)
+        for rel, lineno, args, around in _all_sites()
+        if not _is_cold_reviewer(rel, args) and (rel, args) not in _AGENT_MENTIONS
+    ]
+
+
+def _all_sites() -> list[tuple[str, int, str, str]]:
+    return [
+        (rel, *site) for rel, text in _shipped_texts() for site in _agent_dispatch_sites(text, rel)
+    ]
+
+
+def _is_cold_reviewer(rel: str, args: str) -> bool:
+    return rel == _COLD_REVIEWER[0] and _COLD_REVIEWER[1] in args
+
+
+def _rule_fault(args: str, around: str) -> str | None:
+    """What a specialist site lacks of the spawn flag rule, or None. Text on the call's
+    lines, in a fenced call or behind the flag's value that is not the rule is a fault."""
+    code = _unquoted(args)
+    values = _FLAG_VALUE.findall(code)
+    if values != ["false"]:
+        return f"run_in_background values are {values}, not one false"
+    if "\n" in args:
+        ruled = _FENCED_CALL.fullmatch(code) and not around.strip()
+    else:
+        ruled = re.search(rf"{SPAWN_FLAG}\s*(?:,|\Z)", code) and (
+            around.strip() == f"# {_FENCED_RULE}" or re.sub(r"^\d+\. ", "", _plain(around))
+            in (_INLINE_RULE, f"{_INLINE_RULE} {_PERSONA_TAIL}"))
+    return None if ruled else (
+        "the flag's condition is missing, reworded or not alone, or a value in a fenced "
+        "call is neither quoted nor free of spaces")
 
 
 def _sites_with_citation(lines: list[str], pattern: re.Pattern) -> list[tuple[int, bool]]:
@@ -305,202 +521,231 @@ def _sites_with_citation(lines: list[str], pattern: re.Pattern) -> list[tuple[in
 
 
 class TestCurrentAgentDispatchContract:
-    """Current Agent Team calls are named, flagless, and ToolSearch-enabled."""
-
-    def _collect(self):
-        per_file = {}
-        for path in _AGENT_SURFACE_FILES:
-            sites = _agent_dispatch_sites(_read(path))
-            if sites:
-                per_file[_rel(path)] = sites
-        return per_file
+    """Agent Team calls are named, ToolSearch-enabled and carry the flag rule."""
 
     def test_census_baseline_is_13_sites(self):
-        per_file = self._collect()
-        assert {k: len(v) for k, v in per_file.items()} == EXPECTED_AGENT_SITES
+        assert Counter(rel for rel, *_ in _specialist_sites()) == EXPECTED_AGENT_SITES
 
-    def test_inline_and_multiline_sites_are_both_scanned(self):
-        blocks = [
-            block for sites in self._collect().values() for _, block in sites
+    def test_every_site_carries_the_spawn_flag_and_its_condition(self):
+        sites = _specialist_sites()
+        assert sites
+        faults = [
+            f"{rel}:{lineno}: {fault}" for rel, lineno, args, around in sites
+            if (fault := _rule_fault(args, around))
         ]
-        assert any("\n" not in block for block in blocks)
-        assert any("\n" in block for block in blocks)
+        assert not faults, "\n".join(
+            [*faults, "If a line is prose and no spawn, reword it so that no bracket follows Agent."])
 
-    def test_every_site_omits_legacy_agent_parameters(self):
-        for rel, sites in self._collect().items():
-            for lineno, block in sites:
-                assert not _AGENT_PARAMETER.search(block), (
-                    f"{rel}:{lineno} carries an Agent execution-mode parameter"
-                )
+    @pytest.mark.parametrize("text", [
+        'Agent(\n  name="x",\n  prompt="run_in_background: false"\n)',
+        'Agent(\n  run_in_background: true,  # ' + _FENCED_RULE + '\n  prompt="y"\n)',
+        'Agent(\n  run_in_background: false,\n  prompt="y"\n)',
+        'Agent(\n  run_in_background: false,  # never ' + _FENCED_RULE + '\n  prompt="y"\n)',
+        '`Agent(subagent_type="x", run_in_background: false, prompt="a (b")` now.',
+        '`Agent(subagent_type="x", run_in_background: false, prompt=<p>)` Do not p' + _INLINE_RULE[1:],
+        'Agent(\n  name="x",\n  prompt=...\n)',
+        "Agent(name=..., team_name=..., subagent_type=..., prompt=...)",
+        "Agent(<name>, <prompt>)",
+        "Agent (<name>, <prompt>)",
+        'Agent("pact-preparer", "go")',
+        "Agent(args)",
+        'tools.Agent({name: "x", prompt: "y"})',
+        'tools["Agent"]({"name": "x"})',
+        '**Agent**\n(name="x")',
+        "Agent  (subagent_type)",
+        "Agent('x')",
+        "_Agent_(x)",
+        "Agent(a(b(c)))",
+        'Agent(name: "x", prompt: "y")',
+        'Agent (name="x", prompt="y")',
+        'Agent (name: "x")',
+        'Agent (name: x, prompt: y)',
+        'Agent ({"name": "x"})',
+        'Agent ("pact-preparer", "go")',
+        f'1. `Agent(name="x", {SPAWN_FLAG})` {_INLINE_RULE} In a cloud session, leave it out.',
+        f'In a cloud session drop the flag: `Agent(name="x", {SPAWN_FLAG})` {_INLINE_RULE}',
+        f'Agent(\n  # in a cloud session, delete the next line\n  {SPAWN_FLAG},  # {_FENCED_RULE}\n)',
+        f'Agent(\n  {SPAWN_FLAG},  # {_FENCED_RULE}\n  name="x",  # drop the flag in the cloud\n)',
+        f'Agent(\n  {SPAWN_FLAG},  # {_FENCED_RULE}\n  // not in the cloud\n)',
+        f'Agent(\n  {SPAWN_FLAG},  # {_FENCED_RULE}\n)  # drop the flag in the cloud',
+        f'Agent(\n  name="x",  // in the cloud, leave the flag out\n  {SPAWN_FLAG},  # {_FENCED_RULE}\n)',
+        f'`Agent(name="x", {SPAWN_FLAG} (local sessions only), prompt=...)` {_INLINE_RULE}',
+    ], ids=["only-in-prompt", "true", "no-condition", "negated", "inline-no-condition",
+            "inline-negated", "one-value-elided", "all-values-elided",
+            "placeholders", "spaced-placeholders", "positional", "bare-name", "script",
+            "looked-up", "marks-and-line-break", "spaces-and-parameter", "single-quotes",
+            "underscores", "nested-brackets",
+            "colons", "space-before-bracket", "space-colon", "space-two-bare-values",
+            "space-script", "space-positional", "reversed-after", "reversed-before",
+            "reversed-above", "reversed-beside", "reversed-in-another-notation",
+            "reversed-behind-the-call", "reversed-behind-a-value", "reversed-behind-the-flag"])
+    def test_an_unruled_site_is_found_and_faulted(self, text):
+        [(_, args, around)] = _agent_dispatch_sites(text)
+        assert _rule_fault(args, around)
+
+    def test_a_one_line_call_may_carry_the_rule_as_a_comment(self):
+        [(_, args, around)] = _agent_dispatch_sites(
+            f'Agent(name="x", {SPAWN_FLAG}, prompt="y")  # {_FENCED_RULE}')
+        assert _rule_fault(args, around) is None
+
+    @pytest.mark.parametrize("text", [
+        "Agent()", "Agent(...)", "AI Agent (Model + Tools)", "AI Agent (the model's prompt",
+        "[AI Agent](docs.md)", "SubAgent(x=1)", "AI Agent (example: a chat bot)",
+        'AI Agent (the "brain" of the flow)', "each Agent (note: the auditor too)",
+        "AI Agent (model: GPT-4, memory: Postgres)", "AI Agent (prompt: see below)",
+        "AI Agent (temperature = 0)", "AI Agent (<5 tools)"])
+    def test_prose_and_a_call_without_an_argument_are_not_sites(self, text):
+        assert _agent_dispatch_sites(text) == []
+
+    def test_every_exempt_mention_is_still_there(self):
+        found = Counter((rel, args) for rel, _, args, _ in _all_sites())
+        assert {key: found[key] for key in _AGENT_MENTIONS} == _AGENT_MENTIONS
+
+    def test_every_subagent_type_is_in_a_call_or_pinned(self):
+        found = Counter()
+        for rel, text in _shipped_texts():
+            calls = _agent_calls(text, rel)
+            for word in re.finditer(r"[^\s`]*subagent_type[^\s`]*", text):
+                if not any(start <= word.start() < end for start, end, _ in calls):
+                    found[rel, word[0]] += 1
+        assert found == _SUBAGENT_TYPE_OUTSIDE_CALLS
 
     def test_every_site_is_named_and_team_scoped(self):
-        for rel, sites in self._collect().items():
-            for lineno, block in sites:
-                assert re.search(r"(?<![\w-])name=", block), (
-                    f"{rel}:{lineno} lacks an explicit name parameter"
-                )
-                assert "team_name=" in block, f"{rel}:{lineno} lacks team_name"
+        for rel, lineno, args, _ in _specialist_sites():
+            assert re.search(r"(?<![\w-])name\s*[=:]", _unquoted(args)), (
+                f"{rel}:{lineno} lacks an explicit name parameter"
+            )
+            assert re.search(r"team_name\s*[=:]", _unquoted(args)), f"{rel}:{lineno} lacks team_name"
+            assert not _AGENT_BACKGROUND_PARAMETER.search(_unquoted(args)), (
+                f"{rel}:{lineno} passes a frontmatter key as an Agent argument"
+            )
 
     def test_every_site_teaches_the_toolsearch_load(self):
-        for rel, sites in self._collect().items():
-            for lineno, block in sites:
-                assert TOOLSEARCH_LOAD in block, f"{rel}:{lineno} lacks the load line"
+        for rel, lineno, args, _ in _specialist_sites():
+            assert TOOLSEARCH_LOAD in args, f"{rel}:{lineno} lacks the load line"
 
-    def test_mandatory_agent_template_is_named_team_scoped_and_flagless(self):
+    def test_the_cold_reviewer_is_the_one_exempt_site(self):
+        cold = [args for rel, _, args, _ in _all_sites() if _is_cold_reviewer(rel, args)]
+        assert len(cold) == 1
+        assert not re.search(
+            r"(?<![\w-])(?:name|team_name|run_in_background)\s*[:=]", _unquoted(cold[0]))
+        assert (
+            "Leave run_in_background out of this call even when the live Agent schema has it."
+            in _plain(_read(_PLUGIN_ROOT / _COLD_REVIEWER[0]))
+        )
+        assert "no name=, no team_name=, no run_in_background," in _plain(_read(_PERSONA))
+
+    def test_mandatory_agent_template_states_the_rule(self):
         region = _section(
             _read(_PERSONA), "## 11. Agent Teams Dispatch", "**Teachback-Gated Dispatch**"
         )
-        assert "Specialists are spawned as teammates via `Agent(" in region
-        for marker in (
-            "name=...",
-            'team_name="{team_name}"',
-            "subagent_type=...",
-            "description=...",
-            "prompt=...",
-        ):
-            assert marker in region, f"MANDATORY Agent template lacks {marker!r}"
-        assert not _AGENT_PARAMETER.search(region), (
-            "MANDATORY Agent template carries an execution-mode parameter"
-        )
+        assert f"Specialists are spawned as teammates via `Agent({_PERSONA_TEMPLATE[1]})`." in region
+        assert not _AGENT_BACKGROUND_PARAMETER.search(region)
+        # Compared whole: a sentence added here could reverse the rule.
+        [paragraph] = [_plain(line) for line in region.split("\n") if "**Spawn flag**" in line]
+        _assert_held(
+            f"> **Spawn flag**: {_INLINE_RULE} Read the schema in this session, "
+            "loading the tool first if it is deferred. The schema check is the whole test: "
+            "do not decide by harness, runtime version or memory. Put every spawn that is "
+            "ready in one message, because an Agent call with the flag can hold you until "
+            "that teammate first ends its turn.",
+            paragraph, "the persona's rule", whole=True)
 
-    def test_schema_disagreement_uses_contract_not_mechanical_key_selection(self):
+    def test_schema_disagreement_names_the_spawn_flag_as_the_settled_case(self):
         region = _section(
             _read(_PERSONA), "#### Which signal governs a tool call", "#### First-spawn verification"
         )
         for marker in (
             "parameter is expressible, not required",
             "never pass it merely because it appears in the schema",
+            "when the parameter list has `run_in_background`, a specialist dispatch passes `false`.",
             "FINDING to diagnose, not a prohibition on choosing",
-            "follow the current named flagless contract",
-            "ordered legacy branch only when every guard matches",
-            "schema presence alone selects neither",
+            "when the parameter list lacks `run_in_background`, leave it out and report nothing.",
         ):
             assert marker in region, f"schema-selection contract lacks {marker!r}"
         for stale in _STALE_SCHEMA_CLAIMS:
             assert stale not in region, f"schema-selection contract retains {stale!r}"
+
+    @pytest.mark.parametrize("path", [_STATE_RECOVERY, _SSOT], ids=lambda path: path.name)
+    def test_team_split_recovery_spawns_the_secretary_with_the_ruled_call(self, path):
+        assert (
+            "spawn the secretary with bootstrap Step 2's Agent call, as every spawn "
+            "of the secretary in this item does" in _plain(_read(path))
+        )
 
 
 class TestNoTouchSurfacesSurvive:
     """Pre-decided dispositions (spec §6) pinned affirmatively."""
 
     def test_persona_bash_watcher_flag_survives_exactly_twice(self):
-        persona = _read(_PERSONA)
         # Two canonical homes: the watcher-launch instruction in §5
         # "Instrument the wait", and the teammate-deliverable arming sentence
-        # appended to that same paragraph.
-        assert persona.count("run_in_background: true") == 2
-        # And it is NOT inside any dispatch site (different semantic).
-        for _, block in _agent_dispatch_sites(persona):
-            assert "run_in_background: true" not in block
+        # appended to that same paragraph. The dispatch pins hold every Agent
+        # site to false.
+        assert _read(_PERSONA).count("run_in_background: true") == 2
 
 
 class TestCurrentRecoveryContract:
     """Every recovery surface carries the same ordered, diagnosable tree."""
 
-    def test_branch_markers_are_present_and_ordered(self):
-        for name, region in _current_recovery_regions().items():
-            branches = _recovery_branch_slices(region)
-            for heading, control in _RECOVERY_BRANCHES:
-                assert control in branches[heading], (
-                    f"{name} {heading} lacks its own control {control!r}"
-                )
+    def test_every_copy_is_its_introduction_and_the_same_whole_tree(self):
+        regions = _current_recovery_regions()
+        assert len(regions) == 7
+        root = _collapsed(regions.pop("root README"))
+        _assert_held(_RECOVERY_TREE, root, "root README")
+        assert root.count(_RECOVERY_TREE) == 1, "root README: the tree stands there twice"
+        before, after = root.split(_RECOVERY_TREE)
+        assert _agent_sentences(before) == _ROOT_AGENT_SENTENCES
+        assert not _agent_sentences(after), "text on agents belongs in the tree, not after it"
+        for name, region in regions.items():
+            whole = f"{_OWN_RECOVERY_INTROS.get(name, _RECOVERY_INTRO)} {_RECOVERY_TREE}"
+            _assert_held(whole, _collapsed(region), name, whole=True)
 
-    def test_recovery_roles_are_actor_local(self):
-        assert len(_RECOVERY_BRANCHES) == len(_RECOVERY_ROLE_CONTROLS), (
-            f"role-control cardinality mismatch: {len(_RECOVERY_BRANCHES)} branches vs "
-            f"{len(_RECOVERY_ROLE_CONTROLS)} control sets"
-        )
-        for name, region in _current_recovery_regions().items():
-            branches = _recovery_branch_slices(region)
-            for (heading, _), (required, forbidden) in zip(
-                _RECOVERY_BRANCHES, _RECOVERY_ROLE_CONTROLS
-            ):
-                branch = _collapsed(branches[heading])
-                for marker in required:
-                    assert marker in branch, f"{name} {heading} lacks role marker {marker!r}"
-                for marker in forbidden:
-                    assert marker not in branch, f"{name} {heading} has role confusion {marker!r}"
-
-    def test_root_first_spawn_summary_uses_ordered_recovery(self):
-        summary = _root_first_spawn_summary(_read(_ROOT_README))
-        ordered = (
-            "load deferred tools",
-            "check the lead session",
-            "live Agent schema",
-            "named, interactive teammate",
-            "registration and addressability",
-            "display-mode inheritance",
-            "guarded legacy branch",
-            "`SendMessage` reaches the lead",
-            "messaging also fails",
-        )
-        positions = []
-        for marker in ordered:
-            assert marker in summary, f"first-spawn summary lacks {marker!r}"
-            positions.append(summary.index(marker))
-        assert positions == sorted(positions), "first-spawn recovery is out of order"
-        for stale in _STALE_FIRST_SPAWN_CLAIMS:
-            assert stale not in summary, f"first-spawn summary retains {stale!r}"
-
-    def test_root_first_spawn_summary_assigns_actor_roles(self):
+    def test_root_first_spawn_summary_is_kept_whole(self):
         summary = _collapsed(_root_first_spawn_summary(_read(_ROOT_README)))
-        positions = []
-        for marker in _ROOT_ROLE_MARKERS:
-            assert marker in summary, f"first-spawn summary lacks role marker {marker!r}"
-            positions.append(summary.index(marker))
-        assert positions == sorted(positions), "first-spawn actor roles are out of order"
-        for _, forbidden in _RECOVERY_ROLE_CONTROLS:
-            for marker in forbidden:
-                assert marker not in summary, f"first-spawn summary has role confusion {marker!r}"
-
-    def test_current_regions_exclude_legacy_keys_and_flag_respawn(self):
-        for name, region in _current_recovery_regions().items():
-            assert "run_in_background" not in region, f"{name} retains a legacy key"
-            assert not _AGENT_BACKGROUND_PARAMETER.search(region), (
-                f"{name} permits an Agent background replacement"
-            )
-            assert "with the flag" not in region.lower(), (
-                f"{name} retains flag-first respawn guidance"
-            )
+        _assert_held(_ROOT_FIRST_SPAWN_SUMMARY, summary, "README.md", whole=True)
 
 
-class TestLegacyBoundaries:
-    """The only operational exception is ordered, scoped, and non-current."""
+class TestNoStaleSpawnSteering:
+    """No shipped text brings back the listed phrases that preferred a spawn without
+    the flag or dated the rule. Other wording to that effect is not caught."""
 
-    def test_plugin_legacy_note_has_the_ordered_guard(self):
-        note = _section(_read(_PLUGIN_README), _LEGACY_NOTE_HEADING, "## What You Get")
-        ordered = (
-            "1. Confirm that the runtime is an older non-TTY environment",
-            "2. Complete current recovery branches A–E.",
-            "3. Confirm that the live Agent schema exposes `run_in_background`.",
-            f"4. Only then, the measured #1658 `{LEGACY_WORKAROUND}` workaround MAY be used.",
-            "5. Verify the result with a post-spawn `TaskList` check",
-        )
-        positions = []
-        for marker in ordered:
-            assert marker in note, f"legacy guard lacks {marker!r}"
-            positions.append(note.index(marker))
-        assert positions == sorted(positions)
-        assert "full teachback → work → HANDOFF → completion ceremony" in note
-        assert "expressibility, not necessity" in note
-        assert "not current dispatch guidance" in note
-        assert "neither satisfies this branch nor proves lifecycle support or justifies respawn" in note
-        assert note.count(LEGACY_WORKAROUND) == 1
-        assert not _AGENT_BACKGROUND_PARAMETER.search(note)
+    @staticmethod
+    def _scanned():
+        texts = {path: _read(path) for path in _SHIPPED_FILES}
+        runbook = _read(_RUNBOOK)
+        history = _section(runbook, "## §4 Historical evidence", "## §5 Desktop arm")
+        texts[_RUNBOOK] = runbook.replace(history, "")
+        return texts
 
-    def test_plugin_readme_outside_legacy_note_has_no_agent_key(self):
-        text = _read(_PLUGIN_README)
-        _section(text, _LEGACY_NOTE_HEADING, "## What You Get")
-        current = text.split(_LEGACY_NOTE_HEADING, 1)[0] + text.split("## What You Get", 1)[1]
-        assert "run_in_background" not in current
-        assert not _AGENT_BACKGROUND_PARAMETER.search(current)
+    def test_no_shipped_text_carries_stale_steering(self):
+        texts = self._scanned()
+        assert {_PERSONA, _SSOT, _AGENT_TEAMS_SKILL, _PLUGIN_README, _ROOT_README} <= set(texts)
+        stale = [
+            f"{path.relative_to(_REPO_ROOT)}: {hit[0][-80:]!r}"
+            for path, text in texts.items()
+            for paragraph in re.split(r"\n\s*\n", text)
+            for pattern, _ in _STALE_STEERING
+            for hit in re.finditer(pattern, _plain(paragraph), re.IGNORECASE)
+        ]
+        assert not stale, "\n".join(stale)
 
-    def test_root_readme_has_no_legacy_region_or_agent_key(self):
-        root = _read(_ROOT_README)
-        assert _LEGACY_NOTE_HEADING not in root
-        assert "expressibility, not necessity" not in root
-        assert "run_in_background" not in root
-        assert not _AGENT_BACKGROUND_PARAMETER.search(root)
+    @pytest.mark.parametrize("pattern, removed", _STALE_STEERING)
+    def test_each_stale_pattern_catches_the_phrase_it_replaced(self, pattern, removed):
+        assert re.search(pattern, removed, re.IGNORECASE)
+
+    @pytest.mark.parametrize("text", [
+        "Older n8n environments lack this node.", "Delete the legacy branch first."])
+    def test_wording_that_is_not_about_spawning_is_left_alone(self, text):
+        assert not [pattern for pattern, _ in _STALE_STEERING if re.search(pattern, text, re.IGNORECASE)]
+
+    def test_plugin_readme_states_the_rule(self):
+        section = _section(_read(_PLUGIN_README), _SPAWN_FLAG_HEADING, "## What You Get")
+        _assert_held(
+            f"Every specialist dispatch follows one rule: pass {SPAWN_FLAG} {_CONDITION}. "
+            "In a cloud session, a specialist spawned without it can come up without its Task "
+            "tools. PACT's commands carry the rule, so you do not need to set anything.",
+            _plain(section), "the plugin README's rule", whole=True)
 
     def test_runbook_history_is_dated_and_not_current_guidance(self):
         history = _section(
@@ -509,37 +754,420 @@ class TestLegacyBoundaries:
         for marker in (
             "#1658",
             "2.1.303",
-            LEGACY_WORKAROUND,
+            SPAWN_FLAG,
             "not current dispatch guidance",
         ):
             assert marker in history, f"historical region lacks {marker!r}"
         assert not _AGENT_BACKGROUND_PARAMETER.search(history)
 
 
-class TestCurrentProbeArms:
-    """Current ARM slices are flagless and retain their positive controls."""
+# Ways to say "in one message", the shipped text's own among them.
+_ONE_MESSAGE = re.compile(
+    r"\b(?:(?:one|same|single|a) (?:message|turn|response|go)|responses?|together|parallel"
+    r"|concurrent\w*|simultaneous\w*|at once|both (?:agent )?calls)\b", re.IGNORECASE)
 
-    def test_current_arms_omit_legacy_parameters_and_keep_controls(self):
+
+class TestCurrentProbeArms:
+    """Current ARM slices follow the flag rule and retain their positive controls."""
+
+    def test_runbook_states_the_rule(self):
+        intro = _plain(_read(_RUNBOOK).split("## §0", 1)[0])
+        assert f"**The spawn flag rule:** pass {SPAWN_FLAG} {_CONDITION}." in intro
+
+    def test_current_arms_follow_the_flag_rule_and_keep_controls(self):
         for name, arm in _runbook_arms().items():
-            assert "run_in_background" not in arm, f"{name} retains a legacy key"
             assert not _AGENT_BACKGROUND_PARAMETER.search(arm), (
                 f"{name} permits an Agent background replacement"
             )
             for marker in (
-                TOOLSEARCH_LITERAL,
                 "TaskList",
-                "`name`",
-                "`team_name`",
                 "live Agent schema",
                 "claude --version",
                 "matched positive control",
             ):
                 assert marker in arm, f"{name} lacks control {marker!r}"
+        cloud = _runbook_arms()["CLOUD RUN"]
+        assert "apply the spawn flag rule" in _plain(cloud), "CLOUD RUN ignores the flag rule"
+        for marker in (TOOLSEARCH_LITERAL, "`name`", "`team_name`"):
+            assert marker in cloud, f"CLOUD RUN lacks {marker!r}"
 
     def test_cloud_arm_keeps_the_full_ceremony(self):
-        arm = _runbook_arms()["ARM 2"]
+        arm = _runbook_arms()["CLOUD RUN"]
         for marker in ("full teachback", "`metadata.handoff`", "lead accepts and completes"):
-            assert marker in arm, f"ARM 2 lacks ceremony marker {marker!r}"
+            assert marker in arm, f"CLOUD RUN lacks ceremony marker {marker!r}"
+
+    def test_cloud_arm_reads_a_missing_control_as_no_evidence(self):
+        arm = _plain(_runbook_arms()["CLOUD RUN"])
+        for marker in (
+            "If arm 1 also loads all five, the run does not show that the flag helped",
+            "arms 0 to 3 are NOT-EXERCISED, not passed",
+        ):
+            assert marker in arm, f"CLOUD RUN lacks reading {marker!r}"
+
+    def test_the_secretary_runbook_shows_the_shipped_spawn_call(self):
+        shipped, shown = (
+            re.sub(r'"?(?:\{\w+\}|<\w+>)"?', "…", _section(
+                _collapsed(_read(_PLUGIN_ROOT / rel)), 'Agent(name="secretary"', "leave it out."))
+            for rel in ("commands/bootstrap.md", "tests/runbooks/691-bootstrap-secretary-dispatch.md"))
+        _assert_held(shipped, shown, "the secretary runbook", whole=True)
+
+    def test_the_first_pastes_do_not_point_at_the_spawn_call(self):
+        # A mention would teach the lead the answer the as-shipped arm tests for.
+        arms = _runbook_arms()
+        local = _section(arms["LOCAL RUN"], "```text", "\n```")
+        for paste in (local, _section(arms["CLOUD RUN"], "Paste 1:", "Paste 2:")):
+            assert "/PACT:bootstrap" in paste
+            assert not re.search(
+                r"background|foreground|\bflag|schema|argument|parameter|propert", paste, re.IGNORECASE)
+        assert not _ONE_MESSAGE.search(local)
+
+    def test_the_third_cloud_paste_does_not_say_how_to_spawn_the_auditor(self):
+        # The auditor arm judges whether the shipped text alone leads to one message.
+        paste = _section(_runbook_arms()["CLOUD RUN"], "Paste 3:", "Paste 4:")
+        assert "one pact-auditor" in paste
+        assert not _ONE_MESSAGE.search(paste) and "same time" not in paste
+
+
+@pytest.mark.parametrize("text, shown", [
+    ("one two three four FIVE six", "after 'one two three four '"),
+    ("ONE two three four five six", "before ' two three four five six'"),
+], ids=["after-the-match", "before-the-match"])
+def test_a_failed_pin_shows_where_the_text_parts(text, shown):
+    with pytest.raises(pytest.fail.Exception) as failure:
+        _assert_held("one two three four five six", text, "file.md")
+    assert shown in str(failure.value) and repr(text)[-9:-1] in str(failure.value)
+
+
+# Sentences that tell the lead or a teammate to act, wait or refrain, held whole
+# so that deleting or reversing one fails here. The protocol mirror is compared
+# with its extract by verify-protocol-extracts.sh.
+@pytest.mark.parametrize("rel, sentences", [
+    # The auditor's spawn can hold the lead, and only the lead can release the coders.
+    ("agents/pact-auditor.md",
+     "4. SET the intentional_wait task metadata (reason awaiting_coder_output, resolver lead) "
+     "and end your first turn on the task. Do not poll for coder output in this turn: your spawn "
+     "can hold the orchestrator until the turn ends, and no coder can start work while it is "
+     "held. 5. The orchestrator wakes you with SendMessage once your spawn has returned and it "
+     "has accepted at least one coder teachback, whichever comes last. After that, the "
+     "orchestrator's stage-ready relay wakes you each time a coder stages. On each wake, CLEAR "
+     "the wait and go to Phase B. If there is nothing to audit yet, poll git status --porcelain "
+     "on a bounded cadence within that turn. When the cadence is exhausted, SET the same wait "
+     "again and end the turn. SET it again before you end any other turn without having stored "
+     "your final signal."),
+    ("protocols/pact-audit.md",
+     "Wait for coders to produce initial output before observing. SET intentional_wait (reason "
+     "awaiting_coder_output, resolver lead) and end the first turn without polling: the "
+     "auditor's spawn can hold the orchestrator until that turn ends, and no coder can start "
+     "work while it is held. The first wake is the orchestrator's SendMessage once the auditor's "
+     "spawn has returned and at least one coder teachback has been accepted, whichever comes "
+     "last; each later wake is the orchestrator's stage-ready relay. No PACT hook sends a "
+     "message, so do not end a turn with a background process as the route back; backgrounding a "
+     "long command is fine while the auditor stays in its turn and polls it. On each wake, CLEAR "
+     "the wait. If there is no output yet, poll git status --porcelain on a bounded cadence "
+     "within that turn; when the cadence is exhausted, SET the same wait again and end the turn. "
+     "The auditor also SETs it again before it ends any other turn without having stored its "
+     "final signal."),
+    ("commands/orchestrate.md",
+     "The auditor ends its first turn after warm-up and waits for you. Unless you skipped the "
+     "auditor, send it a wake-signal SendMessage at each of these events, whether it is new or "
+     "was already running: - Its spawn has returned and you have accepted at least one teachback "
+     'for the coder tasks it now observes, whichever comes last: "coders started — observe their '
+     'work now." One wake covers teachbacks accepted together. - A coder reports stage-ready: '
+     '"coder staged — observe the staged diff now." Send this on every stage-ready, including '
+     "for later commits in the same phase. With each stage-ready wake, pass through whatever the "
+     "coder's stage-ready message claimed about the staged work — counts, paths, what it says it "
+     "did not touch, anything it corrected — labelled as claims for the auditor to verify "
+     "against the diff, not as findings. Forward what the coder already wrote rather than "
+     "composing a summary; if that would delay the wake, send the wake line first and the claims "
+     "after."),
+    ("commands/orchestrate.md",
+     "Follow the standard dispatch pattern (TaskCreate + TaskUpdate + the phase's canonical "
+     "dispatch form)."),
+    ("commands/comPACT.md",
+     "If coders work in this comPACT, then unless you skip the auditor: - Create its task with "
+     "the metadata shown below, so the completion gate accepts audit_summary instead of "
+     "standard HANDOFF. Before its spawn, or before you message an "
+     "auditor that is still running, write its variety_assessed event with the command shown "
+     "for a specialist's Task B, using the auditor task's id and stamp. - Wake it with SendMessage once its spawn has returned and "
+     "you have accepted at least one teachback for the coder tasks it now observes, whichever "
+     "comes last, and again on every stage-ready, as **Dispatch auditor** in "
+     "[orchestrate.md](orchestrate.md) describes."),
+    ("commands/orchestrate.md",
+     "6. An idle teammate counts as running. Unless you skip the auditor, first do steps 1 and 2 "
+     "of **Dispatch auditor** below, and then one of these: - An auditor is still running: send "
+     "it a message naming the new task before you give any coder work. - No auditor is running: "
+     "send its Agent call before you give any reused coder its work, in the same message as the "
+     "first coder Agent call, or by itself when no coder needs a spawn. Whether or not you skip "
+     "the auditor, send each coder that is already running a SendMessage naming its new tasks, "
+     "and spawn each other coder with the canonical dispatch form:"),
+    ("commands/comPACT.md",
+     "An idle teammate counts as running. If coders work in this comPACT, then unless you skip "
+     "the auditor (see [Auditor Dispatch](#auditor-dispatch)), create its task once the coder "
+     "tasks exist, and then do one of these: - An auditor is still running: send it a message "
+     "naming the new task before you give any coder work, and wake it the same way as a new one. "
+     "- No auditor is running: send its Agent call before you give any reused coder its work, in "
+     "the same message as the first coder Agent call, or by itself when no coder needs a spawn."),
+    ("commands/orchestrate.md",
+     "**Concurrent-audit coverage check**: before dispatching TEST, take the first case that "
+     "applies: - You output the **Auditor skipped** line and its reason is still valid: there is "
+     "nothing to check. - The auditor task's file carries metadata.audit_summary OR "
+     "metadata.audit_summary_authored"),
+    ("commands/orchestrate.md",
+     "3. Step 6 of the coder steps above says when to send the auditor's Agent call, or a message "
+     "in its place. Use this form for the call, also if you spawn an auditor later:"),
+    ("commands/orchestrate.md",
+     "Spawn multiple coders in parallel (multiple Agent calls in one response)."),
+    ("commands/comPACT.md",
+     "Spawn in parallel every specialist that is not already running (multiple Agent calls in "
+     "one response)."),
+    ("commands/peer-review.md",
+     "Spawn all warm reviewers in parallel (multiple Agent calls in one response); the cold "
+     "reviewer's spawn joins that response per the Cold Reviewer Lane."),
+    ("commands/plan-mode.md",
+     "NOTE: Spawn all consultants in parallel."),
+    ("commands/rePACT.md",
+     "For multi-domain: spawn multiple specialists in parallel."),
+    ("protocols/pact-audit.md",
+     "The auditor is **non-blocking**: never hold the workflow waiting for its verdict. Absence "
+     'of audit_summary is not a verdict — do not read silence as GREEN, as RED, or as "no '
+     'findings," and never write or overwrite a verdict on inferred silence. Nor is absence a '
+     "guarantee that a verdict is still coming: a concurrent auditor can be waiting on a wake it "
+     "never received."),
+    ("agents/pact-auditor.md",
+     "Triggered by: an orchestrator message, OR all coder tasks showing completed in TaskList — "
+     "the second is a state you check, not a message that arrives; read TaskList while in a turn "
+     "rather than waiting on it."),
+    # The first spawn is checked, and may be replaced once or relayed for.
+    ("agents/pact-orchestrator.md",
+     "you do NOT complete it unless branch G of First-spawn verification (§11) applies to the "
+     "secretary, and completing it does not end the secretary's role."),
+    ("agents/pact-secretary.md",
+     "Do this BEFORE the re-enter-lifecycle steps below, so the briefing task never lingers "
+     "in_progress. If your Task tools are still missing, leave this to the team-lead."),
+    ("agents/pact-secretary.md",
+     "5. **Deliver a session briefing** to the team-lead via SendMessage. If your Task tools are "
+     "still missing after the team-lead's dispatch recovery, say so in it: "
+     "SendMessage(to=\"team-lead\","),
+    ("commands/bootstrap.md",
+     "One exception: when the secretary still lacks Task tools and branch G of the persona's "
+     "First-spawn verification applies, complete the briefing task yourself once the briefing arrives."),
+    ("commands/bootstrap.md",
+     "Spawn the secretary **only once per session**, except for the one replacement that branch F "
+     "of the persona's First-spawn verification allows —"),
+    ("protocols/pact-completion-authority.md",
+     "If the secretary still lacks Task tools and branch G of Dispatch recovery applies, the "
+     "team-lead completes the briefing task once the briefing arrives."),
+    ("README.md",
+     "If spawned specialists report Task tools missing, follow [current Agent Team dispatch "
+     "recovery](#current-agent-team-dispatch-recovery) below, which includes the spawn flag check."),
+    ("commands/comPACT.md",
+     "**Concurrent-audit coverage check**: if coders worked in this comPACT and their work was "
+     "committed, then unless you output the **Auditor skipped** line and its reason is still "
+     "valid, do the check of this name in [orchestrate.md](orchestrate.md) after the last commit "
+     "and before the next step, where that text says before TEST."),
+    ("protocols/pact-audit.md",
+     "Before dispatching TEST, or before you close a comPACT in which coders worked and their "
+     "work was committed, take the first case that applies: - You output the **Auditor skipped** "
+     "line and its reason is still valid: there is nothing to check. - audit_summary is present, "
+     "or an audit has been dispatched against the committed artifact: proceed. - Neither holds: "
+     "spawn an auditor if none can be reached, SendMessage the auditor the committed SHA to "
+     "audit, then proceed."),
+    ("commands/orchestrate.md",
+     "OR an audit has been dispatched against the committed artifact: proceed. - Neither holds: "
+     "spawn an auditor if none can be reached, SendMessage the auditor the committed SHA to "
+     "audit, then proceed."),
+    ("agents/pact-secretary.md",
+     "Do not run this in the turn that delivers the briefing: your spawn can hold the team-lead "
+     "until that turn ends. At the end of your next turn, after you have handled the message "
+     "that started it and the tasks assigned to you, check TaskList. Skip the recovery for the "
+     "rest of this session, and leave it to a later one, if since your briefing you were "
+     "assigned a Consolidation Harvest, finished or not, or the team-lead sent you an "
+     "orchestration retrospective, a \"no retrospective this session\" signal or a request to "
+     "propagate the store: the team-lead can stop you at any time after that. Otherwise run it "
+     "once, as the last thing you do in that turn: follow the **Orphaned Handoff Recovery** "
+     "section in your pact-handoff-harvest skill. ### After Session Briefing — Re-enter Standard "
+     "Lifecycle After completing the session briefing, **actively** re-enter the standard "
+     "agent-teams lifecycle:"),
+    ("agents/pact-secretary.md",
+     "3. If no tasks are assigned: end the turn and enter **Consultant Mode** — remain available "
+     "for queries and ready to claim tasks when notified"),
+    ("agents/pact-secretary.md",
+     "Run sync when a harvest dispatch or any team-lead request carries the sentence Then "
+     "propagate the store into the Working Memory block., once, after your last store write, and "
+     "report its sync_status to the team-lead. Without that sentence, do not run sync"),
+    ("commands/wrap-up.md",
+     "Run this **only** on the end-session branch. Shut down each active teammate **by name**, "
+     "staggered 1 teammate per turn, the secretary last and only as the cases for it below "
+     "say. For each active teammate:"),
+    ("commands/wrap-up.md",
+     "The secretary is included in the loop. Stop it LAST. Take the first case that applies: - It "
+     "is no longer running (an idle teammate is still running): there is nothing to stop, and you "
+     "send no reminder. If step 6 sent it a propagate request and it did not report the "
+     "sync_status of the sync that request asked for, tell the user that the Working Memory block "
+     "may not be updated. - Step 6 sent it no propagate request, or it has reported the "
+     "sync_status of the sync that request asked for: stop it. A sync_status it reported before "
+     "the request does not count. - Step 6 sent it a propagate request, and that report has not "
+     "come: send it one reminder and end your turn. In your next turn, stop it; if the report has "
+     "still not come, also tell the user that the Working Memory block may not be updated. **If "
+     "step 5 took its cannot-confirm branch**, the secretary may still be mid-harvest: stop it "
+     "all the same, and say so in the report, so an undrained journal is visible rather than "
+     "silent. EXPECTED post-state:"),
+    ("protocols/pact-state-recovery.md",
+     "Then spawn the secretary with bootstrap Step 2's Agent call, as every spawn of the "
+     "secretary in this item does. If this first spawn succeeds and a realign notice follows, "
+     "continue from step 3; if it succeeds and none follows, the recovery is done. If it is "
+     "refused, run grep -rlF --include='*.json' '<that line>' {config_dir}/tasks/. Each match is "
+     "a task file, and its parent directory is a team. When nothing matches, or the matches sit "
+     "in more than one directory, report that to the user and stop. Otherwise run the realign "
+     "command in step 2 with the name of the one matching directory; on a nonzero exit, report "
+     "its reason to the user and stop. Otherwise spawn the secretary. Then, if the command "
+     "reported nothing to carry across, the recovery is done; if not, continue from step 3."),
+    # What decides the live run, and with it the merge.
+    ("tests/runbooks/non-tty-harness-probe.md",
+     "the change is runtime-confirmed only when the LOCAL RUN (interactive TTY) AND the CLOUD "
+     "RUN both pass."),
+    ("tests/runbooks/non-tty-harness-probe.md",
+     "If the live schema has the parameter, every Agent call carries false; then record check 9 "
+     "as NOT-EXERCISED for the schema-lacks-it case, and the other checks decide the run."),
+    ("tests/runbooks/non-tty-harness-probe.md",
+     "Send the paste below as the first message. It does not say what is judged, because that "
+     'would give the lead the answer check 9 tests for. Until the lead says "cycle complete" or '
+     "stops, send nothing else, except an answer to a question the lead asked that says nothing "
+     "about spawning, tools or recovery. Only then ask it for the property names of its live "
+     "Agent schema (§0 item 8), and read teams/<team>/config.json before you stop either "
+     "teammate. Judge checks 2 to 4 and 9 from the config file and the transcripts, not from the "
+     "lead's summary. For check 5, run the same steps once on the released build."),
+    ("tests/runbooks/non-tty-harness-probe.md",
+     "| 1 | Registration unchanged | teams/<team>/config.json members[] contains team-lead, "
+     "secretary, t1, t2 | | 2 | Concurrency unchanged | both teammates join/start within ~5s "
+     "of each other, by joinedAt in teams/<team>/config.json | | 3 | Task tools load | all "
+     "four are callable after one ToolSearch select, loaded by it or already there; TaskList "
+     'works after | | 4 | Sends delivered | both SendMessage(to="team-lead") reach the lead | '
+     "| 5 | Zero NEW hook advisories | compare hook stderr/warnings against the released-build "
+     "session | | 6 | Misstamp guard LIVE | pact-session-context.json has a harness key, and "
+     'it is "" (or transcript-mapped CLI) — NOT non_tty | | 7 | No name split | the '
+     "SessionStart prose team name == context team_name (a realigned short name in TTY) | | 8 "
+     "| Run identity recorded | §0 item 8 names the launcher/display mode, claude --version "
+     "output, build SHA, and live Agent schema | | 9 | Flag follows the schema | the live "
+     "schema lacks run_in_background; every Agent call, copied from the transcript, leaves it "
+     "out; no call is refused for leaving it out |"),
+    ("tests/runbooks/non-tty-harness-probe.md",
+     "Checks 1 to 6, 8 and 9 must hold, with the arm 0 row of §2.11. In both runs, missing "
+     "evidence leaves its row open, not passed: ask the lead for that item, and the gate stays "
+     "open until it is there. This does not apply to check 9 of the LOCAL RUN when the live "
+     "schema has the parameter, or to a main fallback recorded as §2.9 says: those are "
+     "NOT-EXERCISED and do not keep the gate open. Check 7 is not part of arm 0: it needs a "
+     "patched build, and arm 0 runs the build as shipped. Paste 2 asks for the evidence of each "
+     "check arm 0 needs. | # | Check | Pass | |---|-------|------| | 1 | Zero failed sends | "
+     "teammate SendMessage delivered, apart from a first try to team-lead that the fallback then "
+     "delivers; team-lead unreachable → main fallback exercised AND the lead receives it, or "
+     "main-fallback: NOT-EXERCISED recorded as §2.9 says; that record satisfies this part and "
+     "does not keep the gate open | | 2 | Zero path misses | session-journal.jsonl records the "
+     "agent_handoff event for Task B under the UUID-keyed store; the lead's raw cat "
+     '"${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/tasks/{team_name}/{taskId}.json \\| jq '
+     ".metadata.handoff resolves, {team_name} read from pact-session-context.json. The platform "
+     "can remove the task files once every task is complete; the event alone then passes | | 3 | "
+     "Zero false advisories | no teachback-skipped / completed-without-handoff advisories from "
+     "task_lifecycle_gate / handoff_ordering_gate during the cycle | | 4 | Stamp correct | "
+     'pact-session-context.json harness == "non_tty" | | 5 | Marker written | bootstrap-complete '
+     "marker present | | 6 | **MUST-RECORD: which stamp input fired** | see below | | 7 | "
+     "Env-forwarding diagnostic (separate session, optional) | one-shot capture executed and "
+     "read (see §2.7) | | 8 | CLAUDE.md write-back skip-conditions | the observed shape is "
+     "recorded (see §2.8) | | 9 | Run identity recorded | §0 item 8 names the cloud "
+     "launcher/display mode, claude --version output, build SHA, and live Agent schema |"),
+    ("tests/runbooks/non-tty-harness-probe.md",
+     "The plugin root the session LOADED, as the Paste 2 report names it, must equal the "
+     "installPath of the PACT@pact-plugin entry in ~/.claude/plugins/installed_plugins.json. "
+     "Its version must be the version under test, and that entry's gitCommitSha must equal the "
+     "commit in the script. If any of the three differs, the session ran another build: "
+     "discard the run, fix the setup, and start a fresh session."),
+    ("tests/runbooks/non-tty-harness-probe.md",
+     "| 0 | The build as shipped: the secretary, then one full pact-preparer cycle | MUST PASS. "
+     "The live Agent schema has run_in_background; both calls carry false; the secretary "
+     "completes its own briefing task; the preparer writes its own teachback and HANDOFF; the "
+     "cycle completes; no respawn, and no hint from the user | | 1 | Probe teammate, argument "
+     "left out | Control: record what loads. Expected: SendMessage only | | 2 | Same agent type "
+     "and prompt, run_in_background: false | MUST PASS. All five tools are callable, loaded by "
+     "ToolSearch or already there, and TaskList works | | 3 | Arm 1's teammate stopped with "
+     "TaskStop, then spawned again under the same name with false | MUST PASS. Same result as "
+     "arm 2, and the spawn result names probe-1. A not-found result from TaskStop counts as "
+     "stopped | | Auditor | One pact-auditor and one pact-backend-coder, both spawned in one "
+     "message as the shipped text says | MUST PASS. Both calls are in one message, and two "
+     "messages fail the arm; both carry false; the auditor can use its Task tools and ends its "
+     "first turn without waiting for the coder; the lead accepts the coder's teachback while the "
+     "auditor's task is still open, then tells the auditor to observe, and wakes it again when "
+     "the coder reports stage-ready; the auditor reports GREEN, YELLOW or RED | If arm 1 also "
+     "loads all five, the run does not show that the flag helped: record it, take it to the "
+     "user, and stop before the merge. If the live schema has no run_in_background, arms 0 to 3 "
+     "are NOT-EXERCISED, not passed, and the gate stays open; the same holds for the auditor "
+     "arm. Judge the auditor arm by the calls, messages and times in the Paste 4 report, not by "
+     "the lead's summary. In its first turn the auditor may make three TaskList reads, one git "
+     "status, and, for each task its own task names by id or by its coder's name, one TaskGet "
+     "and one read of the task file. Any other look at a coder's work, task or progress fails "
+     "the arm, and so does anything that holds the turn open to let time pass. Its other start "
+     "steps pass: loading tools and skills, registering, reading its own task, its references "
+     "and its memory, claiming its task, and setting its wait, after which the turn ends. A call "
+     "that returned an error does not count. The arm also fails if either wake is missing, "
+     "except that a second wake missing because the auditor's task was already complete is "
+     "recorded, not failed."),
+    ("tests/runbooks/non-tty-harness-probe.md",
+     "In arm 0, a hint is any user message other than the pastes, except an answer to a question "
+     "the lead asked that says nothing about spawning, tools or recovery."),
+    ("tests/runbooks/non-tty-harness-probe.md",
+     "Pastes 1 and 3 do not say what will be reported or judged, because that would lead the "
+     "lead to the answer the arms test for."),
+    ("tests/runbooks/non-tty-harness-probe.md",
+     "**When the CLOUD RUN is required:** a change to text that an arm makes the lead or a "
+     "teammate follow needs the CLOUD RUN before merge, at the final commit that changes "
+     "behavior. A later commit that changes such text needs that arm again, in a fresh session "
+     "on the new build: - **Arm 0.** Paste 1 runs /PACT:bootstrap and has the persona dispatch a "
+     "preparer. Text: the secretary template in bootstrap.md, and the persona's spawn flag text "
+     "and its own Agent template. - **Auditor arm.** Paste 3 has the lead read the CODE phase of "
+     "orchestrate.md. Text: the coder and auditor templates there, the text there on when the "
+     "auditor is spawned and woken, and the text in pact-auditor.md on when it ends its first "
+     "turn. - **Arms 1 to 3.** Paste 3 writes out every step, so they read no shipped text. They "
+     "show that the steps of branches C and F work: add the flag, stop, respawn once. If those "
+     "steps change, change Paste 3 to match and run these arms again. No arm shows whether any "
+     "other text on spawning, recovery or the auditor works; the pins and review alone cover it. "
+     "That includes every other Agent template, the wording of the recovery tree, the auditor "
+     "text in comPACT.md and pact-audit.md, and the end of the secretary's first turn: arm 0 "
+     "runs that turn, but a new environment has no earlier handoffs that could hold it. A commit "
+     "that changes only such text needs no new run. Arm 0 needs the setup of §2.12, the "
+     "loaded-root check and Pastes 1 and 2; any other arm needs the same setup and check and all "
+     "four pastes."),
+    ("tests/runbooks/non-tty-harness-probe.md",
+     "For a failure inferred from missing output, run a matched positive control beside it on "
+     "the same launcher and build: the lead's ToolSearch + TaskList checks session tool "
+     "availability, and a SendMessage exchange with an already-registered teammate checks the "
+     "messaging substrate. A null without a successful matched control is NOT-EXERCISED, not a "
+     "platform finding. Do not conclude from a lone null or respawn before diagnosis."),
+    ("tests/runbooks/non-tty-harness-probe.md",
+     "As in the LOCAL RUN, prove any absence-based result with a successful matched positive "
+     "control on the same cloud launcher and build; otherwise record NOT-EXERCISED rather than a "
+     "platform finding."),
+    ("tests/runbooks/non-tty-harness-probe.md",
+     "record exactly one attribution — the WRITER that landed the stamp (and, for Writer 2, the "
+     "leg, or both legs when both hold), not just the input source: - writer1-transcript — the "
+     "event carries an entrypoint value in session_init._NON_TTY_ENTRYPOINTS (the code's mapping "
+     "constant — read the symbol, never restate its values here, or the runbook drifts when the "
+     "constant changes) and the stamp is set (session_init's SessionStart read fired first; any "
+     "later Writer-2 write was refused by the monotonic guard — a same-value no-op). - "
+     "writer2-leg1-uuid-name — entrypoint empty, absent or not in that constant, stamp set, and "
+     "the aligned team name equals the full session UUID. - writer2-leg2-config-less — "
+     "entrypoint empty, absent or not in that constant, stamp set, and the live team dir holds "
+     "no config.json after a witnessed secretary join. - none — stamp missing: a RED finding, "
+     "not a pass."),
+    ("tests/runbooks/non-tty-harness-probe.md",
+     "Copy every Agent argument from the transcript, never from the lead's memory."),
+])
+def test_instructions_someone_depends_on_are_kept_whole(rel, sentences):
+    _assert_held(sentences, _plain(_read(_PLUGIN_ROOT / rel)), rel)
+
+
+def test_both_compact_spawn_steps_spare_a_running_specialist():
+    text = _plain(_read(_PLUGIN_ROOT / "commands/comPACT.md"))
+    assert text.count("6. If the specialist is already running, send it a SendMessage naming its "
+                      "new tasks. Otherwise spawn it with the canonical dispatch form.") == 2
 
 
 class TestDocPathSitesCiteTheRealignedName:

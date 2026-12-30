@@ -696,12 +696,14 @@ def _saved_context(session_id: str, project_dir: str) -> dict:
 # not reach the hook subprocess (predicted dead; unmeasured firing), and no
 # input ships that no measurement observed firing. The transcript IS measured
 # live (the field rides ordinary transcript lines from the sixth onward).
+# EXCEPTION: "remote_projects" was seen only in that env var, in one cloud
+# session; no transcript has confirmed that it carries the same value.
 # The #1662 env ruling was re-opened for CLAUDE_CODE_REMOTE ONLY (#1666;
 # docs/architecture/session-start-lead-address.md §4): it is read solely
 # through pact_context.is_cloud_session(), for the cloud team-name resolver
 # default and the lead address. It is NOT a harness-stamp input, and
 # CLAUDE_CODE_ENTRYPOINT stays excluded.
-_NON_TTY_ENTRYPOINTS = frozenset({"remote", "claude-desktop"})
+_NON_TTY_ENTRYPOINTS = frozenset({"remote", "remote_projects", "claude-desktop"})
 
 # Bounded scan depth for _read_transcript_entrypoint. The entrypoint field is
 # measured on ordinary transcript lines from the sixth onward, so 50 lines

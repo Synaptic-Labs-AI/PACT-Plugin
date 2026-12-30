@@ -278,7 +278,7 @@ TaskUpdate(A_id, addBlocks=[B_id])
 For each specialist needed, follow the steps for [Teachback-Gated Dispatch](#teachback-gated-dispatch):
 
 1. `TaskCreate(subject="{scope-prefixed-name}: TEACHBACK for {sub-task}", description="<teachback gate brief; cross-ref to Task B for the mission>")` — Task A.
-2. `TaskCreate(subject="{scope-prefixed-name}: implement {sub-task}", description=<see below>, metadata=<see below>)` — Task B. `metadata` carries per-dispatch variety stamping per pact-variety.md (4-rationale schema); the wiring write below is denied without it.
+2. `TaskCreate(subject="{scope-prefixed-name}: implement {sub-task}", description=<see below>, metadata=<see below>)` — Task B. `metadata` carries per-dispatch variety stamping per pact-variety.md (4-rationale schema). Stamp it before the wiring write below: a missing stamp is refused at that write or, where that write is not checked, reported when the dispatch is recorded.
    - Task B's `description` carries the implementation mission: "[full CONTEXT/MISSION/INSTRUCTIONS/GUIDELINES]"
    - Add to Task B's `description` the peers line per the orchestrator's Recommended Agent Prompting Structure (§13): "Your peers: {teammate-names} — idle peers stay consultable.", plus the "Team config: {path}" line when §13 calls for it.
 3. `TaskUpdate(A_id, owner="{scope-prefixed-name}", addBlocks=[B_id])`
@@ -303,6 +303,7 @@ Agent(
   team_name="{team_name}",
   subagent_type="pact-{specialist-type}",
   description="Spawn {scope-prefixed-name} specialist",
+  run_in_background: false,  # pass when the live Agent schema has this parameter, otherwise leave it out
   prompt="YOUR PACT ROLE: teammate ({scope-prefixed-name}).\n\nYou are joining team {team_name}. Send messages for your lead to `{lead_address}`. As your FIRST action, Invoke Skill(\"PACT:pact-team-registration\") to record your identity. If the Task tools are deferred, load them with ToolSearch \"select:TaskCreate,TaskUpdate,TaskList,TaskGet,SendMessage\". Then check `TaskList` for tasks assigned to you."
 )
 ```

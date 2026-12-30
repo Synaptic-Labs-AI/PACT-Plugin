@@ -1556,7 +1556,7 @@ class TestRefreshCommandStructure:
             "example does not tell the lead how to compute the tag"
         )
         assert (
-            "Report a non-zero exit and continue the refresh; a leftover path "
+            "at any exit code, and continue the refresh; a leftover path "
             "on exit 4 is recorded, not retried"
         ) in region, (
             "refresh.md lost the post-failure report-and-continue rule"
@@ -1874,7 +1874,7 @@ class TestPauseShutdownStructure:
             "example does not tell the lead how to compute the tag"
         )
         assert (
-            "Report a non-zero exit and continue the pause; a leftover path "
+            "at any exit code, and continue the pause; a leftover path "
             "on exit 4 is recorded, not retried"
         ) in region, (
             "pause.md lost the post-failure report-and-continue rule"

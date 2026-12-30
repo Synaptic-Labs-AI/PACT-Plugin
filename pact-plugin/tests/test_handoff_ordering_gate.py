@@ -78,6 +78,8 @@ def _seed_team_config(tmp_path, monkeypatch, team, members=None):
     agents_dir.mkdir(parents=True, exist_ok=True)
     for m in members:
         at = m.get("agentType", "")
+        if isinstance(at, str):
+            at = at.removeprefix("PACT:")
         if isinstance(at, str) and at.startswith("pact-"):
             (agents_dir / f"{at}.md").write_text(
                 f"---\nname: {at}\n---\n", encoding="utf-8",
@@ -160,32 +162,65 @@ class TestM3TeachbackExempt:
 
 
 # =============================================================================
-# M4 — secretary task (exempt Surface 1, signal-type proxy) → no warn
-# M5 — signal-task (exempt Surface 2) → no warn
+# M4 — secretary task (exempt Surface 1) → no warn
+# M5 — signal-task (blocker or algedonic) → no warn
 # =============================================================================
 class TestM4M5Exempt:
+    @pytest.mark.parametrize("completion", [{"completion_type": "signal"}, {}],
+                             ids=["signal", "type-only"])
     @pytest.mark.parametrize("signal_type", ["blocker", "algedonic"])
-    def test_no_warn_on_signal_task(self, tmp_path, monkeypatch, pact_context, signal_type):
-        """M5: a signal task (completion_type=signal + type in {blocker,
-        algedonic}) is self-complete-exempt → no handoff expected → no warn."""
+    def test_no_warn_on_signal_task(
+        self, tmp_path, monkeypatch, pact_context, signal_type, completion,
+    ):
+        """M5: a blocker or algedonic task, with or without completion_type,
+        → no handoff expected → no warn."""
         _ctx(pact_context, monkeypatch, tmp_path)
         _seed_task(
             tmp_path, TEAM, "S",
             subject="devops: raise blocker", owner="devops",
             status="completed",
-            metadata={"completion_type": "signal", "type": signal_type},
+            metadata={**completion, "type": signal_type},
         )
         assert gate._evaluate(_complete_update("S")) is None
 
-    def test_warn_positive_control_non_signal(self, tmp_path, monkeypatch, pact_context):
-        """Positive control for M5: the SAME fixture WITHOUT the signal
-        metadata DOES warn — proving the suppression above is the exempt
-        predicate firing, not a missing precondition."""
+    @pytest.mark.parametrize("signal_type", ["blocker", "algedonic"])
+    def test_no_warn_when_the_completing_write_sets_the_type(
+        self, tmp_path, monkeypatch, pact_context, signal_type,
+    ):
+        _ctx(pact_context, monkeypatch, tmp_path)
+        _seed_task(tmp_path, TEAM, "S", subject="devops: raise blocker",
+                   owner="devops", metadata={})
+        assert gate._evaluate(
+            _complete_update("S", metadata={"type": signal_type})) is None
+
+    @pytest.mark.parametrize("prefix", ["", "PACT:"], ids=["bare", "prefixed"])
+    def test_no_warn_on_a_secretary_task(
+        self, tmp_path, monkeypatch, pact_context, prefix,
+    ):
+        """M4: the type in the team config exempts, not the name."""
+        _ctx(pact_context, monkeypatch, tmp_path)
+        _seed_team_config(tmp_path, monkeypatch, TEAM, members=[
+            {"name": "scribe", "agentType": prefix + "pact-secretary"},
+            {"name": "secretary", "agentType": prefix + "pact-backend-coder"},
+        ])
+        _seed_task(tmp_path, TEAM, "42", subject="save the notes", owner="scribe")
+        _seed_task(tmp_path, TEAM, "43", subject="save the notes", owner="secretary")
+        assert gate._evaluate(_complete_update("42")) is None
+        assert gate._evaluate(_complete_update("43")) is not None
+
+    @pytest.mark.parametrize("metadata", [{}, {"completion_type": "signal"}],
+                             ids=["work", "auditor"])
+    def test_warn_positive_control_non_signal(
+        self, tmp_path, monkeypatch, pact_context, metadata,
+    ):
+        """Positive control for M5: the SAME fixture WITHOUT a signal type
+        DOES warn — proving the suppression above is the exempt predicate
+        firing, not a missing precondition. The auditor's task has no type."""
         _ctx(pact_context, monkeypatch, tmp_path)
         _seed_task(
             tmp_path, TEAM, "S",
             subject="devops: raise blocker", owner="devops",
-            status="completed", metadata={},
+            status="completed", metadata=metadata,
         )
         assert gate._evaluate(_complete_update("S")) is not None
 
@@ -595,13 +630,14 @@ class TestDispatchVarietyCarveOuts:
                    owner="backend-coder", metadata={})
         assert gate._evaluate_dispatch_variety(_wiring_update("42")) is None
 
+    @pytest.mark.parametrize("completion", [{"completion_type": "signal"}, {}],
+                             ids=["signal", "type-only"])
     @pytest.mark.parametrize("signal_type", ["blocker", "algedonic"])
     def test_silent_signal_task(
-        self, tmp_path, monkeypatch, pact_context, signal_type,
+        self, tmp_path, monkeypatch, pact_context, signal_type, completion,
     ):
-        """A signal task (completion_type=signal) is exempt via
-        is_self_complete_exempt — auditor/blocker signal tasks carry no
-        variety obligation. The bare 'auditor' owner RESOLVES to pact-auditor
+        """A blocker or algedonic task carries no variety obligation, with or
+        without completion_type. The bare 'auditor' owner RESOLVES to pact-auditor
         (passes the trigger), so the signal carve-out is what suppresses it."""
         _ctx(pact_context, monkeypatch, tmp_path)
         _seed_team_config(tmp_path, monkeypatch, TEAM, members=[
@@ -609,7 +645,7 @@ class TestDispatchVarietyCarveOuts:
         ])
         _seed_task(tmp_path, TEAM, "42", subject="impl foo",
                    owner="auditor",
-                   metadata={"completion_type": "signal", "type": signal_type})
+                   metadata={**completion, "type": signal_type})
         assert gate._evaluate_dispatch_variety(_wiring_update(
             "42", owner="auditor")) is None
 
@@ -987,6 +1023,75 @@ class TestIsPactSpecialistOwner:
 
         monkeypatch.setattr(ctx_module, "iter_team_members", _raise)
         assert is_pact_specialist_owner("backend-coder", TEAM) is False
+
+
+_BOTH_SPELLINGS = pytest.mark.parametrize("prefix", ["", "PACT:"], ids=["bare", "prefixed"])
+
+
+class TestBothSpellingsOfTheMemberType:
+    """The platform stores a member's type as the lead typed it, so the config
+    may say `pact-backend-coder` or `PACT:pact-backend-coder`. Both must give
+    the same answer, in the helper and in the deny decision."""
+
+    @staticmethod
+    def _members(prefix):
+        return [
+            {"name": "backend-coder", "agentType": prefix + "pact-backend-coder"},
+            {"name": "secretary", "agentType": prefix + "pact-secretary"},
+            {"name": "boss", "agentType": prefix + "pact-orchestrator"},
+        ]
+
+    @_BOTH_SPELLINGS
+    @pytest.mark.parametrize("owner,expected", [
+        ("backend-coder", True), ("secretary", True), ("boss", False),
+    ])
+    def test_helper(self, tmp_path, monkeypatch, prefix, owner, expected):
+        _seed_team_config(tmp_path, monkeypatch, TEAM, self._members(prefix))
+        from shared.dispatch_helpers import is_pact_specialist_owner
+        assert is_pact_specialist_owner(owner, TEAM) is expected
+
+    @pytest.mark.parametrize("agent_type", [
+        "OTHER:pact-backend-coder", "pact:pact-backend-coder",
+        "PACT:pact-unregistered", "PACT:", "", None, 7,
+    ])
+    def test_helper_rejects_every_other_spelling(self, tmp_path, monkeypatch, agent_type):
+        _seed_team_config(tmp_path, monkeypatch, TEAM, [
+            {"name": "coder", "agentType": agent_type},
+            {"name": "control", "agentType": "PACT:pact-backend-coder"},
+        ])
+        # The seeder registers every member type; this one must stay unregistered.
+        (tmp_path / "plugin" / "agents" / "pact-unregistered.md").unlink(missing_ok=True)
+        from shared.dispatch_helpers import is_pact_specialist_owner
+        assert is_pact_specialist_owner("coder", TEAM) is False
+        assert is_pact_specialist_owner("control", TEAM) is True
+
+    @_BOTH_SPELLINGS
+    @pytest.mark.parametrize("owner,denied", [
+        ("backend-coder", True), ("secretary", False), ("boss", False), ("ghost", False),
+    ])
+    def test_unstamped_wiring_write(
+        self, tmp_path, monkeypatch, pact_context, prefix, owner, denied,
+    ):
+        _ctx(pact_context, monkeypatch, tmp_path)
+        _seed_team_config(tmp_path, monkeypatch, TEAM, self._members(prefix))
+        _seed_task(tmp_path, TEAM, "42", subject="impl foo", metadata={})
+        advisory = gate._evaluate_dispatch_variety(_wiring_update("42", owner=owner))
+        assert (advisory is not None) is denied
+
+    @pytest.mark.parametrize("subject,metadata,update", [
+        ("impl foo", {"variety": _variety(8)}, {}),
+        ("x: TEACHBACK for foo", {}, {}),
+        ("impl foo", {"completion_type": "signal", "type": "blocker"}, {}),
+        ("impl foo", {}, {"add_blocked_by": None}),
+        ("impl foo", {}, {"agent_type": TEAMMATE}),
+    ], ids=["stamped", "teachback", "signal", "owner-only", "teammate-frame"])
+    def test_each_condition_alone_lifts_the_prefixed_deny(
+        self, tmp_path, monkeypatch, pact_context, subject, metadata, update,
+    ):
+        _ctx(pact_context, monkeypatch, tmp_path)
+        _seed_team_config(tmp_path, monkeypatch, TEAM, self._members("PACT:"))
+        _seed_task(tmp_path, TEAM, "42", subject=subject, metadata=metadata)
+        assert gate._evaluate_dispatch_variety(_wiring_update("42", **update)) is None
 
 
 # =============================================================================

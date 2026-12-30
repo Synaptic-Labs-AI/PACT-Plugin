@@ -664,8 +664,8 @@ class TestMissedWakeSurfacerRegistration:
 
 class TestSpawnToolMatchersPost662:
     """#662: matcher='Agent' on the spawn-gate hooks; the
-    'TaskCreate|TaskUpdate' Cat-2 matcher (now on task_lifecycle_gate) is
-    PRESERVED. The earlier matcher='Task' was wrong — the canonical Claude
+    'TaskCreate|TaskUpdate' Cat-2 names are PRESERVED on task_lifecycle_gate,
+    which also takes 'Agent' to record first dispatches. The earlier matcher='Task' was wrong — the canonical Claude
     Code platform tool name for sub-agent spawning is `Agent`. Cat-2
     task-management tools (TaskCreate/TaskUpdate/TaskList/...) are unrelated
     and MUST stay. (#979: team_guard was removed from the Agent bind; the
@@ -703,7 +703,7 @@ class TestSpawnToolMatchersPost662:
     def test_no_matcher_is_bare_task_string(self, hooks_config):
         """Regression-prevention: NO matcher should be the bare 'Task'
         string after #662. The valid uses are matcher='Agent' (spawn tool)
-        or matcher='TaskCreate|TaskUpdate' (Cat-2 task-management tools).
+        or a matcher naming Cat-2 task-management tools (TaskCreate|TaskUpdate).
         """
         offenders = []
         for event_type, matcher, _ in self._all_matcher_pairs(hooks_config):
@@ -713,6 +713,15 @@ class TestSpawnToolMatchersPost662:
             f"No matcher may be the bare 'Task' literal post-#662 — that "
             f"was the wrong rename direction. Offenders: {offenders}"
         )
+
+
+    def test_task_lifecycle_gate_takes_the_spawn_and_both_task_writes(self, hooks_config):
+        bound = [
+            (event, matcher)
+            for event, matcher, commands in self._all_matcher_pairs(hooks_config)
+            if any("task_lifecycle_gate.py" in c for c in commands)
+        ]
+        assert bound == [("PostToolUse", "Agent|TaskCreate|TaskUpdate")]
 
 
 class TestCat2PreservationBaseline:

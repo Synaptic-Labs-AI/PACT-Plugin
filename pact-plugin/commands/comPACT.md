@@ -248,6 +248,12 @@ The `Agent()` `prompt` does NOT change shape — the Teachback-Gated Dispatch is
 
 ## Invocation
 
+An idle teammate counts as running.
+
+If coders work in this comPACT, then unless you skip the auditor (see [Auditor Dispatch](#auditor-dispatch)), create its task once the coder tasks exist, and then do one of these:
+- An auditor is still running: send it a message naming the new task before you give any coder work, and wake it the same way as a new one.
+- No auditor is running: send its `Agent` call before you give any reused coder its work, in the same message as the first coder `Agent` call, or by itself when no coder needs a spawn.
+
 ### Multiple Specialists Concurrently (Default)
 
 When the task contains multiple independent items, invoke multiple specialists together with boundary context. For each specialist needed, follow the steps for [Teachback-Gated Dispatch](#teachback-gated-dispatch):
@@ -302,7 +308,7 @@ JSON
 
 > ⚠️ **Heredoc-stdin contract**: All journal-event writes in this command file use `--stdin <<'JSON' ... JSON` (quoted delimiter, closing `JSON` on its own line at column 0 — bash heredocs do NOT strip leading whitespace from the delimiter line unless `<<-` with TABS is used). The quoted delimiter disables bash variable expansion so apostrophes, quotes, and backticks in template-substituted values (e.g., `{first_line}` from a commit message) pass through verbatim. The orchestrator must still produce JSON-valid string content (escape `\"`, `\\`, and control chars). If a journal block fails at a write or its read-back, read the last few lines of `{session_dir}/session-journal.jsonl`: if the expected event is there, the write landed, so do not write it again; otherwise re-run only that write and its read-back, once. Then run, in order, each write that follows it in the block, each with its read-back.
 
-6. Spawn the specialist with the canonical dispatch form. The `prompt` MUST lead with the `YOUR PACT ROLE: teammate ({specialist-name})` marker on its own line (team protocol + teachback content arrive via spawn-time skills frontmatter; the dispatch prompt additionally carries the registration first-action directive):
+6. If the specialist is already running, send it a `SendMessage` naming its new tasks. Otherwise spawn it with the canonical dispatch form. The `prompt` MUST lead with the `YOUR PACT ROLE: teammate ({specialist-name})` marker on its own line (team protocol + teachback content arrive via spawn-time skills frontmatter; the dispatch prompt additionally carries the registration first-action directive):
 
 ```
 Agent(
@@ -310,11 +316,12 @@ Agent(
   team_name="{team_name}",
   subagent_type="pact-{specialist-type}",
   description="Spawn {specialist-name} specialist",
+  run_in_background: false,  # pass when the live Agent schema has this parameter, otherwise leave it out
   prompt="YOUR PACT ROLE: teammate ({specialist-name}).\n\nYou are joining team {team_name}. Send messages for your lead to `{lead_address}`. As your FIRST action, Invoke Skill(\"PACT:pact-team-registration\") to record your identity. If the Task tools are deferred, load them with ToolSearch \"select:TaskCreate,TaskUpdate,TaskList,TaskGet,SendMessage\". Then check `TaskList` for tasks assigned to you."
 )
 ```
 
-Spawn all specialists in parallel (multiple `Agent` calls in one response).
+Spawn in parallel every specialist that is not already running (multiple `Agent` calls in one response).
 
 **Progress monitoring**: For parallel dispatch or novel domains, include "Send progress signals per the agent-teams skill Progress Signals section" in each specialist's dispatch prompt.
 
@@ -377,7 +384,7 @@ JSON
 {"session_dir":"{session_dir}","exact":{"type":"agent_dispatch","task_id":"{taskId}","agent":"{specialist-name}","phase":"CODE"}}
 JSON
    ```
-6. Spawn the specialist with the canonical dispatch form. The `prompt` MUST lead with the `YOUR PACT ROLE: teammate ({specialist-name})` marker on its own line (team protocol + teachback content arrive via spawn-time skills frontmatter; the dispatch prompt additionally carries the registration first-action directive):
+6. If the specialist is already running, send it a `SendMessage` naming its new tasks. Otherwise spawn it with the canonical dispatch form. The `prompt` MUST lead with the `YOUR PACT ROLE: teammate ({specialist-name})` marker on its own line (team protocol + teachback content arrive via spawn-time skills frontmatter; the dispatch prompt additionally carries the registration first-action directive):
 
 ```
 Agent(
@@ -385,6 +392,7 @@ Agent(
   team_name="{team_name}",
   subagent_type="pact-{specialist-type}",
   description="Spawn {specialist-name} specialist",
+  run_in_background: false,  # pass when the live Agent schema has this parameter, otherwise leave it out
   prompt="YOUR PACT ROLE: teammate ({specialist-name}).\n\nYou are joining team {team_name}. Send messages for your lead to `{lead_address}`. As your FIRST action, Invoke Skill(\"PACT:pact-team-registration\") to record your identity. If the Task tools are deferred, load them with ToolSearch \"select:TaskCreate,TaskUpdate,TaskList,TaskGet,SendMessage\". Then check `TaskList` for tasks assigned to you."
 )
 ```
@@ -428,7 +436,28 @@ See the [Concurrent Audit Protocol](../protocols/pact-audit.md) for full details
 
 **Valid skip reasons**: Single coder on familiar pattern, variety reassessed below 7, user requested skip.
 
-When dispatching an auditor, create its task with `metadata: {"completion_type": "signal"}` so the completion gate accepts `audit_summary` instead of standard HANDOFF.
+If coders work in this comPACT, then unless you skip the auditor:
+- Create its task with the `metadata` shown below, so the completion gate accepts `audit_summary` instead of standard HANDOFF. Before its spawn, or before you message an auditor that is still running, write its `variety_assessed` event with the command shown for a specialist's Task B, using the auditor task's id and stamp.
+- Wake it with `SendMessage` once its spawn has returned and you have accepted at least one teachback for the coder tasks it now observes, whichever comes last, and again on every stage-ready, as **Dispatch auditor** in [orchestrate.md](orchestrate.md) describes.
+
+The auditor task's metadata, with this dispatch's own full variety stamp and no `type` key:
+```
+metadata={
+  "completion_type": "signal",
+  "variety": {
+    "novelty": N,
+    "novelty_rationale": "<1-sentence: the shape of this dispatch's novelty — never what you expect to find>",
+    "scope": N,
+    "scope_rationale": "<1-sentence: the shape of this dispatch's scope — never what you expect to find>",
+    "uncertainty": N,
+    "uncertainty_rationale": "<1-sentence: the shape of this dispatch's uncertainty — never what you expect to find>",
+    "risk": N,
+    "risk_rationale": "<1-sentence: the shape of this dispatch's risk — never what you expect to find>",
+    # Ignorance-dependent dispatch: stamp all four `*_rationale` as "WITHHELD: ignorance-dependent dispatch" — real scores, no prose.
+    "total": N
+  }
+}
+```
 
 ---
 
@@ -464,6 +493,7 @@ JSON
     description="Harvest HANDOFFs for team {team_name}. Follow the Standard Harvest workflow in your pact-handoff-harvest skill. Report summary when done.")
   TaskUpdate(taskId, owner="secretary")
   ```
+- [ ] **Concurrent-audit coverage check**: if coders worked in this comPACT and their work was committed, then unless you output the **Auditor skipped** line and its reason is still valid, do the check of this name in [orchestrate.md](orchestrate.md) after the last commit and before the next step, where that text says before TEST.
 - [ ] **Journal event**: Write `phase_transition` to mark comPACT completion:
   ```bash
   set -e

@@ -305,9 +305,14 @@ class TestOrchestratorRelaysWakeOnStageReady:
 
         Discriminates against base, where no line in orchestrate.md paired
         "auditor" with "stage-ready" at all.
+
+        The relay is one item of a list, so the line is read with the sentence
+        that introduces the list, and with no other item.
         """
         text = ORCHESTRATE_CMD.read_text(encoding="utf-8")
-        line = next(ln for ln in text.splitlines() if self.RELAY_ANCHOR in ln)
+        block = next(b for b in text.split("\n\n") if self.RELAY_ANCHOR in b).splitlines()
+        item = next(ln for ln in block if self.RELAY_ANCHOR in ln)
+        line = f"{block[0]}\n  {item}"
         for element, label in (
             ("stage-ready", "the trigger"),
             ("auditor", "the recipient"),

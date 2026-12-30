@@ -26,6 +26,7 @@ import json
 import re
 from pathlib import Path
 
+from shared.pact_context import strip_pact_namespace
 from shared.plugin_manifest import format_plugin_banner
 from shared.paths import get_claude_config_dir
 
@@ -190,11 +191,15 @@ def get_peer_context(
         # Fallback: filter by agentType. This excludes ALL agents of the same
         # type, not just the spawning agent. This is a known limitation when
         # the hook input does not include agent_name/agent_id. O2 (#806):
-        # the emitted peer name is sanitized here too.
+        # the emitted peer name is sanitized here too. Both sides may carry
+        # the `PACT:` prefix, so both are compared without it.
+        def _bare(value: object) -> object:
+            return strip_pact_namespace(value) if isinstance(value, str) else value
+
         peers = [
             _sanitize_agent_name(m["name"])
             for m in members
-            if m.get("agentType") != agent_type
+            if _bare(m.get("agentType")) != _bare(agent_type)
         ]
 
     if not peers:

@@ -255,7 +255,7 @@
         ]
       },
       {
-        "matcher": "TaskCreate|TaskUpdate",
+        "matcher": "Agent|TaskCreate|TaskUpdate",
         "hooks": [
           {
             "type": "command",

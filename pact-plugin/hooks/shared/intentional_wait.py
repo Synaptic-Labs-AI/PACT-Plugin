@@ -105,10 +105,11 @@ DEFAULT_THRESHOLD_MINUTES = 30
 #   session with zero quality signal.
 #
 # Resolution is by team-config agentType lookup (see
-# `_is_exempt_agent_type` below + `iter_team_members` upstream), NOT owner
+# `_is_exempt_agent_type` below + `member_agent_type` upstream), NOT owner
 # name. A secretary spawned under any name (`session-secretary`,
 # `team-secretary`, etc.) still reaches the carve-out as long as the
-# team-config records its agentType as `pact-secretary`.
+# team-config records its agentType as `pact-secretary` or
+# `PACT:pact-secretary`.
 #
 # Auditor signal-tasks are NOT in this set — they self-complete via
 # `metadata.completion_type == "signal"` + `metadata.type in {"blocker",
@@ -134,10 +135,11 @@ SELF_COMPLETE_EXEMPT_AGENT_TYPES: frozenset = frozenset({
 # for these workflows; the ceremony is overhead.
 #
 # Resolution is by team-config agentType lookup (see
-# `_is_teachback_exempt_agent_type` below + `iter_team_members` upstream), NOT
+# `_is_teachback_exempt_agent_type` below + `member_agent_type` upstream), NOT
 # owner name. A secretary spawned under any name (`session-secretary`,
 # `team-secretary`, etc.) still reaches the carve-out as long as the
-# team-config records its agentType as `pact-secretary`.
+# team-config records its agentType as `pact-secretary` or
+# `PACT:pact-secretary`.
 #
 # Future divergence is supported: a hypothetical rote-only agentType
 # joins the set with a one-line change. Two frozensets, two operational
@@ -174,9 +176,9 @@ def _is_exempt_agent_type(
     inspect, exactly the failure mode lead-only-completion authority
     defends against.
 
-    Pure-after-I/O. Reads the team config via `iter_team_members`, which is
-    itself fail-open `[]` on every error path (missing file, OSError,
-    JSONDecodeError, non-dict members, etc.). The fail-open of the
+    Pure-after-I/O. Reads the team config via `member_agent_type` and its
+    `iter_team_members`, which is itself fail-open `[]` on every error path
+    (missing file, OSError, JSONDecodeError, non-dict members, etc.). The fail-open of the
     upstream becomes fail-closed for this predicate because we require
     a positive match.
 
@@ -198,13 +200,9 @@ def _is_exempt_agent_type(
         return False
     if not isinstance(team_name, str) or not team_name:
         return False
-    for member in pact_context.iter_team_members(team_name, teams_dir):
-        if member.get("name") == owner:
-            agent_type = member.get("agentType")
-            return (
-                isinstance(agent_type, str)
-                and agent_type in SELF_COMPLETE_EXEMPT_AGENT_TYPES
-            )
+    agent_type = pact_context.member_agent_type(team_name, owner, teams_dir)
+    if agent_type is not None:
+        return agent_type in SELF_COMPLETE_EXEMPT_AGENT_TYPES
     return cloud_roster_leg and _cloud_owner_has_exempt_type(
         owner, team_name, teams_dir, SELF_COMPLETE_EXEMPT_AGENT_TYPES
     )
@@ -247,13 +245,9 @@ def _is_teachback_exempt_agent_type(
         return False
     if not isinstance(team_name, str) or not team_name:
         return False
-    for member in pact_context.iter_team_members(team_name, teams_dir):
-        if member.get("name") == owner:
-            agent_type = member.get("agentType")
-            return (
-                isinstance(agent_type, str)
-                and agent_type in TEACHBACK_EXEMPT_AGENT_TYPES
-            )
+    agent_type = pact_context.member_agent_type(team_name, owner, teams_dir)
+    if agent_type is not None:
+        return agent_type in TEACHBACK_EXEMPT_AGENT_TYPES
     return _cloud_owner_has_exempt_type(
         owner, team_name, teams_dir, TEACHBACK_EXEMPT_AGENT_TYPES
     )

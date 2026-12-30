@@ -478,6 +478,9 @@ COVERED = {
         "is pull-only at the platform level": "CA-28",
         # The lead corrects a call written as `Task(...)`; it does not make one.
         "The lead corrects `Task(...)`": None,
+        # One line, two calls: the stop of the failed teammate, then its respawn.
+        "**Replace the failed teammate once, after a correction.**": "CA-56a",
+        "spawns one replacement: the corrected call": "CA-17/respawn",
         "**Stop on messaging failure.**": None,
         "### Acceptance — two-call atomic pair": "CA-27",
         "### Rejection — two-call atomic pair": "CA-36",
@@ -510,6 +513,7 @@ COVERED = {
         "**Checkpoint**: Reaching for `Agent(subagent_type=...)`": "CA-150/spawn",
         "Include multiple `Agent` tool calls": "CA-150/spawn",
         "Specialists are spawned as teammates via": "CA-150/spawn",
+        "**Spawn flag**: Pass `run_in_background: false`": "CA-150/spawn",
         "**NEVER** use plain `Agent(subagent_type=...)`": "CA-150/spawn",
         "the peer-review cold reviewer is not a specialist dispatch": "CA-150/spawn",
         "Every specialist dispatch is a Task A (TEACHBACK) + Task B (primary work": "CA-150/spawn",
@@ -518,14 +522,19 @@ COVERED = {
         '`TaskUpdate(A_id, owner="{name}", addBlocks=[B_id])`': "CA-150/wire",
         '`TaskUpdate(B_id, owner="{name}", addBlockedBy=[A_id])`': "CA-150/wire",
         '`Agent(name="{name}", team_name="{team_name}", subagent_type="pact-{type}"': "CA-150/spawn",
-        "After your first specialist spawn in a session": None,
+        "After your first spawn in a session": None,
         "**Compare the call with the live Agent schema.**": None,
+        # One line, two calls: the stop of the failed teammate, then its respawn.
+        "**Replace the failed teammate once, after a correction.**": "CA-56a",
+        "spawns one replacement: the corrected call": "CA-17/respawn",
         "**Relay residual structured content.**": "CA-22",
+        "the lead sends the teammate a `SendMessage` that recovery is finished": "CA-224/message",
         "**Stop on messaging failure.**": None,
         '`TaskStop("{teammate_name}")` is the termination primitive': "CA-56a",
         "**Inter-teammate messages always go individually by name.**": "OR-466",
         "Each message lands at the teammate's next idle boundary": None,
         "**AGENTS MUST HAVE TANDEM TRACKING TASKS**": "CA-150/create",
+        "**Stamp follow-up tasks**": "CA-150/create",
         "| Before dispatching agent |": "CA-150/create",
         "| After dispatching agent |": None,
         "| Teachback submitted (Task A) |": "CA-27",
@@ -551,6 +560,8 @@ COVERED = {
         "You keep a persistent agent-memory index of your own": "OR-296/edit",
         "The secretary returns relevant memory entries with IDs": None,
         "For ad-hoc work outside defined PACT workflows": "OR-466",
+        # Ordinary non-pair SendMessage wake: counted while a teachback is pending (OR-466 shape).
+        "When a separate-process teammate escalates an unavailable tracked launch": "OR-466",
         "Standard for all dispatches: tell specialists": None,
     },
 }
@@ -928,6 +939,11 @@ SHELL_COMMANDS = {
         "git worktree list": "read",
         "test -e '<path>' -o -L '<path>' && echo PRESENT || echo ABSENT": "read",
         "find '<folder>/' -maxdepth 1 -name '<file name>'": "read",
+        # The stand-ins for a missing Glob or Grep; awk is on no read-only list, so it counts.
+        "find '<folder>/' -maxdepth 1 ! -type d -name '<file name>'": "read",
+        "find '<path>/' -maxdepth 0": "read",
+        "find -H '<file>' -maxdepth 0 -type d": "read",
+        "awk '/<pattern>/{n++} END{print n+0}' '<file>'": "counted",
         "cat " + _TASK_FILE + '{team_name}/{taskId}.json" | jq .metadata.<key>': "read",
         "gh pr list": "read",
         "gh issue create": "counted",
@@ -985,6 +1001,7 @@ RETIRED_COMMANDS = {
 NOT_SHELL = {
     "CA": frozenset({
         "ToolSearch \"select:TaskCreate,TaskUpdate,TaskList,TaskGet,SendMessage\"",
+        "run_in_background: false",  # an Agent argument, not a command
         "{config_dir}/pact-sessions/<project>/<session id>",  # the path {session_dir} has, not a command
         "TaskUpdate(taskId, status=\"completed\")",
         "SendMessage(to=\"<teammate>\", \"[team-lead→<teammate>] Task #<id> accept…",
@@ -1047,11 +1064,21 @@ NOT_SHELL = {
         "secretary: deliver session briefing",
         "member.name == \"secretary\"",
         "run_in_background: true",
+        # Key and flag spans of the no-handle expiry procedure, not shell commands.
+        "PACT-WAIT-EXPIRY team=<team> task=<id> predicate=<predicate>",
+        "recurring: false",
+        "durable: false",
         "pact-agent-teams/SKILL.md::Wait Discipline for Self-Started Work",
         "LOCK UNAVAILABLE",
         "\"source\": \"wrap-up\"",
         "\"pr_state\": \"MERGED\"",
-        "Agent(name=..., team_name=\"{team_name}\", subagent_type=..., description=..., prompt=...)",
+        "Agent(name=..., team_name=\"{team_name}\", subagent_type=..., description=..., run_in_background: false, prompt=...)",
+        "run_in_background: false",  # an Agent argument, not a command
+        # A placeholder, options and an error name in the stand-in for a missing Glob.
+        "<file name>",
+        "-maxdepth 1",
+        "-mindepth <n> -maxdepth <n>",
+        "Directory does not exist",
         "TaskCreate(subject=\"{name}: TEACHBACK for {topic}\", description=\"<teac…",
         "TaskCreate(subject=\"{name}: {primary work subject}\", description=\"<ful…",
         "TaskUpdate(A_id, owner=\"{name}\", addBlocks=[B_id])",
@@ -1109,7 +1136,7 @@ PINS = {
     "CA-15": "c027e999965074ea",
     "CA-17/respawn": "92d50cd84fa3c537",
     "CA-17/shell": "92d50cd84fa3c537",
-    "CA-22": "41db85bbe924c048",
+    "CA-22": "7601c38af84c7486",
     "CA-27": "429c4d7e8e4abde8",
     "CA-28": "2e84aeb2f9ad97dd",
     "CA-30": "6b412356f663b6ba",
@@ -1365,7 +1392,7 @@ def test_every_piece_of_code_the_lead_files_show_has_a_verdict(document):
     assert unlisted == [], "code with no verdict that is not listed as no shell command"
     assert sorted(listed - shown) == [], "a verdict for a command that is gone"
     stale = sorted(
-        entry for entry in others if not any(_not_shell(code, {entry}) for code in shown)
+        entry for entry in others if not any(_not_shell(code, frozenset({entry})) for code in shown)
     )
     assert stale == [], "a NOT_SHELL entry for code that is gone"
     assert sorted(code for code in listed if _not_shell(code, others)) == []

@@ -6,8 +6,12 @@ Summary: Shared helpers for #662 dispatch_gate.py and task_lifecycle_gate.py.
 Exposes:
   - is_registered_pact_specialist(subagent_type) — registry check (one
     of the dispatch_gate rules; rejects unregistered pact-* spawns)
+  - is_dispatchable_specialist_type(raw) — a registered specialist type, bare
+    or ``PACT:``-prefixed, that is not the lead's
   - is_pact_specialist_owner(owner, team_name) — bare-owner → team-config
-    agentType → registry resolution (one leg of the dispatch recognition)
+    agentType → registry resolution (one leg of the dispatch recognition);
+    False for the lead. With cloud_roster_leg, a cloud team's own spawn
+    roster answers for a name no config lists
   - is_owner_bearing_write(tool_input) — pure structural recognition of an
     owner-BEARING TaskUpdate's SHAPE (the dispatch_site population's
     membership leg; broader than the composite wiring shape, because live
@@ -153,21 +157,76 @@ def is_registered_pact_specialist(
     return subagent_type in registry
 
 
+def is_dispatchable_specialist_type(raw: object) -> bool:
+    """True iff ``raw``, with or without one leading ``PACT:``, is a registered
+    pact specialist other than the lead.
+
+    The registry globs ``agents/pact-*.md``, which includes the orchestrator,
+    so the lead is excluded here: work the lead owns is not a dispatch.
+    """
+    return isinstance(raw, str) and _is_dispatchable_bare_type(
+        pact_context.strip_pact_namespace(raw)
+    )
+
+
+def _is_dispatchable_bare_type(agent_type: object) -> bool:
+    """``is_dispatchable_specialist_type`` for a type already read without its
+    ``PACT:``, so that only one prefix is ever stripped."""
+    return (
+        isinstance(agent_type, str)
+        and agent_type not in pact_context.LEAD_AGENT_TYPES
+        and is_registered_pact_specialist(agent_type)
+    )
+
+
+def _cloud_owner_is_specialist(
+    owner: str, team_name: str, teams_dir: str | None
+) -> bool:
+    """True iff a cloud team's roster of the lead's own spawns holds ``owner``,
+    and every type it was spawned with is a dispatchable specialist.
+
+    Reads the raw type of each intent, not ``Roster.types_for_name``: that one
+    strips the ``PACT:`` prefix, and ``typed_without_frame`` needs it to tell a
+    plugin type from a project agent that shadows its bare spelling.
+    ``load_roster`` gives None for a team that has a config. Errors go to the
+    caller, which answers False.
+    """
+    from shared import cloud_roster
+    from shared.actor_identity import typed_without_frame
+
+    roster = cloud_roster.load_roster(team_name, teams_dir)
+    if roster is None:
+        return False
+    types = [i.type for i in roster.intents.values() if i.name == owner]
+    return bool(types) and all(
+        _is_dispatchable_bare_type(typed_without_frame(t)) for t in types
+    )
+
+
 def is_pact_specialist_owner(
-    owner: str, team_name: str, teams_dir: str | None = None
+    owner: str,
+    team_name: str,
+    teams_dir: str | None = None,
+    *,
+    cloud_roster_leg: bool = False,
 ) -> bool:
     """True iff ``owner`` names a team member whose agentType is a registered
-    pact specialist (``agents/pact-*.md``).
+    pact specialist (``agents/pact-*.md``) and not the lead.
 
     Real task owners are BARE specialist names (``backend-coder``,
-    ``test-engineer``), NOT ``pact-``-prefixed — ``pact-*`` is the team-config
-    agentType, never the owner. So identifying "this owner is a pact specialist
-    teammate" requires resolving the bare owner through team config to its
-    agentType (the SAME owner→member→agentType resolution
-    ``intentional_wait._is_exempt_agent_type`` uses), then checking registry
-    membership. Composes the two existing primitives — ``iter_team_members`` (the
-    resolution SSOT) + ``is_registered_pact_specialist`` (the registry check) —
-    rather than duplicating either.
+    ``test-engineer``), NOT ``pact-``-prefixed — ``pact-*`` (or ``PACT:pact-*``)
+    is the team-config agentType, never the owner. So identifying "this owner is
+    a pact specialist teammate" requires resolving the bare owner through team
+    config to its agentType (``pact_context.member_agent_type``, which
+    ``intentional_wait._is_exempt_agent_type`` also uses), then checking it as
+    ``is_dispatchable_specialist_type`` does.
+
+    ``cloud_roster_leg``: a cloud session has no team config. When this is True
+    and the config gives no type, the roster of the lead's own spawns is asked
+    (``_cloud_owner_is_specialist``). ``team_name`` must then be the MEMBERSHIP
+    team, which the roster is filed under. In the cloud the task store has the
+    same name; in a config-less session outside it, it can have another. Off by
+    default, so the ordering gate refuses nothing new.
 
     Fail-CLOSED to ``False`` on every unresolvable path (empty owner/team_name,
     missing/malformed config, member-not-found, missing/non-str agentType, OR
@@ -186,14 +245,12 @@ def is_pact_specialist_owner(
     if not isinstance(team_name, str) or not team_name:
         return False
     try:
-        for member in pact_context.iter_team_members(team_name, teams_dir):
-            if member.get("name") == owner:
-                agent_type = member.get("agentType")
-                return (
-                    isinstance(agent_type, str)
-                    and is_registered_pact_specialist(agent_type)
-                )
-        return False
+        agent_type = pact_context.member_agent_type(team_name, owner, teams_dir)
+        if agent_type is not None:
+            return _is_dispatchable_bare_type(agent_type)
+        return cloud_roster_leg and _cloud_owner_is_specialist(
+            owner, team_name, teams_dir
+        )
     except Exception:
         return False  # fail-closed → gate fail-OPEN (never strands a dispatch)
 
@@ -204,15 +261,16 @@ def is_owner_bearing_write(tool_input: object) -> bool:
     """True iff ``tool_input`` names a non-empty string ``owner`` — the
     owner-BEARING write shape, regardless of ``addBlockedBy``.
 
-    THIS IS THE dispatch_site POPULATION'S MEMBERSHIP LEG. Live dispatch
-    practice wires a specialist owner onto a work task in SPLIT writes:
+    THIS IS THE dispatch_site POPULATION'S OWNER-WRITE LEG. A first dispatch is
+    witnessed at the spawn instead, because its owner is not a member yet when
+    this write lands. Live dispatch practice wires a specialist owner onto a work task in SPLIT writes:
     ``owner`` lands in one TaskUpdate while the blockers landed at creation
     or in a separate update, so the COMPOSITE shape below (owner AND
     addBlockedBy in the same write) never occurs on a real arc — a
     population keyed on it is dark BY CONSTRUCTION, with nothing suppressed
     and no signal that anything was missed. The population leg is therefore
-    the broader owner-bearing shape: ANY owner-naming write on the task
-    WITNESSES the dispatch.
+    the broader owner-bearing shape: ANY write naming an existing member as
+    owner WITNESSES the dispatch.
 
     RELATION TO ``is_owner_wiring_shape``: the composite is a STRICT SUBSET
     (``is_owner_wiring_shape`` composes this predicate), so the two cannot
@@ -273,7 +331,8 @@ def is_owner_wiring_shape(tool_input: dict) -> bool:
 
         handoff_ordering_gate (the "terminal" wiring):
             is_owner_wiring_shape(tool_input)            # this function
-        dispatch_site emit (the Q5 population's witness):
+        dispatch_site emit (the Q5 population's owner-write witness; a first
+        dispatch is witnessed at the Agent call instead):
             is_owner_bearing_write(tool_input)           # above, broader
 
         AND is_pact_specialist_owner(owner, team_name)   # above
@@ -283,9 +342,10 @@ def is_owner_wiring_shape(tool_input: dict) -> bool:
     wire Task B with one composite update, but LIVE practice splits the
     write (owner in one update, blockers elsewhere), so a population keyed
     on this composite is dark on every real arc. The ordering gate keeps the
-    composite because "terminal" is its question; the population takes the
-    broader owner-bearing leg because "was the dispatch witnessed by an
-    owner write?" is its question.
+    composite because "terminal" is its question; the population's
+    owner-write witness takes the broader owner-bearing leg because "did this
+    write hand the task to someone?" is its question. Its other witness, the
+    spawn, reads no write shape.
 
     On top of the shape leg, each consumer applies its OWN exemption
     predicate: ``handoff_ordering_gate`` asks "may this owner self-complete?"
@@ -314,8 +374,9 @@ def is_owner_wiring_shape(tool_input: dict) -> bool:
     broader ``is_owner_bearing_write`` above.
 
     Owners are BARE names (``backend-coder``), never ``pact-``-prefixed —
-    ``pact-*`` is the team-config agentType. This function deliberately does no
-    name-shape test at all; ``is_pact_specialist_owner`` owns that resolution.
+    ``pact-*`` or ``PACT:pact-*`` is the team-config agentType. This function
+    deliberately does no name-shape test at all; ``is_pact_specialist_owner``
+    owns that resolution.
 
     Pure function: no FS, no I/O, never raises. Non-dict input → False.
     Composes ``is_owner_bearing_write`` so the owner half of the test is
@@ -365,9 +426,9 @@ def variety_stamp_as_of_write(tool_input: object, task: object) -> dict:
 
     UNFILTERED BY DESIGN — every key of the post-write stamp, NOT the canonical
     ``DISPATCH_VARIETY_KEYS`` projection. A caller wanting the journal
-    projection applies it itself; a caller resolving a TOTAL must not, because
-    ``resolve_variety_total`` accepts non-canonical candidates (``score``) that
-    the projection discards.
+    projection applies ``teachback_schema.project_dispatch_variety`` itself,
+    which writes the total it resolves from a non-canonical candidate
+    (``score``) under ``total`` and drops the candidate.
 
     Pure: no FS, no I/O, never raises, and READ-ONLY on every input — builds one
     new dict and never mutates ``task``, ``tool_input`` or either metadata
