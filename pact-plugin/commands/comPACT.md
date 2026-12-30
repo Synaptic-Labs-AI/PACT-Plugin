@@ -437,8 +437,27 @@ See the [Concurrent Audit Protocol](../protocols/pact-audit.md) for full details
 **Valid skip reasons**: Single coder on familiar pattern, variety reassessed below 7, user requested skip.
 
 If coders work in this comPACT, then unless you skip the auditor:
-- Create its task with `metadata: {"completion_type": "signal"}` so the completion gate accepts `audit_summary` instead of standard HANDOFF.
+- Create its task with the `metadata` shown below, so the completion gate accepts `audit_summary` instead of standard HANDOFF. Before its spawn, or before you message an auditor that is still running, write its `variety_assessed` event with the command shown for a specialist's Task B, using the auditor task's id and stamp.
 - Wake it with `SendMessage` once its spawn has returned and you have accepted at least one teachback for the coder tasks it now observes, whichever comes last, and again on every stage-ready, as **Dispatch auditor** in [orchestrate.md](orchestrate.md) describes.
+
+The auditor task's metadata, with this dispatch's own full variety stamp and no `type` key:
+```
+metadata={
+  "completion_type": "signal",
+  "variety": {
+    "novelty": N,
+    "novelty_rationale": "<1-sentence: the shape of this dispatch's novelty — never what you expect to find>",
+    "scope": N,
+    "scope_rationale": "<1-sentence: the shape of this dispatch's scope — never what you expect to find>",
+    "uncertainty": N,
+    "uncertainty_rationale": "<1-sentence: the shape of this dispatch's uncertainty — never what you expect to find>",
+    "risk": N,
+    "risk_rationale": "<1-sentence: the shape of this dispatch's risk — never what you expect to find>",
+    # Ignorance-dependent dispatch: stamp all four `*_rationale` as "WITHHELD: ignorance-dependent dispatch" — real scores, no prose.
+    "total": N
+  }
+}
+```
 
 ---
 

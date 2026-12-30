@@ -129,7 +129,23 @@ If no reference exists for a concern, the auditor logs it as YELLOW (convention 
 
 The auditor uses signal-based completion rather than standard HANDOFF:
 
-1. Task is created with `metadata: {"completion_type": "signal"}`
+1. Task is created with `completion_type` "signal", its own full variety stamp, and no `type` key:
+   ```
+   metadata={
+     "completion_type": "signal",
+     "variety": {
+       "novelty": N,
+       "novelty_rationale": "<1-sentence: the shape of this dispatch's novelty — never what you expect to find>",
+       "scope": N,
+       "scope_rationale": "<1-sentence: the shape of this dispatch's scope — never what you expect to find>",
+       "uncertainty": N,
+       "uncertainty_rationale": "<1-sentence: the shape of this dispatch's uncertainty — never what you expect to find>",
+       "risk": N,
+       "risk_rationale": "<1-sentence: the shape of this dispatch's risk — never what you expect to find>",
+       "total": N
+     }
+   }
+   ```
 2. Auditor stores final signal as `metadata.audit_summary` via `TaskUpdate`
 3. Auditor marks task completed
 4. Completion gate accepts `audit_summary` as the completion artifact (the `audit_summary` field in task metadata; the team-lead confirms presence by reading the task file — `TaskGet` does NOT surface metadata).

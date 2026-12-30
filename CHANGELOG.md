@@ -18,6 +18,41 @@ column 0. Inside a section use `###` or deeper; an `## [Unreleased]` heading
 goes only above the newest version. Every PR checks the whole file with
 `.github/scripts/check-release-notes.sh`.
 
+## v4.9.14: every specialist dispatch is recognised and recorded
+
+### Summary
+
+A specialist can be started under two spellings of its type: `pact-backend-coder` or `PACT:pact-backend-coder`. PACT treated the second one as an unknown agent when it looked up who owns a task. It now gives the same answer for both. PACT also missed most first dispatches, whatever the spelling, because a task gets its owner before that teammate exists. It now records them when the teammate is started. Fixes issues #1778 and #1629.
+
+### What landed
+
+- Task owners: a teammate started as `PACT:pact-*` now counts as a PACT specialist. Its dispatches appear in the wrap-up's variety numbers, and the lead is offered the command that waits for its work.
+- Dispatch check: giving such a teammate a blocked task that has no `metadata.variety` stamp is now refused, as it already was for the short spelling. Set `PACT_DISPATCH_VARIETY_MODE=warn` to get a warning instead.
+- Secretary: a secretary started as `PACT:pact-secretary` keeps its exemptions. It is not asked for a teachback and may complete its own bookkeeping tasks.
+- First dispatches: when the lead starts a specialist, PACT records every open work task that already belongs to that name. Each task is still counted once, however often its owner is written or its teammate is restarted.
+- Missed dispatches: if the record at the start was lost, for example because the hook was stopped halfway, the task is recorded when the teammate claims it, or at the next write that names its owner. This works at once, unless the hook was stopped in the instant between creating its marker file and writing to it, and it never gives a second record. A claim is not recorded when the teammate runs in its own process, in a cloud session, or in a resumed session that still names an old team without a config file; the lead's own start and writes there are, if the lead was started with `--agent`.
+- Writes that change no task: a failed task update, or one for a task id that has no task, is no longer counted as a dispatch, so a real dispatch of that id later is recorded.
+- Wrap-up: when a resumed session has two teams that each dispatched a task with the same id, neither dispatch takes the variety of the other team's task any more. Each takes the final variety only from a record that names its own team, and otherwise keeps the variety it was dispatched with.
+- Resumed sessions: when the task folders of the old and the new team both exist, PACT now records the dispatches of the team that belongs to the session. It recorded none before.
+- Blocker and alert tasks: a task that only reports a problem to the lead (`metadata.type` is `blocker` or `algedonic`, with or without `completion_type`) is no longer counted as a dispatch. The lead is not asked to stamp it, the dispatch check does not refuse it for a missing stamp, and closing it brings no warning about a missing HANDOFF. The auditor's task still counts.
+- Cloud sessions: further work for a specialist that is already running is now recorded too. A cloud session has no team config file, so PACT looks the teammate up in its own list of the lead's spawns.
+- Starting a teammate: in a session with no team config file, the lead could be refused with "no Task assigned" although the task existed, because PACT looked in a task folder that was not there. It now also looks in the folder the session uses, but not in the folder of an older team once the session has a team of its own.
+- Missing stamp: when a recorded dispatch has no valid `metadata.variety` stamp, the lead gets one message that names the task, what is wrong and what to write. One start that records several such tasks gives one message for all of them. Nothing is blocked, and a stamp added then still counts. The message follows `PACT_DISPATCH_VARIETY_MODE`: `shadow` turns it off, and with `warn` one write can give two messages, one from the dispatch check and this one.
+- Stamps that keep their total under `score`: the journal now records that total instead of losing it, so such a dispatch no longer looks unstamped.
+- Instructions: The protocol and command text now says when a missing variety stamp is refused and when it is only reported, counts a lead's spawn as a recorded dispatch, and gives the auditor's task its own full stamp.
+- Follow-up tasks: the orchestrator and peer-review text now tells the lead to give each follow-up task for a running specialist, other than the secretary, its own full variety stamp.
+- Fix and resolver tasks: the blocker command (`/PACT:imPACT`) now asks for a full variety stamp on the resolver's task, the peer-review text tells the lead to create a fix task before messaging the reviewer, and the orchestrator text says where to find the command that journals a follow-up task's stamp.
+- Lead: a task the lead owns is no longer treated as a dispatch, whichever way the lead's own type is recorded.
+- Peer list: an agent whose name is not known no longer sees itself listed as its own peer when the two spellings differ.
+
+### Why
+
+Claude Code records a teammate's type exactly as the lead typed it. Three lookups compared that text with the short names only, so everything built on them was silent for teammates started with the long name.
+
+The number of recorded dispatches in the wrap-up goes up with this version, because first dispatches were mostly missing before. Do not compare it with earlier sessions.
+
+A new hook registration takes effect in a new session, so start one after you update.
+
 ## v4.9.13: file checks work in sessions without Glob and Grep
 
 ### Summary

@@ -71,10 +71,13 @@ carried, so the journals cannot report how frequently the two disagree.
 from __future__ import annotations
 
 import errno
+import fcntl
 import hashlib
 import os
 import re
+import stat
 import unicodedata
+from collections.abc import Callable
 from pathlib import Path
 
 from .canonical_json import canonical_bytes
@@ -122,7 +125,8 @@ SIGNAL_TASK_TYPES = ("blocker", "algedonic")
 
 def is_signal_task(task_metadata: object) -> bool:
     """Return True iff the task is a signal task (blocker/algedonic) that must
-    be excluded from agent_handoff emission.
+    be excluded from agent_handoff emission. It is no dispatch either: the
+    dispatch_site record and the dispatch-variety gate leave it out too.
 
     Pure; never raises. A non-dict metadata (None, missing, malformed) is
     not a signal task → returns False (the emit-eligibility default; the
@@ -813,3 +817,92 @@ def unclaim(
         pass
     finally:
         os.close(dir_fd)
+
+
+# Marks inside a marker file, for a family that can take back a dead claim.
+# An empty marker carries neither: an older version wrote it, its recorder could
+# not lock it, or was killed before it wrote the mark. It stays claimed.
+_PENDING_MARK = b"pending"
+_DONE_MARK = b"done"
+
+
+def claim_pending(
+    team_name: str,
+    task_id: str,
+    occupant: str,
+    *,
+    namespace: str,
+    recorded: Callable[[], bool],
+) -> int | None:
+    """``already_emitted`` for a family whose claim must survive a killed
+    process. None when the claim is another's; otherwise the CALLER owns it.
+
+    The result is the open marker file, whose lock is the claim: keep it open
+    until the row is written, then call ``mark_done``, or ``unclaim`` and close
+    it when the write failed. The system drops the lock of a killed process, so
+    a marker that is pending and not locked is dead, and is taken over unless
+    ``recorded()`` finds its row. A result of -1 is a claim without a lock; its
+    marker is never pending, so it is never taken over.
+
+    Fail-open and never raises, like ``already_emitted``.
+    """
+    dir_fd, filename = _resolve_marker_target(team_name, task_id, occupant, namespace=namespace)
+    if dir_fd is None:
+        return -1
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    try:
+        try:
+            fd = os.open(filename, os.O_WRONLY | os.O_CREAT | os.O_EXCL | nofollow,
+                         0o600, dir_fd=dir_fd)
+        except FileExistsError:
+            return _take_over_pending(dir_fd, filename, recorded)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            os.write(fd, _PENDING_MARK)
+        except OSError:
+            os.close(fd)
+            return -1
+        return fd
+    except OSError:
+        return -1
+    finally:
+        os.close(dir_fd)
+
+
+def _take_over_pending(dir_fd: int, filename: str, recorded: Callable[[], bool]) -> int | None:
+    """The locked marker of a dead claim, now this process's; None on any error."""
+    try:
+        # POSIX leaves O_RDWR on a named pipe undefined: O_NONBLOCK keeps the open from
+        # waiting, S_ISREG below refuses the pipe.
+        fd = os.open(filename, os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+                     | getattr(os, "O_NONBLOCK", 0), dir_fd=dir_fd)
+    except OSError:
+        return None
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        found = os.fstat(fd)
+        if (
+            stat.S_ISREG(found.st_mode)
+            and found.st_nlink  # 0: a failed recorder deleted it before we had the lock
+            and os.read(fd, len(_PENDING_MARK) + 1) == _PENDING_MARK
+            and not recorded()
+        ):
+            return fd
+    except Exception:  # noqa: BLE001 — a claim that cannot be judged stays claimed
+        pass
+    os.close(fd)
+    return None
+
+
+def mark_done(claim: int) -> None:
+    """Record that the row behind a ``claim_pending`` claim is written, and let
+    the claim go. Best-effort: a marker left pending is still held by its row."""
+    if claim < 0:
+        return
+    try:
+        os.ftruncate(claim, 0)
+        os.pwrite(claim, _DONE_MARK, 0)
+    except OSError:
+        pass
+    finally:
+        os.close(claim)

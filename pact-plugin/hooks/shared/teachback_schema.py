@@ -58,6 +58,9 @@ Public surface:
   variety["score"] → metadata["variety_score"] → sum of the four
   dimension scores. Shared SSOT for the lifecycle gate's read-time band
   resolver and write-time validator (and precompact's render).
+- project_dispatch_variety(stamp) — the journal form of a stamp, with an
+  absent total filled in when it resolves. Shared by the dispatch_site and
+  dispatch_variety emits.
 """
 
 from __future__ import annotations
@@ -238,8 +241,7 @@ _VARIETY_DIMENSIONS: tuple[str, ...] = (
 # (pact-variety.md §Per-Dispatch Variety Stamping: the 4 dimensions + their
 # total — the rationale strings are NOT mirrored). Derived from _VARIETY_DIMENSIONS so the dimension names are
 # never duplicated: a future dimension rename/add edits ONE list and both the
-# resolve-fallback above and the dispatch_variety projection in
-# task_lifecycle_gate follow. Read by the #955 dispatch_variety emit.
+# resolve-fallback above and project_dispatch_variety below follow.
 DISPATCH_VARIETY_KEYS: tuple[str, ...] = _VARIETY_DIMENSIONS + ("total",)
 
 
@@ -323,3 +325,27 @@ def resolve_variety_total(variety: object, metadata: object = None) -> int | Non
         return None
     except Exception:  # noqa: BLE001 — never raise out of an every-Task hook
         return None
+
+
+def project_dispatch_variety(stamp: object) -> dict:
+    """The journal form of a variety stamp: the ``DISPATCH_VARIETY_KEYS`` it
+    holds, without the rationale strings.
+
+    When ``total`` is ABSENT, the total the stamp resolves to is added, so a
+    stamp the enforcement gate accepts (for example one keyed ``score``) is not
+    recorded as missing. A ``total`` that is present is never replaced, even an
+    invalid one: a reader then resolves the event from its four dimensions when
+    all are valid, and counts it as malformed otherwise. Resolved from the stamp
+    alone: a task whose only total is the ``variety_score`` sibling passes the
+    gate and is still recorded without a total.
+
+    Pure; never raises; does not change its input. A non-dict gives {}.
+    """
+    if not isinstance(stamp, dict):
+        return {}
+    projected = {k: stamp[k] for k in DISPATCH_VARIETY_KEYS if k in stamp}
+    if "total" not in projected:
+        total = resolve_variety_total(stamp)
+        if total is not None:
+            projected["total"] = total
+    return projected

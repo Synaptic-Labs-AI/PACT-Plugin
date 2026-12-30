@@ -105,8 +105,6 @@ _SUPPRESS_OUTPUT = json.dumps({"suppressOutput": True})
 # registry default: it fires when the resolver itself is unavailable, and a
 # gate that cannot read its own configuration must not be the thing that
 # refuses a write. Enforcement is a decision, not a fallback.
-# (handoff_ordering_gate is NOT a seam-dependent hook, so this import does NOT
-# get a _SEAM_HOOK_HELPER_CLOSURE entry — unlike dispatch_gate / session_init.)
 try:
     import shared.pact_config as pact_config
     DISPATCH_VARIETY_MODE = pact_config.get_enum("PACT_DISPATCH_VARIETY_MODE")
@@ -128,6 +126,7 @@ _STDIN_READ_MAX = 8 * 1024 * 1024  # 8 MB
 # clean (0) and the output well-formed.
 try:
     import shared.pact_context as pact_context
+    from shared.agent_handoff_marker import is_signal_task
     from shared.dispatch_helpers import (
         is_pact_specialist_owner,
         is_owner_wiring_shape,
@@ -139,6 +138,16 @@ try:
     _IMPORTS_OK = True
 except BaseException:  # noqa: BLE001 — fail-OPEN catch-all (warn gate never denies)
     _IMPORTS_OK = False
+
+
+def _metadata_as_of_write(task: dict, tool_input: dict) -> dict:
+    """The task's metadata on disk overlaid with this write's: PreToolUse runs
+    before the write lands."""
+    merged: dict = {}
+    for source in (task.get("metadata"), tool_input.get("metadata")):
+        if isinstance(source, dict):
+            merged.update(source)
+    return merged
 
 
 def _evaluate(input_data: dict) -> str | None:
@@ -204,7 +213,8 @@ def _evaluate(input_data: dict) -> str | None:
         return None
 
     # HANDOFF-expecting predicate (the SSOT-reuse composition):
-    #   exempt(task)            = is_self_complete_exempt(task, team_name)   # secretary + signal-task
+    #   exempt(task)            = is_signal_task(metadata as of this write)  # blocker, algedonic
+    #                             OR is_self_complete_exempt(task, team_name)   # secretary
     #                             OR is_teachback_subject(subject)            # Task-A
     #   handoff_expecting(task) = owner is a non-empty string (teammate, bare
     #                             name) AND NOT exempt(task)
@@ -213,12 +223,16 @@ def _evaluate(input_data: dict) -> str | None:
         return None  # no owner → not a teammate work task
     subject = task.get("subject") or ""
     # The is_self_complete_exempt arm suppresses the warn for the agent types in
-    # SELF_COMPLETE_EXEMPT_AGENT_TYPES (currently the secretary) + signal tasks.
+    # SELF_COMPLETE_EXEMPT_AGENT_TYPES (currently the secretary).
     # If that exempt set GROWS, re-audit this suppression: a newly-exempt type
     # that DOES carry a HANDOFF would silently lose the nudge here. See the
     # is_self_complete_exempt docstring (shared/intentional_wait.py) for the
     # canonical exempt-surface definition.
-    if is_self_complete_exempt(task, team_name) or is_teachback_subject(subject):
+    if (
+        is_signal_task(_metadata_as_of_write(task, tool_input))
+        or is_self_complete_exempt(task, team_name)
+        or is_teachback_subject(subject)
+    ):
         return None  # exempt → no handoff expected, no warn
 
     # HANDOFF-expecting + completing + handoff absent (neither incoming nor on
@@ -498,9 +512,10 @@ def _evaluate_dispatch_variety(input_data: dict) -> str | None:
     # real owners are bare names, so the old prefix check was always False (the
     # gate was dead-on-arrival). is_pact_specialist_owner fail-CLOSES to False on
     # any unresolvable path → this gate fail-OPENS (return None), never strands.
+    # The config's agentType counts with or without the `PACT:` prefix.
     # SOLO_EXEMPT agents (general-purpose/Explore/Plan) have non-pact agentTypes
-    # → excluded here naturally; the secretary (pact-secretary) PASSES this check
-    # and is suppressed by the is_self_complete_exempt carve-out below.
+    # → excluded here naturally, and the lead is excluded by type; the secretary
+    # (pact-secretary) PASSES this check and is suppressed by the is_self_complete_exempt carve-out below.
     if not is_pact_specialist_owner(owner, team_name):
         return None  # owner does not resolve to a pact specialist → not a dispatch
 
@@ -512,8 +527,9 @@ def _evaluate_dispatch_variety(input_data: dict) -> str | None:
     # already imported). The pact-specialist resolution above admits the
     # secretary (pact-secretary IS a registered specialist), so the
     # is_self_complete_exempt carve-out is LOAD-BEARING here — it suppresses
-    # the secretary + signal tasks. is_teachback_subject suppresses the Task-A
-    # teachback gate by subject.
+    # the secretary. is_signal_task suppresses blocker and algedonic tasks, which
+    # may lack the completion_type that is_self_complete_exempt also needs.
+    # is_teachback_subject suppresses the Task-A teachback gate by subject.
     #
     # THE OWNER AS OF THIS WRITE, for the same reason the STAMP is read as of
     # this write below. This gate ADMITS on ``tool_input["owner"]`` (the
@@ -535,8 +551,12 @@ def _evaluate_dispatch_variety(input_data: dict) -> str | None:
     # owner it is asking about; the predicate owns what exemption means.
     subject = task.get("subject") or ""
     task_as_of_this_write = {**task, "owner": owner}
+    disk_metadata = task.get("metadata")
+    incoming_metadata = tool_input.get("metadata")
+    metadata = _metadata_as_of_write(task, tool_input)
     if (
-        is_self_complete_exempt(task_as_of_this_write, team_name)
+        is_signal_task(metadata)
+        or is_self_complete_exempt(task_as_of_this_write, team_name)
         or is_teachback_subject(subject)
     ):
         return None
@@ -556,21 +576,15 @@ def _evaluate_dispatch_variety(input_data: dict) -> str | None:
     # deny, so this overlay is what makes deny mode shippable at all. The merge
     # is SHARED with the dispatch_site emit (see variety_stamp_as_of_write) so the
     # stamp this gate enforces and the stamp that emit records cannot drift.
-    disk_metadata = task.get("metadata")
-    incoming_metadata = tool_input.get("metadata")
     variety = variety_stamp_as_of_write(tool_input, task)
     # The `metadata` argument feeds ONLY resolve_variety_total's non-canonical
     # `metadata["variety_score"]` sibling candidate, which needs the same
     # overlay for the same reason — otherwise the atomic wire+stamp stays
     # blocked for anyone using that spelling. Merged at the METADATA level
-    # here, which is safe precisely because the value read from it is a scalar
+    # above, which is safe precisely because the value read from it is a scalar
     # rather than a dict a partial write could truncate; `variety` is re-seated
     # from the key-level merge so the two arguments stay consistent even if the
     # resolver ever starts reading metadata["variety"].
-    metadata: dict = {}
-    for source in (disk_metadata, incoming_metadata):
-        if isinstance(source, dict):
-            metadata.update(source)
     metadata["variety"] = variety
     if resolve_variety_total(variety, metadata) is not None:
         return None  # stamp resolves → not a missing-stamp dispatch

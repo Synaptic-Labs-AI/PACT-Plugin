@@ -885,8 +885,10 @@ def test_a_failed_pin_shows_where_the_text_parts(text, shown):
      "dispatch form)."),
     ("commands/comPACT.md",
      "If coders work in this comPACT, then unless you skip the auditor: - Create its task with "
-     'metadata: {"completion_type": "signal"} so the completion gate accepts audit_summary '
-     "instead of standard HANDOFF. - Wake it with SendMessage once its spawn has returned and "
+     "the metadata shown below, so the completion gate accepts audit_summary instead of "
+     "standard HANDOFF. Before its spawn, or before you message an "
+     "auditor that is still running, write its variety_assessed event with the command shown "
+     "for a specialist's Task B, using the auditor task's id and stamp. - Wake it with SendMessage once its spawn has returned and "
      "you have accepted at least one teachback for the coder tasks it now observes, whichever "
      "comes last, and again on every stage-ready, as **Dispatch auditor** in "
      "[orchestrate.md](orchestrate.md) describes."),
