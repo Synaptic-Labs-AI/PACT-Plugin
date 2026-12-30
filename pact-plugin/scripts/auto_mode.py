@@ -64,6 +64,7 @@ from __future__ import annotations
 import argparse
 import base64
 import bisect
+import difflib
 import fcntl
 import fnmatch
 import getpass
@@ -1406,26 +1407,101 @@ def _rust_test_scope_lines(lines):
     return scope_lines, False
 
 
-def _rust_scope_effective_line_counts(lines, scope_lines):
-    counts = {}
-    for line_index in scope_lines:
-        if 0 <= line_index < len(lines):
-            line = lines[line_index]
-            if _is_effective_line(line):
-                counts[line] = counts.get(line, 0) + 1
-    return counts
+def _rust_validate_line_positions(lines, diff_lines, positions):
+    """Return validated 0-based positions or None if missing/inconsistent."""
+    if not isinstance(positions, list) or len(positions) != len(diff_lines):
+        return None
+    validated = []
+    for line, pos in zip(diff_lines, positions):
+        if (
+            isinstance(pos, bool)
+            or not isinstance(pos, int)
+            or not 0 <= pos < len(lines)
+            or lines[pos] != line
+        ):
+            return None
+        validated.append(pos)
+    return validated
 
 
-def _rust_count_lines_in_scope(lines, scope_counts):
-    remaining = dict(scope_counts)
+def _rust_map_diff_lines_to_positions(lines, diff_lines, candidates):
+    """Map diff lines in order to unmatched content line positions."""
+    mapped = []
+    used = set()
+    cursor = 0
+    for line in diff_lines:
+        found = None
+        for index in range(cursor, len(candidates)):
+            pos = candidates[index]
+            if pos not in used and lines[pos] == line:
+                found = pos
+                cursor = index + 1
+                used.add(pos)
+                break
+        if found is None:
+            for pos in candidates:
+                if pos not in used and lines[pos] == line:
+                    found = pos
+                    used.add(pos)
+                    break
+        mapped.append(found)
+    return mapped
+
+
+def _rust_diff_positions(
+    old_lines,
+    new_lines,
+    deleted_lines,
+    added_lines,
+    deleted_positions,
+    added_positions,
+):
+    """Associate deleted/added diff lines with old/new content line indices."""
+    validated_deleted = _rust_validate_line_positions(
+        old_lines, deleted_lines, deleted_positions
+    )
+    validated_added = _rust_validate_line_positions(
+        new_lines, added_lines, added_positions
+    )
+    if validated_deleted is not None and validated_added is not None:
+        return validated_deleted, validated_added
+    matcher = difflib.SequenceMatcher(
+        None, old_lines, new_lines, autojunk=False
+    )
+    old_unmatched = []
+    new_unmatched = []
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        if tag in ("delete", "replace"):
+            old_unmatched.extend(range(i1, i2))
+        if tag in ("insert", "replace"):
+            new_unmatched.extend(range(j1, j2))
+    if validated_deleted is None:
+        validated_deleted = _rust_map_diff_lines_to_positions(
+            old_lines, deleted_lines, old_unmatched
+        )
+    if validated_added is None:
+        validated_added = _rust_map_diff_lines_to_positions(
+            new_lines, added_lines, new_unmatched
+        )
+    return validated_deleted, validated_added
+
+
+def _rust_count_effective_lines_in_scope(
+    lines, scope_lines, diff_lines, positions
+):
+    """Count effective diff lines whose mapped content line is in test scope."""
     count = 0
-    for line in lines:
-        if not _is_effective_line(line):
+    for line, pos in zip(diff_lines, positions):
+        if (
+            isinstance(pos, bool)
+            or not isinstance(pos, int)
+            or pos not in scope_lines
+            or not 0 <= pos < len(lines)
+            or lines[pos] != line
+            or not _is_effective_line(line)
+        ):
             continue
-        available = remaining.get(line, 0)
-        if available:
-            remaining[line] = available - 1
-            count += 1
+        count += 1
     return count
 
 
@@ -2501,15 +2577,6 @@ def latest_park_row(item_key: str, ledger: list[dict]):
     if last is not None and last.get("event") == "park":
         return last
     return None
-
-
-def latest_answer_row(item_key: str, ledger: list[dict]):
-    """The latest `answer` row for an item, or None."""
-    found = None
-    for row in ledger:
-        if row.get("event") == "answer" and row.get("item_key") == item_key:
-            found = row
-    return found
 
 
 def latest_answer_row_for_keys(item_keys, ledger: list[dict]):
@@ -4203,18 +4270,21 @@ def _header_path(line: str, prefix: str):
     return path
 
 
-def _parse_diff_line_hunks(diff_text: str):
-    """Parse a unified diff into flat lines and per-hunk line groups.
+def _parse_diff_line_hunks_detail(diff_text: str):
+    """Parse a unified diff into flat lines, hunk groups, and line positions.
 
-    Returns ``(added, deleted, added_hunks, deleted_hunks)``: the flat
-    path-to-lines maps plus path-to-list-of-hunks so callers whose state must
-    reset at hunk boundaries (Rust raw-string scanning) can scan each hunk
-    separately. See parse_diff_lines for the structural contract.
+    Returns ``(added, deleted, added_hunks, deleted_hunks, added_positions,
+    deleted_positions)``. The position maps parallel the flat line maps with
+    0-based line indices in the new/old file. Hunk groups let callers whose
+    state must reset at hunk boundaries (Rust raw-string scanning) scan each
+    hunk separately. See parse_diff_lines for the structural contract.
     """
     added: dict[str, list[str]] = {}
     deleted: dict[str, list[str]] = {}
     added_hunks: dict[str, list[list[str]]] = {}
     deleted_hunks: dict[str, list[list[str]]] = {}
+    added_positions: dict[str, list[int]] = {}
+    deleted_positions: dict[str, list[int]] = {}
     lines = diff_text.split("\n")
     total = len(lines)
     index = 0
@@ -4264,6 +4334,8 @@ def _parse_diff_line_hunks(diff_text: str):
                 deleted.setdefault(current_path, [])
                 added_hunks.setdefault(current_path, [])
                 deleted_hunks.setdefault(current_path, [])
+                added_positions.setdefault(current_path, [])
+                deleted_positions.setdefault(current_path, [])
                 seen_new_header = True
                 index += 1
                 continue
@@ -4283,6 +4355,8 @@ def _parse_diff_line_hunks(diff_text: str):
                 raise DiffParseError(f"line {index + 1}: malformed hunk header: {line!r}")
             old_remaining = int(match.group(2)) if match.group(2) is not None else 1
             new_remaining = int(match.group(4)) if match.group(4) is not None else 1
+            old_line = int(match.group(1))
+            new_line = int(match.group(3))
             hunk_added: list[str] = []
             hunk_deleted: list[str] = []
             index += 1
@@ -4299,18 +4373,28 @@ def _parse_diff_line_hunks(diff_text: str):
                 if hunk_line.startswith("-") and old_remaining > 0:
                     value = hunk_line[1:]
                     deleted.setdefault(current_path, []).append(value)
+                    deleted_positions.setdefault(current_path, []).append(
+                        old_line - 1
+                    )
                     hunk_deleted.append(value)
+                    old_line += 1
                     old_remaining -= 1
                     index += 1
                     continue
                 if hunk_line.startswith("+") and new_remaining > 0:
                     value = hunk_line[1:]
                     added.setdefault(current_path, []).append(value)
+                    added_positions.setdefault(current_path, []).append(
+                        new_line - 1
+                    )
                     hunk_added.append(value)
+                    new_line += 1
                     new_remaining -= 1
                     index += 1
                     continue
                 if hunk_line.startswith(" ") and old_remaining > 0 and new_remaining > 0:
+                    old_line += 1
+                    new_line += 1
                     old_remaining -= 1
                     new_remaining -= 1
                     index += 1
@@ -4336,6 +4420,27 @@ def _parse_diff_line_hunks(diff_text: str):
 
     if in_file and seen_old_header and not seen_new_header:
         raise DiffParseError("dangling old path header at end of diff")
+    return (
+        added,
+        deleted,
+        added_hunks,
+        deleted_hunks,
+        added_positions,
+        deleted_positions,
+    )
+
+
+def _parse_diff_line_hunks(diff_text: str):
+    """Parse a unified diff into flat lines and per-hunk line groups.
+
+    Returns ``(added, deleted, added_hunks, deleted_hunks)``: the flat
+    path-to-lines maps plus path-to-list-of-hunks so callers whose state must
+    reset at hunk boundaries (Rust raw-string scanning) can scan each hunk
+    separately. See parse_diff_lines for the structural contract.
+    """
+    added, deleted, added_hunks, deleted_hunks, _, _ = (
+        _parse_diff_line_hunks_detail(diff_text)
+    )
     return added, deleted, added_hunks, deleted_hunks
 
 
@@ -5679,8 +5784,14 @@ def _parse_manifest_line(line: str, kind: str):
 # Python '#', plus '//', '/*' and '*/' block-comment lines for JS/TS, Go,
 # Java, Ruby, C# and PHP. A leading '*' line counts as a comment continuation
 # only when it is '*' alone or '*' followed by whitespace (or a '*/' closer);
-# pointer dereferences such as '*ptr = value;' stay effective.
+# pointer dereferences such as '*ptr = value;' stay effective. Rust attribute
+# lines (#[...] / #![...]) start with '#' but are code, not comments.
 _COMMENT_ONLY_PREFIXES = ("#", "//", "/*", "*/")
+
+
+def _is_rust_attribute_line(stripped: str) -> bool:
+    """True for a Rust attribute line (#[...] or #![...]), which is code."""
+    return stripped.startswith("#[") or stripped.startswith("#![")
 
 
 def _leading_star_comment_only(stripped: str) -> bool:
@@ -5725,7 +5836,8 @@ def _is_effective_line(line: str) -> bool:
 
     Blank, comment-only (`#`, `//`, `/*`, `*/`, or a `*` block-comment
     continuation: `*` alone or followed by whitespace) and import-only lines
-    are non-effective. A `/*` or `*/` leading comment is comment-only only
+    are non-effective; Rust attribute lines (`#[...]` / `#![...]`) are code
+    and stay effective. A `/*` or `*/` leading comment is comment-only only
     when no code remains after it.
     """
     stripped = line.strip()
@@ -5735,12 +5847,16 @@ def _is_effective_line(line: str) -> bool:
         remainder = _block_comment_remainder(stripped)
         if not remainder:
             return False
+        if _is_rust_attribute_line(remainder):
+            return True
         if remainder.startswith(("#", "//")):
             return False
         if _leading_star_comment_only(remainder):
             return False
         if _IMPORT_LINE_RE.match(remainder):
             return False
+        return True
+    if _is_rust_attribute_line(stripped):
         return True
     if stripped.startswith(_COMMENT_ONLY_PREFIXES):
         return False
@@ -13564,13 +13680,6 @@ def _flow_value_bearing(text: str, start: int, end: int, depth: int):
     return _flow_eval_node(text, nodes[(a, b)], depth, nodes)
 
 
-def _yaml_flow_merge_key_value_bearing(value: str, depth: int = 1) -> bool:
-    result, clean = _flow_value_bearing(value, 0, len(value), depth)
-    if clean:
-        return result
-    return _yaml_flow_merge_key_value_bearing_exact(value, depth)
-
-
 def _yaml_flow_merge_key_bearing(content: str, depth: int = 1) -> bool:
     """True when a flow collection in content has a nested `<<` mapping key."""
     if depth > _PNPM_WORKSPACE_MAX_DEPTH:
@@ -15311,14 +15420,16 @@ _UV_NON_REGISTRY_SOURCE_KEYS = frozenset({"git", "url", "path", "workspace"})
 
 
 def _is_http_index_url(url) -> bool:
-    """True when a Pipfile [[source]] URL is an http(s) index URL."""
+    """True when a Pipfile [[source]] URL is an http(s) index URL with a host."""
     if not isinstance(url, str):
         return False
     try:
         parsed = urlsplit(url.strip())
+        hostname = parsed.hostname
+        _ = parsed.port
     except ValueError:
         return False
-    return parsed.scheme.lower() in ("http", "https") and bool(parsed.netloc)
+    return parsed.scheme.lower() in ("http", "https") and bool(hostname)
 
 
 def _is_registry_index_source(source, kind: str) -> bool:
@@ -15513,6 +15624,8 @@ def classify_boundary(diff_facts: dict, policy: dict) -> list[str]:
     deleted = diff_facts.get("deleted_lines") or {}
     added_hunks = diff_facts.get("added_line_hunks")
     deleted_hunks = diff_facts.get("deleted_line_hunks")
+    added_position_map = diff_facts.get("added_line_positions")
+    deleted_position_map = diff_facts.get("deleted_line_positions")
     non_test_added_lines = [
         line
         for path, lines in added.items()
@@ -15609,6 +15722,7 @@ def classify_boundary(diff_facts: dict, policy: dict) -> list[str]:
                 if not isinstance(entry, dict):
                     continue
                 if entry.get("old_error") or entry.get("new_error"):
+                    matched["unclassified"] = True
                     continue
                 old_text = entry.get("old")
                 new_text = entry.get("new")
@@ -15635,17 +15749,38 @@ def classify_boundary(diff_facts: dict, policy: dict) -> list[str]:
                 else:
                     new_lines = []
                     new_scope = set()
-                old_counts = _rust_scope_effective_line_counts(
-                    old_lines, old_scope
+                deleted_positions = (
+                    deleted_position_map.get(path)
+                    if isinstance(deleted_position_map, dict)
+                    else None
                 )
-                new_counts = _rust_scope_effective_line_counts(
-                    new_lines, new_scope
+                added_positions = (
+                    added_position_map.get(path)
+                    if isinstance(added_position_map, dict)
+                    else None
                 )
-                deleted_test_effective = _rust_count_lines_in_scope(
-                    path_deleted, old_counts
+                (
+                    deleted_content_positions,
+                    added_content_positions,
+                ) = _rust_diff_positions(
+                    old_lines,
+                    new_lines,
+                    path_deleted,
+                    path_added,
+                    deleted_positions,
+                    added_positions,
                 )
-                added_test_effective = _rust_count_lines_in_scope(
-                    path_added, new_counts
+                deleted_test_effective = _rust_count_effective_lines_in_scope(
+                    old_lines,
+                    old_scope,
+                    path_deleted,
+                    deleted_content_positions,
+                )
+                added_test_effective = _rust_count_effective_lines_in_scope(
+                    new_lines,
+                    new_scope,
+                    path_added,
+                    added_content_positions,
                 )
                 if deleted_test_effective > added_test_effective:
                     matched["fewer_tests"] = True
@@ -16146,6 +16281,8 @@ def _collect_diff_facts(repo: Path, merge_bases, head_sha: str) -> dict:
             "deleted_lines": {},
             "added_line_hunks": {},
             "deleted_line_hunks": {},
+            "added_line_positions": {},
+            "deleted_line_positions": {},
             "manifest_contents": {},
             "diff_error": f"criss-cross merge: {len(bases)} merge bases ({', '.join(bases)})",
         }
@@ -16216,6 +16353,8 @@ def _collect_diff_facts(repo: Path, merge_bases, head_sha: str) -> dict:
             "deleted_lines": {},
             "added_line_hunks": {},
             "deleted_line_hunks": {},
+            "added_line_positions": {},
+            "deleted_line_positions": {},
             "manifest_contents": {},
             "diff_error": str(exc),
         }
@@ -16235,10 +16374,13 @@ def _collect_diff_facts(repo: Path, merge_bases, head_sha: str) -> dict:
             deleted_lines,
             added_line_hunks,
             deleted_line_hunks,
-        ) = _parse_diff_line_hunks(unified_text)
+            added_line_positions,
+            deleted_line_positions,
+        ) = _parse_diff_line_hunks_detail(unified_text)
     except DiffParseError as exc:
         added_lines, deleted_lines = {}, {}
         added_line_hunks, deleted_line_hunks = {}, {}
+        added_line_positions, deleted_line_positions = {}, {}
         diff_error = diff_error or f"unified diff parse error: {exc}"
     try:
         files = parse_raw_diff(raw_text)
@@ -16285,6 +16427,8 @@ def _collect_diff_facts(repo: Path, merge_bases, head_sha: str) -> dict:
         "deleted_lines": deleted_lines,
         "added_line_hunks": added_line_hunks,
         "deleted_line_hunks": deleted_line_hunks,
+        "added_line_positions": added_line_positions,
+        "deleted_line_positions": deleted_line_positions,
         "manifest_contents": manifest_contents,
         "diff_error": diff_error,
     }

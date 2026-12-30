@@ -33342,6 +33342,8 @@ class TestRound54RemediationB:
             "changed_paths_from_diff",
             "_catalog_tables_have_major",
             "_npm_link_targets",
+            "_yaml_flow_merge_key_value_bearing",
+            "latest_answer_row",
         )
         script_text = Path(auto_mode.__file__).read_text(encoding="utf-8")
         test_files = sorted(Path(__file__).parent.glob("test_*.py"))
@@ -56005,7 +56007,9 @@ class TestRound85Remediation:
             added_lines={"src/lib.rs": ["(#[test)"]},
             deleted_lines={"src/lib.rs": ["#[test]", "fn t() {}"]},
         )
-        assert self._classify(malformed) == []
+        # Round 91 makes Rust attribute lines effective, so deleting
+        # #[test] here is a counted effective deletion.
+        assert self._classify(malformed) == ["fewer_tests"]
 
     def test_round85_rust_seed85_fuzz_matches_parent(self):
         rng = random.Random(85)
@@ -56559,7 +56563,9 @@ class TestRound85Independent:
             added_lines={"src/lib.rs": ["(#[test)"]},
             deleted_lines={"src/lib.rs": ["#[test]", "fn t() {}"]},
         )
-        assert self._classify(malformed) == []
+        # Round 91 makes Rust attribute lines effective, so deleting
+        # #[test] here is a counted effective deletion.
+        assert self._classify(malformed) == ["fewer_tests"]
 
     # --- R85-4: huge non-decimal ints in inline constraints ---
 
@@ -61329,7 +61335,11 @@ class TestRound90Remediation:
         fetch_error["manifest_contents"][path]["old_error"] = (
             "manifest blob unreadable"
         )
-        assert auto_mode.classify_boundary(fetch_error, _policy()) == []
+        fetch_classes = auto_mode.classify_boundary(
+            fetch_error, _policy()
+        )
+        assert "unclassified" in fetch_classes
+        assert "fewer_tests" not in fetch_classes
 
         missing_entry = self._rust_facts(path, old, new, deleted, added)
         missing_entry["manifest_contents"] = {}
@@ -62149,7 +62159,9 @@ class TestRound90Independent:
             }
         }
         facts = self._rust_facts(path, self._RUST_OLD, self._RUST_NEW, deleted, contents=fetch_error)
-        assert auto_mode.classify_boundary(facts, _policy()) == []
+        fetch_classes = auto_mode.classify_boundary(facts, _policy())
+        assert "unclassified" in fetch_classes
+        assert "fewer_tests" not in fetch_classes
 
         missing = self._rust_facts(path, self._RUST_OLD, self._RUST_NEW, deleted, contents={})
         assert auto_mode.classify_boundary(missing, _policy()) == []
@@ -62457,3 +62469,1715 @@ class TestRound90Independent:
             auto_mode._is_http_index_url("HTTPS://UPPER.example/simple")
             is True
         )
+
+
+class TestRound91Remediation:
+    _SCOPE_OLD = (
+        "pub fn compute() -> i32 {\n"
+        "    let value = 1;\n"
+        "    let extra = value + 1;\n"
+        "    extra\n"
+        "}\n"
+        "\n"
+        "#[cfg(test)]\n"
+        "mod tests {\n"
+        "    use super::*;\n"
+        "\n"
+        "    #[test]\n"
+        "    fn t() {\n"
+        "    let value = 1;\n"
+        "        assert_eq!(compute(), 3);\n"
+        "    }\n"
+        "}\n"
+    )
+    _SCOPE_SHARED = "    let value = 1;"
+    _SCOPE_ASSERT = "        assert_eq!(compute(), 3);"
+
+    def _classify(self, facts):
+        return auto_mode.classify_boundary(facts, _policy())
+
+    def _rust_facts(
+        self,
+        path,
+        old,
+        new,
+        deleted,
+        added=(),
+        *,
+        deleted_positions=None,
+        added_positions=None,
+        contents=None,
+    ):
+        facts = _facts(
+            files=[_file(path)],
+            paths=[path],
+            numstat={
+                path: {
+                    "added": len(added),
+                    "deleted": len(deleted),
+                    "binary": False,
+                }
+            },
+            added_lines={path: list(added)},
+            deleted_lines={path: list(deleted)},
+        )
+        if contents is None:
+            contents = {
+                path: {
+                    "old": old,
+                    "new": new,
+                    "old_error": None,
+                    "new_error": None,
+                }
+            }
+        facts["manifest_contents"] = contents
+        if deleted_positions is not None:
+            facts["deleted_line_positions"] = {
+                path: list(deleted_positions)
+            }
+        if added_positions is not None:
+            facts["added_line_positions"] = {path: list(added_positions)}
+        return facts
+
+    def _pipfile_major(self, url):
+        base = '[packages]\nflask = "==3.0.0"\n'
+        old = (
+            '[[source]]\nname = "corp"\nurl = "'
+            + url
+            + '"\nverify_ssl = true\n\n'
+            + base
+        )
+        new = old + 'httpx = "==0.27.0"\n'
+        pair = auto_mode._analyse_manifest_content_pair(
+            "pipfile", old, new, False, False
+        )
+        facts = _content_facts("Pipfile", old, new)
+        return pair, auto_mode.classify_boundary(facts, _policy())
+
+    # --- R91-1: hostname required for http(s) registry URLs ---
+
+    def test_round91_r1_hostname_required_for_registry_sources(self):
+        bad_urls = (
+            "https://@/simple",
+            "https://:443/simple",
+            "https://user@/simple",
+            "https://user:" + "pw@/simple",
+            "https://@",
+            "https://@/",
+            "http://@/simple",
+        )
+        for url in bad_urls:
+            assert auto_mode._is_http_index_url(url) is False, url
+            source = json.dumps(
+                [{"name": "corp", "url": url, "verify_ssl": True}]
+            )
+            assert (
+                auto_mode._is_registry_index_source(source, "pipfile")
+                is False
+            ), url
+            pair, classes = self._pipfile_major(url)
+            assert pair == (True, False), (url, pair)
+            assert "major_updates" in classes, (url, classes)
+            assert "unclassified" not in classes, (url, classes)
+
+        for url in (
+            "https://pypi.org/simple",
+            "http://mirror.internal:8080/simple",
+            "HTTPS://MIRROR.EXAMPLE.COM:8443/simple",
+            "https://user:" + "pass@mirror.example/simple",
+            "http://[::1]:8080/simple",
+            " https://pypi.org/simple ",
+        ):
+            assert auto_mode._is_http_index_url(url) is True, url
+            source = json.dumps(
+                [{"name": "corp", "url": url, "verify_ssl": True}]
+            )
+            assert (
+                auto_mode._is_registry_index_source(source, "pipfile")
+                is True
+            ), url
+            pair, classes = self._pipfile_major(url)
+            assert pair == (False, False), (url, pair)
+            assert classes == [], (url, classes)
+
+        for url in (
+            "",
+            "https:///simple",
+            "http://[::1/simple",
+            "https://host:notaport/simple",
+            "https://host:99999/simple",
+        ):
+            assert auto_mode._is_http_index_url(url) is False, url
+        pair, classes = self._pipfile_major("http://[::1/simple")
+        assert pair == (True, False), pair
+        assert "major_updates" in classes and "unclassified" not in classes
+
+        empty_old = (
+            '[[source]]\nname = "corp"\nurl = ""\n'
+            'verify_ssl = true\n\n[packages]\nflask = "==3.0.0"\n'
+        )
+        empty_new = empty_old + 'httpx = "==0.27.0"\n'
+        assert auto_mode._analyse_manifest_content_pair(
+            "pipfile", empty_old, empty_new, False, False
+        ) == (False, True)
+        assert auto_mode.classify_boundary(
+            _content_facts("Pipfile", empty_old, empty_new), _policy()
+        ) == ["unclassified"]
+
+        inline_old = (
+            '[packages]\nflask = { version = "==3.0.0", index = "corp" }\n'
+        )
+        inline_new = (
+            inline_old
+            + 'httpx = { version = "==0.27.0", index = "corp" }\n'
+        )
+        assert auto_mode._analyse_manifest_content_pair(
+            "pipfile", inline_old, inline_new, False, False
+        ) == (False, False)
+        uv_old = (
+            '[project]\nname = "x"\n'
+            'dependencies = ["flask==3.0.0"]\n'
+            '[[tool.uv.index]]\nname = "corp"\n'
+            'url = "https://mirror.example/simple"\n'
+        )
+        uv_new = uv_old + '[tool.uv.sources]\nhttpx = { index = "pypi" }\n'
+        assert auto_mode._analyse_manifest_content_pair(
+            "toml", uv_old, uv_new, False, False
+        ) == (False, False)
+
+    # --- R91-2: location-aware Rust content scope ---
+
+    def test_round91_r2_positional_escape_and_reverse(self):
+        helper_add = (
+            "pub fn helper() -> i32 {\n"
+            "    let value = 1;\n"
+            "    0\n"
+            "}\n"
+        )
+        new_escape = (
+            self._SCOPE_OLD.replace(self._SCOPE_ASSERT + "\n", "")
+            + "\n"
+            + helper_add
+        )
+        old_lines = self._SCOPE_OLD.splitlines()
+        new_lines = new_escape.splitlines()
+        deleted_pos = old_lines.index(self._SCOPE_ASSERT)
+        added_pos = (
+            len(new_lines)
+            - 1
+            - new_lines[::-1].index(self._SCOPE_SHARED)
+        )
+        old_scope, _ = auto_mode._rust_test_scope_lines(old_lines)
+        new_scope, _ = auto_mode._rust_test_scope_lines(new_lines)
+        assert deleted_pos in old_scope
+        assert added_pos not in new_scope
+
+        positional_facts = self._rust_facts(
+            "src/lib.rs",
+            self._SCOPE_OLD,
+            new_escape,
+            [self._SCOPE_ASSERT],
+            [self._SCOPE_SHARED],
+            deleted_positions=[deleted_pos],
+            added_positions=[added_pos],
+        )
+        classes = self._classify(positional_facts)
+        assert "fewer_tests" in classes
+        assert "unclassified" not in classes
+        assert "fewer_tests" in self._classify(
+            self._rust_facts(
+                "src/lib.rs",
+                self._SCOPE_OLD,
+                new_escape,
+                [self._SCOPE_ASSERT],
+                [self._SCOPE_SHARED],
+            )
+        )
+
+        new_reverse = self._SCOPE_OLD.replace(
+            self._SCOPE_SHARED + "\n", "", 1
+        )
+        reverse_pos = old_lines.index(self._SCOPE_SHARED)
+        reverse_facts = self._rust_facts(
+            "src/lib.rs",
+            self._SCOPE_OLD,
+            new_reverse,
+            [self._SCOPE_SHARED],
+            [],
+            deleted_positions=[reverse_pos],
+            added_positions=[],
+        )
+        assert self._classify(reverse_facts) == []
+        assert self._classify(
+            self._rust_facts(
+                "src/lib.rs",
+                self._SCOPE_OLD,
+                new_reverse,
+                [self._SCOPE_SHARED],
+                [],
+            )
+        ) == []
+
+    def test_round91_r2_block_comment_inner_line_variant(self):
+        old = (
+            "pub fn compute() -> i32 {\n"
+            "    1\n"
+            "    let value = 1;\n"
+            "}\n"
+            "#[test]\n"
+            "fn t() {\n"
+            "    /*\n"
+            "    let value = 1;\n"
+            "    */\n"
+            "    assert_eq!(compute(), 1);\n"
+            "}\n"
+        )
+        shared = "    let value = 1;"
+        assertion = "    assert_eq!(compute(), 1);"
+        new_escape = (
+            old.replace(assertion + "\n", "")
+            + "\n"
+            + "pub fn helper() -> i32 {\n"
+            "    let value = 1;\n"
+            "    0\n"
+            "}\n"
+        )
+        assert "fewer_tests" in self._classify(
+            self._rust_facts(
+                "src/lib.rs", old, new_escape, [assertion], [shared]
+            )
+        )
+        new_reverse = old.replace(shared + "\n", "", 1)
+        assert self._classify(
+            self._rust_facts("src/lib.rs", old, new_reverse, [shared], [])
+        ) == []
+
+    def test_round91_r2_preserves_r90_4_cases(self):
+        inline_old = (
+            "fn helper() -> i32 {\n"
+            "    1\n"
+            "}\n"
+            "\n"
+            "#[test]\n"
+            "fn checks() {\n"
+            "    assert_eq!(helper(), 1);\n"
+            "}\n"
+        )
+        inline_new = (
+            "fn helper() -> i32 {\n"
+            "    1\n"
+            "}\n"
+            "\n"
+            "#[test]\n"
+            "fn checks() {\n"
+            "}\n"
+        )
+        assert "fewer_tests" in self._classify(
+            self._rust_facts(
+                "src/lib.rs",
+                inline_old,
+                inline_new,
+                ["    assert_eq!(helper(), 1);"],
+            )
+        )
+
+        prod_old = (
+            "pub fn compute() -> i32 {\n"
+            "    let x = 1;\n"
+            "    x\n"
+            "}\n"
+        )
+        prod_new = "pub fn compute() -> i32 {\n    x\n}\n"
+        assert self._classify(
+            self._rust_facts(
+                "src/lib.rs", prod_old, prod_new, ["    let x = 1;"]
+            )
+        ) == []
+
+        repl_old = (
+            "#[test]\nfn checks() {\n    assert_eq!(alpha(), 1);\n}\n"
+        )
+        repl_new = (
+            "#[test]\nfn checks() {\n    assert_eq!(beta(), 2);\n}\n"
+        )
+        assert self._classify(
+            self._rust_facts(
+                "src/lib.rs",
+                repl_old,
+                repl_new,
+                ["    assert_eq!(alpha(), 1);"],
+                ["    assert_eq!(beta(), 2);"],
+            )
+        ) == []
+
+        two_test_old = (
+            "pub fn compute() -> i32 {\n"
+            "    1\n"
+            "}\n"
+            "#[test]\n"
+            "fn checks_two() {\n"
+            "    assert_eq!(compute(), 1);\n"
+            "    assert_eq!(compute(), 2);\n"
+            "}\n"
+        )
+        two_test_new = (
+            "pub fn compute() -> i32 {\n"
+            "    1\n"
+            "    let a = 1;\n"
+            "    let b = 2;\n"
+            "}\n"
+            "#[test]\n"
+            "fn checks_two() {\n"
+            "}\n"
+        )
+        assert "fewer_tests" in self._classify(
+            self._rust_facts(
+                "src/lib.rs",
+                two_test_old,
+                two_test_new,
+                [
+                    "    assert_eq!(compute(), 1);",
+                    "    assert_eq!(compute(), 2);",
+                ],
+                ["    let a = 1;", "    let b = 2;"],
+            )
+        )
+
+        tokio_old = (
+            "#[tokio::test]\n"
+            "async fn checks() {\n"
+            "    assert!(true);\n"
+            "}\n"
+        )
+        tokio_new = "#[tokio::test]\nasync fn checks() {\n}\n"
+        assert "fewer_tests" in self._classify(
+            self._rust_facts(
+                "src/lib.rs", tokio_old, tokio_new, ["    assert!(true);"]
+            )
+        )
+        inner_old = (
+            "#![cfg(test)]\n"
+            "fn checks() {\n"
+            "    assert!(true);\n"
+            "}\n"
+        )
+        inner_new = "#![cfg(test)]\nfn checks() {\n}\n"
+        assert "fewer_tests" in self._classify(
+            self._rust_facts(
+                "src/lib.rs", inner_old, inner_new, ["    assert!(true);"]
+            )
+        )
+        marker_old = (
+            "fn prod() {}\n"
+            "#[test]\n"
+            "fn checks() {\n"
+            "    assert!(true);\n"
+            "}\n"
+        )
+        marker_new = "fn prod() {}\n"
+        assert "fewer_tests" in self._classify(
+            self._rust_facts(
+                "src/lib.rs",
+                marker_old,
+                marker_new,
+                ["#[test]", "fn checks() {", "    assert!(true);", "}"],
+            )
+        )
+
+    def _git(self, repo, *args):
+        proc = subprocess.run(
+            ["git", "-C", str(repo), *args],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=60,
+        )
+        assert proc.returncode == 0, (args, proc.stdout, proc.stderr)
+        return proc.stdout.strip()
+
+    def _isolated_git_env(self, tmp_path, monkeypatch):
+        home = tmp_path / "r91-git-home"
+        home.mkdir(exist_ok=True)
+        config = tmp_path / "r91-gitconfig"
+        config.write_text("", encoding="utf-8")
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+        monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
+        monkeypatch.setenv("GIT_TERMINAL_PROMPT", "0")
+        for key in (
+            "GIT_CONFIG_COUNT",
+            "GIT_CONFIG_KEY_0",
+            "GIT_CONFIG_VALUE_0",
+            "GIT_CONFIG_PARAMETERS",
+        ):
+            monkeypatch.delenv(key, raising=False)
+
+    def _commit_pair(
+        self, tmp_path, monkeypatch, base_files, head_files, name="repo"
+    ):
+        self._isolated_git_env(tmp_path, monkeypatch)
+        repo = tmp_path / name
+        repo.mkdir()
+        self._git(repo, "init", "-q")
+        self._git(repo, "config", "user.name", "test")
+        self._git(repo, "config", "user.email", "test@example.com")
+        self._git(repo, "config", "commit.gpgsign", "false")
+        for relpath, content in base_files.items():
+            target = repo / relpath
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content, encoding="utf-8")
+        self._git(repo, "add", *base_files.keys())
+        self._git(repo, "commit", "-q", "-m", "base")
+        base = self._git(repo, "rev-parse", "HEAD")
+        for relpath, content in head_files.items():
+            target = repo / relpath
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content, encoding="utf-8")
+        self._git(repo, "add", *head_files.keys())
+        self._git(repo, "commit", "-q", "-m", "head")
+        head = self._git(repo, "rev-parse", "HEAD")
+        return repo, base, head
+
+    def test_round91_r2_collect_diff_facts_positions_e2e(
+        self, tmp_path, monkeypatch
+    ):
+        helper_add = (
+            "pub fn helper() -> i32 {\n"
+            "    let value = 1;\n"
+            "    0\n"
+            "}\n"
+        )
+        new_escape = (
+            self._SCOPE_OLD.replace(self._SCOPE_ASSERT + "\n", "")
+            + "\n"
+            + helper_add
+        )
+        repo, base, head = self._commit_pair(
+            tmp_path,
+            monkeypatch,
+            {"src/lib.rs": self._SCOPE_OLD},
+            {"src/lib.rs": new_escape},
+            name="r91-escape",
+        )
+        facts = auto_mode._collect_diff_facts(repo, base, head)
+        assert facts["diff_error"] is None
+        deleted = facts["deleted_lines"]["src/lib.rs"]
+        added = facts["added_lines"]["src/lib.rs"]
+        deleted_positions = facts["deleted_line_positions"]["src/lib.rs"]
+        added_positions = facts["added_line_positions"]["src/lib.rs"]
+        old_lines = self._SCOPE_OLD.splitlines()
+        new_lines = new_escape.splitlines()
+        assert deleted_positions[deleted.index(self._SCOPE_ASSERT)] == (
+            old_lines.index(self._SCOPE_ASSERT)
+        )
+        assert added_positions[added.index(self._SCOPE_SHARED)] == (
+            len(new_lines)
+            - 1
+            - new_lines[::-1].index(self._SCOPE_SHARED)
+        )
+        classes = self._classify(facts)
+        assert "fewer_tests" in classes
+        assert "unclassified" not in classes
+
+        new_reverse = self._SCOPE_OLD.replace(
+            self._SCOPE_SHARED + "\n", "", 1
+        )
+        repo2, base2, head2 = self._commit_pair(
+            tmp_path,
+            monkeypatch,
+            {"src/lib.rs": self._SCOPE_OLD},
+            {"src/lib.rs": new_reverse},
+            name="r91-reverse",
+        )
+        facts_reverse = auto_mode._collect_diff_facts(
+            repo2, base2, head2
+        )
+        assert facts_reverse["diff_error"] is None
+        deleted_reverse = facts_reverse["deleted_lines"]["src/lib.rs"]
+        positions_reverse = facts_reverse["deleted_line_positions"][
+            "src/lib.rs"
+        ]
+        assert positions_reverse[
+            deleted_reverse.index(self._SCOPE_SHARED)
+        ] == (old_lines.index(self._SCOPE_SHARED))
+        assert self._classify(facts_reverse) == []
+
+    # --- R91-3: Rust attribute lines are effective ---
+
+    def test_round91_r3_rust_attribute_lines_are_effective(self):
+        for line in (
+            "#[test]",
+            "#[tokio::test]",
+            "#[cfg(test)]",
+            "#![allow(dead_code)]",
+            "  #[test]",
+        ):
+            assert auto_mode._is_effective_line(line) is True, line
+        for line in (
+            "# comment",
+            "  # comment",
+            "// note",
+            "/* note */",
+            "*/",
+            "* continuation",
+            "  * continuation",
+        ):
+            assert auto_mode._is_effective_line(line) is False, line
+
+        old = "#[test]\nfn checks_one() {\n    assert!(true);\n}\n"
+        new = "fn checks_one() {\n    assert!(true);\n}\n"
+        classes = self._classify(
+            self._rust_facts("src/lib.rs", old, new, ["#[test]"])
+        )
+        assert "fewer_tests" in classes
+        assert "unclassified" not in classes
+
+        one_old = (
+            "fn helper() {}\n"
+            "#[test] fn checks_one() { assert!(true); }\n"
+        )
+        one_new = "fn helper() {}\n"
+        one_line = "#[test] fn checks_one() { assert!(true); }"
+        classes = self._classify(
+            self._rust_facts(
+                "src/lib.rs", one_old, one_new, [one_line]
+            )
+        )
+        assert "fewer_tests" in classes
+        assert "unclassified" not in classes
+
+        test_path = "tests/integration.rs"
+        classes = self._classify(
+            self._rust_facts(test_path, old, new, ["#[test]"])
+        )
+        assert "fewer_tests" in classes
+
+        marker_old = (
+            "fn prod() {}\n"
+            "#[test]\n"
+            "fn checks_body() {\n"
+            "    assert!(true);\n"
+            "}\n"
+        )
+        marker_new = "fn prod() {}\n"
+        classes = self._classify(
+            self._rust_facts(
+                "src/lib.rs",
+                marker_old,
+                marker_new,
+                [
+                    "#[test]",
+                    "fn checks_body() {",
+                    "    assert!(true);",
+                    "}",
+                ],
+            )
+        )
+        assert "fewer_tests" in classes
+        assert "unclassified" not in classes
+
+        py_old = "# comment\nassert True\n"
+        py_new = "assert True\n"
+        assert self._classify(
+            self._rust_facts(
+                "tests/test_value.py", py_old, py_new, ["# comment"]
+            )
+        ) == []
+
+        prod_attr_old = "#[derive(Debug)]\nstruct Config;\n"
+        prod_attr_new = "struct Config;\n"
+        assert self._classify(
+            self._rust_facts(
+                "src/lib.rs",
+                prod_attr_old,
+                prod_attr_new,
+                ["#[derive(Debug)]"],
+            )
+        ) == []
+        assert self._classify(
+            self._rust_facts(
+                "src/lib.rs",
+                prod_attr_new,
+                "#[allow(dead_code)]\nstruct Config;\n",
+                [],
+                ["#[allow(dead_code)]"],
+            )
+        ) == []
+
+    # --- R91-4: unreadable Rust blobs fail closed; unavailable keeps fallback ---
+
+    def test_round91_r4_unreadable_rust_content_fails_closed(self):
+        old = (
+            "fn prod() {}\n"
+            "#[test]\n"
+            "fn checks() {\n"
+            "    assert!(true);\n"
+            "}\n"
+        )
+        new = "fn prod() {}\n#[test]\nfn checks() {\n}\n"
+        deleted = ["    assert!(true);"]
+        for key in ("old_error", "new_error"):
+            for error in (
+                "manifest blob unreadable",
+                "manifest blob exceeds size cap",
+                "manifest blob is not UTF-8: invalid byte",
+            ):
+                facts = self._rust_facts(
+                    "src/lib.rs", old, new, deleted
+                )
+                facts["manifest_contents"]["src/lib.rs"][key] = error
+                classes = self._classify(facts)
+                assert "unclassified" in classes, (key, error, classes)
+                assert "fewer_tests" not in classes, (key, error, classes)
+
+        missing_map = self._rust_facts("src/lib.rs", old, new, deleted)
+        missing_map.pop("manifest_contents")
+        assert self._classify(missing_map) == []
+        missing_entry = self._rust_facts("src/lib.rs", old, new, deleted)
+        missing_entry["manifest_contents"] = {}
+        assert self._classify(missing_entry) == []
+        non_dict = self._rust_facts("src/lib.rs", old, new, deleted)
+        non_dict["manifest_contents"] = {"src/lib.rs": "unavailable"}
+        assert self._classify(non_dict) == []
+
+        marker_missing = self._rust_facts(
+            "src/lib.rs", old, new, ["#[test]"] + deleted
+        )
+        marker_missing["manifest_contents"] = {}
+        marker_classes = self._classify(marker_missing)
+        assert "fewer_tests" in marker_classes, marker_classes
+
+        added_file = _facts(
+            files=[
+                _file(
+                    "src/lib.rs",
+                    status="A",
+                    old_mode="000000",
+                    new_mode="100644",
+                )
+            ],
+            paths=["src/lib.rs"],
+            numstat={
+                "src/lib.rs": {
+                    "added": 1,
+                    "deleted": 0,
+                    "binary": False,
+                }
+            },
+            added_lines={"src/lib.rs": ["fn added() {}"]},
+            manifest_contents={
+                "src/lib.rs": {
+                    "old": None,
+                    "new": "fn added() {}\n",
+                    "old_error": None,
+                    "new_error": None,
+                }
+            },
+        )
+        assert self._classify(added_file) == []
+
+        malformed_old = self._rust_facts(
+            "src/lib.rs", "fn broken() {\n", new, ["fn broken() {"]
+        )
+        malformed_classes = self._classify(malformed_old)
+        assert "unclassified" in malformed_classes
+        assert "fewer_tests" not in malformed_classes
+        malformed_new = self._rust_facts(
+            "src/lib.rs", old, "fn broken() {\n", deleted
+        )
+        malformed_new_classes = self._classify(malformed_new)
+        assert "unclassified" in malformed_new_classes
+        assert "fewer_tests" not in malformed_new_classes
+        non_str = self._rust_facts(
+            "src/lib.rs",
+            old,
+            new,
+            deleted,
+            contents={
+                "src/lib.rs": {
+                    "old": 123,
+                    "new": new,
+                    "old_error": None,
+                    "new_error": None,
+                }
+            },
+        )
+        assert "unclassified" in self._classify(non_str)
+        unavailable = self._rust_facts(
+            "src/lib.rs",
+            old,
+            new,
+            deleted,
+            contents={
+                "src/lib.rs": {
+                    "old": None,
+                    "new": new,
+                    "old_error": None,
+                    "new_error": None,
+                }
+            },
+        )
+        assert self._classify(unavailable) == []
+
+    # --- R91-5: pnpm flow-merge fallback is exercised ---
+
+    def test_round91_r5_flow_merge_fallback_reaches_exact(self, monkeypatch):
+        unclean = '{"#[&\'"x"a}'
+        assert auto_mode._flow_value_bearing(
+            unclean, 0, len(unclean), 1
+        ) == (False, False)
+        calls = []
+        original = auto_mode._yaml_flow_merge_key_value_bearing_exact
+
+        def spy(value, depth=1):
+            calls.append((value, depth))
+            return original(value, depth)
+
+        monkeypatch.setattr(
+            auto_mode, "_yaml_flow_merge_key_value_bearing_exact", spy
+        )
+        assert auto_mode._yaml_flow_merge_key_bearing(unclean, 1) is False
+        assert calls == [(unclean, 1)]
+        malformed_merge = "{<<: [}"
+        assert auto_mode._flow_value_bearing(
+            malformed_merge, 0, len(malformed_merge), 1
+        ) == (False, False)
+        assert auto_mode._yaml_flow_merge_key_bearing(
+            malformed_merge, 1
+        ) is True
+
+    def test_round91_r5_workspace_non_dependency_nested_merge_rejected(
+        self,
+    ):
+        for text in (
+            "unknownSection: {<<: [}\n",
+            "unknownSection:\n  nested: {<<: [}\n",
+            "unknownSection:\n  nested: {a: {<<: [}}\n",
+        ):
+            assert auto_mode._parse_pnpm_workspace_content(text) == (
+                {},
+                True,
+            ), text
+
+
+class TestRound91Independent:
+    _RUST_PATH = "src/pipeline/step.rs"
+    _TEST_RUST_PATH = "tests/pipeline_it.rs"
+    _PIPFILE_PATH = "services/ingest/Pipfile"
+    _PYPROJECT_PATH = "services/ingest/pyproject.toml"
+    _PY_PATH = "lib/store/reader.py"
+    _SHARED = "    let limit = 9;"
+    _ASSERT = "    assert_eq!(run_stage(), 9);"
+    _SCOPE_OLD = (
+        "pub fn run_stage() -> i32 {\n"
+        "    let limit = 9;\n"
+        "    0\n"
+        "}\n"
+        "\n"
+        "#[test]\n"
+        "fn stage_probe() {\n"
+        "    let limit = 9;\n"
+        "    assert_eq!(run_stage(), 9);\n"
+        "}\n"
+    )
+
+    def _classify(self, facts):
+        return auto_mode.classify_boundary(facts, _policy())
+
+    def _content_classes(self, path, old, new):
+        return self._classify(_content_facts(path, old, new))
+
+    def _stage_facts(
+        self,
+        path,
+        old,
+        new,
+        deleted,
+        added=(),
+        *,
+        deleted_positions=None,
+        added_positions=None,
+        contents=None,
+    ):
+        facts = _facts(
+            files=[_file(path)],
+            paths=[path],
+            numstat={
+                path: {
+                    "added": len(added),
+                    "deleted": len(deleted),
+                    "binary": False,
+                }
+            },
+            added_lines={path: list(added)},
+            deleted_lines={path: list(deleted)},
+        )
+        if contents is None:
+            contents = {
+                path: {
+                    "old": old,
+                    "new": new,
+                    "old_error": None,
+                    "new_error": None,
+                }
+            }
+        facts["manifest_contents"] = contents
+        if deleted_positions is not None:
+            facts["deleted_line_positions"] = {
+                path: list(deleted_positions)
+            }
+        if added_positions is not None:
+            facts["added_line_positions"] = {path: list(added_positions)}
+        return facts
+
+    # --- R91-1: registry URLs require a real hostname and valid port ---
+
+    def test_round91_ind_r1_hostname_less_urls_rejected(self):
+        bad_urls = (
+            "https://@/simple",
+            "https://:443/simple",
+            "https://user@/simple",
+            "https://user:" + "pw@/simple",
+            "https://@",
+            "https://@/",
+            "http://@/simple",
+        )
+        for url in bad_urls:
+            assert auto_mode._is_http_index_url(url) is False, url
+            source = json.dumps(
+                [{"name": "internal-mirror", "url": url, "verify_ssl": True}]
+            )
+            assert (
+                auto_mode._is_registry_index_source(source, "pipfile")
+                is False
+            ), url
+        for url in (
+            "https://host.example:notaport/simple",
+            "https://host.example:99999/simple",
+            "https://host.example:-1/simple",
+            "http://host.example:65536/simple",
+            "https:///simple",
+            "http://[::1/simple",
+            "",
+        ):
+            assert auto_mode._is_http_index_url(url) is False, url
+
+    def test_round91_ind_r1_valid_urls_and_pipfile_classes(self):
+        base = '[packages]\npandas = "==2.2.0"\n'
+        for url in (
+            "https://pypi.example/simple",
+            "http://mirror.example:8080/simple",
+            "HTTPS://MIRROR.EXAMPLE:8443/simple",
+            "https://user:" + "pass@mirror.example/simple",
+            "http://[::1]:8080/simple",
+            " https://pypi.example/simple ",
+        ):
+            assert auto_mode._is_http_index_url(url) is True, url
+            old = (
+                '[[source]]\nname = "internal-mirror"\nurl = "'
+                + url
+                + '"\nverify_ssl = true\n\n'
+                + base
+            )
+            new = old + 'polars = "==0.20.0"\n'
+            assert auto_mode._analyse_manifest_content_pair(
+                "pipfile", old, new, False, False
+            ) == (False, False), url
+            assert self._content_classes(self._PIPFILE_PATH, old, new) == [], url
+            source = json.dumps(
+                [{"name": "internal-mirror", "url": url, "verify_ssl": True}]
+            )
+            assert (
+                auto_mode._is_registry_index_source(source, "pipfile") is True
+            ), url
+
+        empty_old = (
+            '[[source]]\nname = "internal-mirror"\nurl = ""\n'
+            'verify_ssl = true\n\n[packages]\npandas = "==2.2.0"\n'
+        )
+        empty_new = empty_old + 'polars = "==0.20.0"\n'
+        assert auto_mode._analyse_manifest_content_pair(
+            "pipfile", empty_old, empty_new, False, False
+        ) == (False, True)
+        assert self._content_classes(
+            self._PIPFILE_PATH, empty_old, empty_new
+        ) == ["unclassified"]
+
+        malformed_old = (
+            '[[source]]\nname = "internal-mirror"\n'
+            'url = "http://[::1/simple"\nverify_ssl = true\n\n'
+            '[packages]\npandas = "==2.2.0"\n'
+        )
+        malformed_new = malformed_old + 'polars = "==0.20.0"\n'
+        assert auto_mode._analyse_manifest_content_pair(
+            "pipfile", malformed_old, malformed_new, False, False
+        ) == (True, False)
+        malformed_classes = self._content_classes(
+            self._PIPFILE_PATH, malformed_old, malformed_new
+        )
+        assert "major_updates" in malformed_classes
+        assert "unclassified" not in malformed_classes
+
+        inline_old = (
+            '[packages]\npandas = { version = "==2.2.0", index = "internal-mirror" }\n'
+        )
+        inline_new = inline_old + (
+            'polars = { version = "==0.20.0", index = "internal-mirror" }\n'
+        )
+        assert auto_mode._analyse_manifest_content_pair(
+            "pipfile", inline_old, inline_new, False, False
+        ) == (False, False)
+        assert self._content_classes(
+            self._PIPFILE_PATH, inline_old, inline_new
+        ) == []
+
+        uv_old = (
+            '[project]\nname = "ingest"\n'
+            'dependencies = ["pandas==2.2.0"]\n'
+        )
+        uv_new = (
+            '[project]\nname = "ingest"\n'
+            'dependencies = ["pandas==2.2.0", "polars==0.20.0"]\n'
+            '[tool.uv.sources]\npolars = { index = "internal-mirror" }\n'
+        )
+        assert auto_mode._analyse_manifest_content_pair(
+            "toml", uv_old, uv_new, False, False
+        ) == (False, False)
+        assert self._content_classes(
+            self._PYPROJECT_PATH, uv_old, uv_new
+        ) == []
+
+    def test_round91_ind_r1_hostname_less_pipfile_major(self):
+        base = '[packages]\npandas = "==2.2.0"\n'
+        for url in (
+            "https://@/simple",
+            "https://:443/simple",
+            "https://user@/simple",
+            "https://user:" + "pw@/simple",
+            "https://@",
+            "https://@/",
+            "http://@/simple",
+            "https://host.example:99999/simple",
+        ):
+            old = (
+                '[[source]]\nname = "internal-mirror"\nurl = "'
+                + url
+                + '"\nverify_ssl = true\n\n'
+                + base
+            )
+            new = old + 'polars = "==0.20.0"\n'
+            pair = auto_mode._analyse_manifest_content_pair(
+                "pipfile", old, new, False, False
+            )
+            assert pair == (True, False), (url, pair)
+            classes = self._content_classes(self._PIPFILE_PATH, old, new)
+            assert "major_updates" in classes, (url, classes)
+            assert "unclassified" not in classes, (url, classes)
+
+    # --- R91-2: location-aware Rust content-scope accounting ---
+
+    def test_round91_ind_r2_escape_and_reverse_positional_and_fallback(self):
+        new_escape = (
+            self._SCOPE_OLD.replace(self._ASSERT + "\n", "")
+            + "\nfn extra_stage() -> i32 {\n"
+            "    let limit = 9;\n"
+            "    limit\n"
+            "}\n"
+        )
+        old_lines = self._SCOPE_OLD.splitlines()
+        new_lines = new_escape.splitlines()
+        deleted_pos = old_lines.index(self._ASSERT)
+        added_pos = len(new_lines) - 1 - new_lines[::-1].index(self._SHARED)
+        old_scope, _ = auto_mode._rust_test_scope_lines(old_lines)
+        new_scope, _ = auto_mode._rust_test_scope_lines(new_lines)
+        assert deleted_pos in old_scope
+        assert added_pos not in new_scope
+
+        for facts in (
+            self._stage_facts(
+                self._RUST_PATH,
+                self._SCOPE_OLD,
+                new_escape,
+                [self._ASSERT],
+                [self._SHARED],
+                deleted_positions=[deleted_pos],
+                added_positions=[added_pos],
+            ),
+            self._stage_facts(
+                self._RUST_PATH,
+                self._SCOPE_OLD,
+                new_escape,
+                [self._ASSERT],
+                [self._SHARED],
+            ),
+            self._stage_facts(
+                self._RUST_PATH,
+                self._SCOPE_OLD,
+                new_escape,
+                [self._ASSERT],
+                [self._SHARED],
+                deleted_positions=[999],
+                added_positions=[added_pos],
+            ),
+        ):
+            classes = self._classify(facts)
+            assert "fewer_tests" in classes, classes
+            assert "unclassified" not in classes, classes
+
+        new_reverse = self._SCOPE_OLD.replace(self._SHARED + "\n", "", 1)
+        reverse_pos = old_lines.index(self._SHARED)
+        for facts in (
+            self._stage_facts(
+                self._RUST_PATH,
+                self._SCOPE_OLD,
+                new_reverse,
+                [self._SHARED],
+                [],
+                deleted_positions=[reverse_pos],
+                added_positions=[],
+            ),
+            self._stage_facts(
+                self._RUST_PATH,
+                self._SCOPE_OLD,
+                new_reverse,
+                [self._SHARED],
+                [],
+            ),
+        ):
+            assert self._classify(facts) == []
+
+        assert auto_mode._rust_validate_line_positions(
+            ["a", "b"], ["a"], [0]
+        ) == [0]
+        assert auto_mode._rust_validate_line_positions(
+            ["a", "b"], ["a"], [1]
+        ) is None
+        for positions in ([True], [2], [0, 1], ["0"]):
+            assert auto_mode._rust_validate_line_positions(
+                ["a", "b"], ["a"], positions
+            ) is None, positions
+
+    def test_round91_ind_r2_block_comment_variant(self):
+        old = (
+            "pub fn run_stage() -> i32 {\n"
+            "    let limit = 9;\n"
+            "    0\n"
+            "}\n"
+            "#[test]\n"
+            "fn stage_probe() {\n"
+            "    /*\n"
+            "    let limit = 9;\n"
+            "    */\n"
+            "    assert_eq!(run_stage(), 9);\n"
+            "}\n"
+        )
+        new_escape = (
+            old.replace(self._ASSERT + "\n", "")
+            + "\npub fn extra_stage() -> i32 {\n"
+            "    let limit = 9;\n"
+            "    0\n"
+            "}\n"
+        )
+        classes = self._classify(
+            self._stage_facts(
+                self._RUST_PATH,
+                old,
+                new_escape,
+                [self._ASSERT],
+                [self._SHARED],
+            )
+        )
+        assert "fewer_tests" in classes, classes
+        assert "unclassified" not in classes, classes
+        new_reverse = old.replace(self._SHARED + "\n", "", 1)
+        assert self._classify(
+            self._stage_facts(
+                self._RUST_PATH, old, new_reverse, [self._SHARED], []
+            )
+        ) == []
+
+    def test_round91_ind_r2_preserved_r90_cases(self):
+        inline_old = (
+            "fn pipe() -> i32 {\n"
+            "    return 1;\n"
+            "}\n"
+            "\n"
+            "#[test]\n"
+            "fn stage_inline() {\n"
+            "    assert_eq!(pipe(), 1);\n"
+            "}\n"
+        )
+        inline_new = (
+            "fn pipe() -> i32 {\n"
+            "    return 1;\n"
+            "}\n"
+            "\n"
+            "#[test]\n"
+            "fn stage_inline() {\n"
+            "}\n"
+        )
+        assert "fewer_tests" in self._classify(
+            self._stage_facts(
+                self._RUST_PATH,
+                inline_old,
+                inline_new,
+                ["    assert_eq!(pipe(), 1);"],
+            )
+        )
+
+        prod_old = (
+            "pub fn stage_calc() -> i32 {\n"
+            "    let a = 4;\n"
+            "    a\n"
+            "}\n"
+        )
+        prod_new = "pub fn stage_calc() -> i32 {\n    a\n}\n"
+        assert self._classify(
+            self._stage_facts(
+                self._RUST_PATH, prod_old, prod_new, ["    let a = 4;"]
+            )
+        ) == []
+
+        repl_old = (
+            "#[test]\nfn stage_repl() {\n    assert_eq!(alpha(), 1);\n}\n"
+        )
+        repl_new = (
+            "#[test]\nfn stage_repl() {\n    assert_eq!(gamma(), 4);\n}\n"
+        )
+        assert self._classify(
+            self._stage_facts(
+                self._RUST_PATH,
+                repl_old,
+                repl_new,
+                ["    assert_eq!(alpha(), 1);"],
+                ["    assert_eq!(gamma(), 4);"],
+            )
+        ) == []
+
+        two_old = (
+            "pub fn stage_two() -> i32 {\n"
+            "    return 1;\n"
+            "}\n"
+            "#[test]\n"
+            "fn stage_two_checks() {\n"
+            "    assert_eq!(stage_two(), 1);\n"
+            "    assert_eq!(stage_two(), 2);\n"
+            "}\n"
+        )
+        two_new = (
+            "pub fn stage_two() -> i32 {\n"
+            "    return 1;\n"
+            "    let p = 1;\n"
+            "    let q = 2;\n"
+            "}\n"
+            "#[test]\n"
+            "fn stage_two_checks() {\n"
+            "}\n"
+        )
+        assert "fewer_tests" in self._classify(
+            self._stage_facts(
+                self._RUST_PATH,
+                two_old,
+                two_new,
+                [
+                    "    assert_eq!(stage_two(), 1);",
+                    "    assert_eq!(stage_two(), 2);",
+                ],
+                ["    let p = 1;", "    let q = 2;"],
+            )
+        )
+
+        tokio_old = (
+            "#[tokio::test]\nasync fn stage_tokio() {\n    assert!(true);\n}\n"
+        )
+        tokio_new = "#[tokio::test]\nasync fn stage_tokio() {\n}\n"
+        assert "fewer_tests" in self._classify(
+            self._stage_facts(
+                self._RUST_PATH, tokio_old, tokio_new, ["    assert!(true);"]
+            )
+        )
+        inner_old = (
+            "#![cfg(test)]\nfn stage_inner() {\n    assert!(true);\n}\n"
+        )
+        inner_new = "#![cfg(test)]\nfn stage_inner() {\n}\n"
+        assert "fewer_tests" in self._classify(
+            self._stage_facts(
+                self._RUST_PATH, inner_old, inner_new, ["    assert!(true);"]
+            )
+        )
+        marker_old = (
+            "fn stage_prod() {}\n"
+            "#[test]\n"
+            "fn stage_mark() {\n"
+            "    assert!(true);\n"
+            "}\n"
+        )
+        marker_new = "fn stage_prod() {}\n"
+        assert "fewer_tests" in self._classify(
+            self._stage_facts(
+                self._RUST_PATH,
+                marker_old,
+                marker_new,
+                ["#[test]", "fn stage_mark() {", "    assert!(true);", "}"],
+            )
+        )
+
+    def _git(self, repo, *args):
+        proc = subprocess.run(
+            ["git", "-C", str(repo), *args],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=60,
+        )
+        assert proc.returncode == 0, (args, proc.stdout, proc.stderr)
+        return proc.stdout.strip()
+
+    def _isolated_git_env(self, tmp_path, monkeypatch):
+        home = tmp_path / "r91-ind-home"
+        home.mkdir(exist_ok=True)
+        config = tmp_path / "r91-ind-gitconfig"
+        config.write_text("", encoding="utf-8")
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+        monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
+        monkeypatch.setenv("GIT_TERMINAL_PROMPT", "0")
+        for key in (
+            "GIT_CONFIG_COUNT",
+            "GIT_CONFIG_KEY_0",
+            "GIT_CONFIG_VALUE_0",
+            "GIT_CONFIG_PARAMETERS",
+        ):
+            monkeypatch.delenv(key, raising=False)
+
+    def _commit_pair(
+        self, tmp_path, monkeypatch, base_files, head_files, name
+    ):
+        self._isolated_git_env(tmp_path, monkeypatch)
+        repo = tmp_path / name
+        repo.mkdir()
+        self._git(repo, "init", "-q")
+        self._git(repo, "config", "user.name", "test")
+        self._git(repo, "config", "user.email", "test@example.com")
+        self._git(repo, "config", "commit.gpgsign", "false")
+        for relpath, content in base_files.items():
+            target = repo / relpath
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content, encoding="utf-8")
+        self._git(repo, "add", *base_files.keys())
+        self._git(repo, "commit", "-q", "-m", "base")
+        base = self._git(repo, "rev-parse", "HEAD")
+        for relpath, content in head_files.items():
+            target = repo / relpath
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content, encoding="utf-8")
+        self._git(repo, "add", *head_files.keys())
+        self._git(repo, "commit", "-q", "-m", "head")
+        head = self._git(repo, "rev-parse", "HEAD")
+        return repo, base, head
+
+    def test_round91_ind_r2_parse_detail_and_collect_positions(
+        self, tmp_path, monkeypatch
+    ):
+        diff_text = (
+            "diff --git a/src/pipeline/step.rs b/src/pipeline/step.rs\n"
+            "--- a/src/pipeline/step.rs\n"
+            "+++ b/src/pipeline/step.rs\n"
+            "@@ -2,3 +2,4 @@\n"
+            " ctx1\n"
+            "-old2\n"
+            "+new2\n"
+            "+new3\n"
+            " ctx3\n"
+            "@@ -10,2 +11,1 @@\n"
+            "-old10\n"
+            " ctx11\n"
+        )
+        detail = auto_mode._parse_diff_line_hunks_detail(diff_text)
+        assert detail[4][self._RUST_PATH] == [2, 3]
+        assert detail[5][self._RUST_PATH] == [2, 9]
+
+        e2e_old = (
+            "pub fn run_stage() -> i32 {\n"
+            "    0\n"
+            "}\n"
+            "\n"
+            "pub fn run_extra() -> i32 {\n"
+            "    let seed = 1;\n"
+            "    seed\n"
+            "}\n"
+            "\n"
+            "#[test]\n"
+            "fn stage_probe() {\n"
+            "    let limit = 9;\n"
+            "    assert_eq!(run_stage(), 9);\n"
+            "}\n"
+        )
+        e2e_new = e2e_old.replace(self._ASSERT + "\n", "").replace(
+            "    let seed = 1;\n",
+            "    let seed = 1;\n" + self._SHARED + "\n",
+        )
+        repo, base, head = self._commit_pair(
+            tmp_path,
+            monkeypatch,
+            {self._RUST_PATH: e2e_old},
+            {self._RUST_PATH: e2e_new},
+            "stage-escape",
+        )
+        facts = auto_mode._collect_diff_facts(repo, base, head)
+        assert facts["diff_error"] is None
+        deleted = facts["deleted_lines"][self._RUST_PATH]
+        added = facts["added_lines"][self._RUST_PATH]
+        deleted_positions = facts["deleted_line_positions"][self._RUST_PATH]
+        added_positions = facts["added_line_positions"][self._RUST_PATH]
+        old_lines = e2e_old.splitlines()
+        new_lines = e2e_new.splitlines()
+        assert deleted == [self._ASSERT], deleted
+        assert added == [self._SHARED], added
+        assert deleted_positions == [old_lines.index(self._ASSERT)]
+        assert added_positions == [new_lines.index(self._SHARED, 5)]
+        classes = self._classify(facts)
+        assert "fewer_tests" in classes, classes
+        assert "unclassified" not in classes, classes
+
+        e2e_reverse_old = e2e_old.replace(
+            "    let seed = 1;\n",
+            self._SHARED + "\n    let seed = 1;\n",
+            1,
+        )
+        e2e_reverse_new = e2e_reverse_old.replace(
+            self._SHARED + "\n    let seed = 1;\n",
+            "    let seed = 1;\n",
+            1,
+        )
+        repo2, base2, head2 = self._commit_pair(
+            tmp_path,
+            monkeypatch,
+            {self._RUST_PATH: e2e_reverse_old},
+            {self._RUST_PATH: e2e_reverse_new},
+            "stage-reverse",
+        )
+        facts_reverse = auto_mode._collect_diff_facts(repo2, base2, head2)
+        assert facts_reverse["diff_error"] is None
+        deleted_reverse = facts_reverse["deleted_lines"][self._RUST_PATH]
+        positions_reverse = facts_reverse["deleted_line_positions"][
+            self._RUST_PATH
+        ]
+        assert deleted_reverse == [self._SHARED], deleted_reverse
+        assert positions_reverse == [
+            e2e_reverse_old.splitlines().index(self._SHARED)
+        ]
+        assert self._classify(facts_reverse) == []
+
+    # --- R91-3: Rust attribute lines are effective ---
+
+    def test_round91_ind_r3_attribute_lines_and_comments(self):
+        for line in (
+            "#[test]",
+            "#![cfg(test)]",
+            "  #[tokio::test]",
+            "#[cfg(test)]",
+            "#![allow(dead_code)]",
+            "/* lead */ #[test]",
+        ):
+            assert auto_mode._is_effective_line(line) is True, line
+        for line in (
+            "# stage note",
+            "  # stage note",
+            "// note",
+            "/* note */",
+            "*/",
+            "* note",
+            "  * cont",
+            "/* lead */ # stage note",
+            "#",
+            "/*",
+        ):
+            assert auto_mode._is_effective_line(line) is False, line
+
+    def test_round91_ind_r3_attribute_deletion_shapes(self):
+        attr_old = "#[test]\nfn stage_attr_probe() {\n    assert!(true);\n}\n"
+        attr_new = "fn stage_attr_probe() {\n    assert!(true);\n}\n"
+        assert "fewer_tests" in self._classify(
+            self._stage_facts(
+                self._RUST_PATH, attr_old, attr_new, ["#[test]"]
+            )
+        )
+        one_old = (
+            "fn stage_helper() {}\n"
+            "#[test] fn stage_one_line() { assert!(true); }\n"
+        )
+        one_new = "fn stage_helper() {}\n"
+        assert "fewer_tests" in self._classify(
+            self._stage_facts(
+                self._RUST_PATH,
+                one_old,
+                one_new,
+                ["#[test] fn stage_one_line() { assert!(true); }"],
+            )
+        )
+        assert "fewer_tests" in self._classify(
+            self._stage_facts(
+                self._TEST_RUST_PATH, attr_old, attr_new, ["#[test]"]
+            )
+        )
+        assert self._classify(
+            self._stage_facts(
+                self._PY_PATH,
+                "# stage note\nvalue = 1\n",
+                "value = 1\n",
+                ["# stage note"],
+            )
+        ) == []
+        assert self._classify(
+            self._stage_facts(
+                self._RUST_PATH,
+                "#[derive(Debug)]\nstruct StageConfig;\n",
+                "struct StageConfig;\n",
+                ["#[derive(Debug)]"],
+            )
+        ) == []
+        assert self._classify(
+            self._stage_facts(
+                self._RUST_PATH,
+                "struct StageConfig;\n",
+                "#[allow(dead_code)]\nstruct StageConfig;\n",
+                [],
+                ["#[allow(dead_code)]"],
+            )
+        ) == []
+
+    # --- R91-4: unreadable Rust blobs fail closed ---
+
+    def test_round91_ind_r4_unreadable_fails_closed(self):
+        old = (
+            "fn stage() {}\n"
+            "#[test]\n"
+            "fn stage_checks() {\n"
+            "    assert_eq!(stage_len(), 1);\n"
+            "}\n"
+        )
+        new = (
+            "fn stage() {}\n"
+            "#[test]\n"
+            "fn stage_checks() {\n"
+            "}\n"
+        )
+        deleted = ["    assert_eq!(stage_len(), 1);"]
+        for key in ("old_error", "new_error"):
+            for error in (
+                "manifest blob unreadable",
+                "manifest blob exceeds size cap",
+                "manifest blob is not UTF-8: invalid byte",
+            ):
+                contents = {
+                    self._RUST_PATH: {
+                        "old": old,
+                        "new": new,
+                        "old_error": None,
+                        "new_error": None,
+                    }
+                }
+                contents[self._RUST_PATH][key] = error
+                classes = self._classify(
+                    self._stage_facts(
+                        self._RUST_PATH, old, new, deleted, contents=contents
+                    )
+                )
+                assert "unclassified" in classes, (key, error, classes)
+                assert "fewer_tests" not in classes, (key, error, classes)
+
+        error_contents = {
+            self._RUST_PATH: {
+                "old": None,
+                "new": None,
+                "old_error": "manifest blob unreadable",
+                "new_error": None,
+            }
+        }
+        precedence = self._classify(
+            self._stage_facts(
+                self._RUST_PATH,
+                old,
+                new,
+                ["#[test]"] + deleted,
+                contents=error_contents,
+            )
+        )
+        assert "fewer_tests" in precedence, precedence
+        assert "unclassified" not in precedence, precedence
+
+        assert "unclassified" in self._classify(
+            self._stage_facts(
+                self._RUST_PATH,
+                "fn broken() {\n",
+                new,
+                ["fn broken() {"],
+                ["fn x() {}"],
+            )
+        )
+        assert "unclassified" in self._classify(
+            self._stage_facts(
+                self._RUST_PATH, old, "fn broken() {\n", deleted
+            )
+        )
+        non_str = {
+            self._RUST_PATH: {
+                "old": 123,
+                "new": new,
+                "old_error": None,
+                "new_error": None,
+            }
+        }
+        assert "unclassified" in self._classify(
+            self._stage_facts(
+                self._RUST_PATH, old, new, deleted, contents=non_str
+            )
+        )
+
+    def test_round91_ind_r4_unavailable_marker_fallback(self):
+        old = (
+            "fn stage() {}\n"
+            "#[test]\n"
+            "fn stage_checks() {\n"
+            "    assert_eq!(stage_len(), 1);\n"
+            "}\n"
+        )
+        new = (
+            "fn stage() {}\n"
+            "#[test]\n"
+            "fn stage_checks() {\n"
+            "}\n"
+        )
+        deleted = ["    assert_eq!(stage_len(), 1);"]
+
+        no_map = self._stage_facts(
+            self._RUST_PATH, old, new, deleted
+        )
+        no_map.pop("manifest_contents")
+        assert self._classify(no_map) == []
+        assert self._classify(
+            self._stage_facts(
+                self._RUST_PATH, old, new, deleted, contents={}
+            )
+        ) == []
+        assert self._classify(
+            self._stage_facts(
+                self._RUST_PATH,
+                old,
+                new,
+                deleted,
+                contents={self._RUST_PATH: "unavailable"},
+            )
+        ) == []
+
+        added_file = _facts(
+            files=[
+                _file(
+                    self._RUST_PATH,
+                    status="A",
+                    old_mode="000000",
+                    new_mode="100644",
+                )
+            ],
+            paths=[self._RUST_PATH],
+            numstat={
+                self._RUST_PATH: {
+                    "added": 1,
+                    "deleted": 0,
+                    "binary": False,
+                }
+            },
+            added_lines={self._RUST_PATH: ["fn added_stage() {}"]},
+            manifest_contents={
+                self._RUST_PATH: {
+                    "old": None,
+                    "new": "fn added_stage() {}\n",
+                    "old_error": None,
+                    "new_error": None,
+                }
+            },
+        )
+        assert self._classify(added_file) == []
+
+        marker_missing = self._stage_facts(
+            self._RUST_PATH,
+            old,
+            new,
+            ["#[test]"] + deleted,
+            contents={},
+        )
+        classes = self._classify(marker_missing)
+        assert "fewer_tests" in classes, classes
+
+        marker_no_map = self._stage_facts(
+            self._RUST_PATH, old, new, ["#[test]"] + deleted
+        )
+        marker_no_map.pop("manifest_contents")
+        assert "fewer_tests" in self._classify(marker_no_map)
+
+    # --- R91-5 / R91-6: flow fallback reached; dead helpers absent ---
+
+    def test_round91_ind_r5_flow_fallback_and_workspace_merge(
+        self, monkeypatch
+    ):
+        unclean_false = '{"x" & }'
+        unclean_true = "{a: 1, <<: [}"
+        assert auto_mode._flow_value_bearing(
+            unclean_false, 0, len(unclean_false), 1
+        ) == (False, False)
+        assert auto_mode._flow_value_bearing(
+            unclean_true, 0, len(unclean_true), 1
+        ) == (False, False)
+        calls = []
+        original = auto_mode._yaml_flow_merge_key_value_bearing_exact
+
+        def spy(value, depth=1):
+            calls.append((value, depth))
+            return original(value, depth)
+
+        monkeypatch.setattr(
+            auto_mode, "_yaml_flow_merge_key_value_bearing_exact", spy
+        )
+        assert (
+            auto_mode._yaml_flow_merge_key_bearing(unclean_false, 1) is False
+        )
+        assert (
+            auto_mode._yaml_flow_merge_key_bearing(unclean_true, 1) is True
+        )
+        assert [c for c in calls if c[1] == 1] == [
+            (unclean_false, 1),
+            (unclean_true, 1),
+        ], calls
+        assert (
+            auto_mode._yaml_flow_merge_key_value_bearing_exact(
+                "{a: {<<: {}}}"
+            )
+            is True
+        )
+        assert (
+            auto_mode._yaml_flow_merge_key_value_bearing_exact("{a: 1}")
+            is False
+        )
+
+        for text in (
+            "tooling: {<<: [}\n",
+            "tooling:\n  nested: {a: {<<: [}}\n",
+            "extras:\n  inner: {1: 1, <<: [}\n",
+        ):
+            assert auto_mode._parse_pnpm_workspace_content(text) == (
+                {},
+                True,
+            ), text
+        for text in ("tooling: {a: 1}\n", "packages:\n  - 'packages/*'\n"):
+            assert (
+                auto_mode._parse_pnpm_workspace_content(text)[1] is False
+            ), text
+
+    def test_round91_ind_r6_dead_helpers_absent(self):
+        assert not hasattr(auto_mode, "latest_answer_row")
+        assert not hasattr(auto_mode, "_yaml_flow_merge_key_value_bearing")
+        assert hasattr(auto_mode, "_yaml_flow_merge_key_value_bearing_exact")
+        source = Path(auto_mode.__file__).read_text(encoding="utf-8")
+        assert "def latest_answer_row(" not in source
+        assert "def _yaml_flow_merge_key_value_bearing(" not in source
