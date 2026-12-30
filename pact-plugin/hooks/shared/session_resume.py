@@ -1929,16 +1929,35 @@ def _in_flight_prompt(
     phase_text = ", ".join(_sanitize_prompt_field(p) for p in phases) or "none"
     team_text = _sanitize_prompt_field(team) if team else "none"
     task_text = " and ".join(held) or f"none in `tasks/{team_text}/`"
+    # A new session reads the claim of the one before it: to that reader "this
+    # session" and "another session" both name the wrong one.
+    whose = "this session" if own else "the earlier session"
+    other = "another session" if own else "a session other than the earlier one"
     check_text = (
-        " Before you resume one of these tasks, check it: it can belong to another "
-        "session, or can already have been re-created and finished under another "
-        "team. When it is this session's and unfinished but `TaskList` does not "
+        f" Before you resume one of these tasks, check it: it can belong to {other}, "
+        "or can already have been re-created and finished under another "
+        f"team. When it is {whose}'s and unfinished but `TaskList` does not "
         "show it, create it again."
     ) if held else ""
     return (
-        f"Work was in progress when this session last ran: phases "
+        f"Work was in progress when {whose} last ran: phases "
         f"{phase_text}; in-progress tasks {task_text}. "
         f"Treat this as a resume.{check_text}"
+    )
+
+
+def _earlier_tasks_note(claim_dir: str) -> str:
+    """The sentence a claim of another session needs when it sends the lead to
+    ``TaskList``: that session's tasks can be in a folder ``TaskList`` does not
+    show, so an open HALT would look resolved. After a /clear the two sessions
+    can share a team, so the sentence says "can"."""
+    folders = _task_folders_of(claim_dir, _saved_team_of(claim_dir))
+    tasks_root = get_claude_config_dir() / "tasks"
+    present = [f for f in folders if os.path.isdir(tasks_root / f)] or folders[:1]
+    named = " and ".join(f"`tasks/{_sanitize_prompt_field(f)}/`" for f in present)
+    return (
+        f" `TaskList` can leave out the earlier session's tasks: read the task "
+        f"files in {named} too."
     )
 
 
@@ -2010,9 +2029,13 @@ def check_resume_state(
     )
     # Each message exists only when its event does; the None checks say so.
     if paused is not None and refreshed is not None and paused_msg and refresh_msg:
-        return _arbitrate(paused, paused_msg, refreshed, refresh_msg)
-    if refresh_msg or paused_msg:
-        return refresh_msg or paused_msg
+        claim = _arbitrate(paused, paused_msg, refreshed, refresh_msg)
+    else:
+        claim = refresh_msg or paused_msg
+    if claim:
+        if "TaskList" in claim and not _same_dir(claim_dir, own_session_dir):
+            claim += _earlier_tasks_note(claim_dir)
+        return claim
     if not launch:
         return None
     return _in_flight_prompt(claim_dir, own_session_dir, own_saved_team)

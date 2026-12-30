@@ -461,7 +461,12 @@ def _record_unrecorded_lead(input_data: dict, session_dir: str) -> str:
                     prev_session_dir = _extract_prev_session_dir(
                         project_dir, doc=doc
                     )
-                    claim = check_resume_state(prev_session_dir, launch=True)
+                    # The block can name a session that came after this one and
+                    # did nothing, so the claim can be this session's own.
+                    claim = check_resume_state(
+                        prev_session_dir, launch=True,
+                        own_session_dir=session_dir, own_saved_team=team,
+                    )
                 if block.state not in (State.FOUND, State.ABSENT):
                     # Not read and not rewritten, and nothing is locked or
                     # written: the refusal names the line, after the values.

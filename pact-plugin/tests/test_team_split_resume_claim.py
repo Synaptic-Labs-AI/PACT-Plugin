@@ -30,6 +30,7 @@ Counter-tests, measured by source-only mutation in a scratch copy
 import io
 import json
 import re
+import shutil
 from datetime import datetime, timezone
 from unittest.mock import patch
 
@@ -70,6 +71,9 @@ _STARTUP_SID = "dddd2222-3333-4444-8555-666677778888"
 _CHECK = (" Before you resume one of these tasks, check it: it can belong to another session, or can "
           "already have been re-created and finished under another team. When it is this session's "
           "and unfinished but `TaskList` does not show it, create it again.")
+_CHECK_EARLIER = (" Before you resume one of these tasks, check it: it can belong to a session other than the "
+                  "earlier one, or can already have been re-created and finished under another team. When it "
+                  "is the earlier session's and unfinished but `TaskList` does not show it, create it again.")
 
 
 def _now():
@@ -103,14 +107,20 @@ def _claimed_ids(context):
     return set(found.group(1).split(", ")) if found else set()
 
 
-def _named(context):
+def _named(context, own=True):
     """The parts of the claim's task list, one per folder. The request to check
-    the tasks follows the list, once and the same for all of them."""
-    found = re.search(r"in-progress tasks (.+?)\. Treat this as a resume\.(.*)", context)
+    the tasks follows the list, once and the same for all of them. The claim of
+    another session never calls that session "this session"."""
+    found = re.search(r"Work was in progress when (.+?) last ran: .*?in-progress tasks (.+?)\. "
+                      r"Treat this as a resume\.(.*)", context)
     if not found:
         return set()
-    assert found.group(2) == _CHECK
-    return set(found.group(1).split(" and "))
+    assert found.group(1) == ("this session" if own else "the earlier session")
+    assert found.group(3) == (_CHECK if own else _CHECK_EARLIER)
+    parts = found.group(2).split(" and ")
+    folders = [part.split(" in ")[1] for part in parts]
+    assert len(folders) == len(set(folders)), f"a folder is named twice: {parts}"
+    return set(parts)
 
 
 def _append(session_dir, event):
@@ -230,6 +240,29 @@ def test_the_first_prompt_also_surfaces_a_predecessors_work(tmp_path,
     assert len(_surfaced(own_dir)) == 1
 
 
+def test_the_first_prompt_reads_this_sessions_own_work_behind_an_empty_session(tmp_path, monkeypatch):
+    """This session ran, another one started after it and did nothing, and this
+    one resumes with its session dir removed in between. The block names the empty
+    session, whose recorded predecessor is this one."""
+    import bootstrap_prompt_gate
+    world = _world(tmp_path, monkeypatch, old_tasks=_DONE, journal=("session_end",))
+    own_dir = world.session_dir.parent / _STARTUP_SID
+    own_dir.mkdir(parents=True)
+    (world.session_dir / "session-journal.jsonl").unlink()
+    _append(world.session_dir, {"type": "session_start", "session_id": OLD_SID, "project_dir": "p",
+                                "source": "startup", "prev_session_dir": str(own_dir)})
+    _end(world.session_dir)
+    folder = f"session-{_STARTUP_SID[:8]}"
+    (world.tasks / folder).mkdir()
+    write_task(world.tasks / folder, {"id": "202", "status": "in_progress"})
+    monkeypatch.chdir(world.project_dir)
+    reset_context_module()
+    text = bootstrap_prompt_gate._record_unrecorded_lead(
+        {"session_id": _STARTUP_SID, "agent_type": "PACT:pact-orchestrator"}, str(own_dir))
+    reset_context_module()
+    assert _named(text) == {f"202 in `tasks/{folder}/`"}
+
+
 def test_a_resume_with_no_work_in_flight_surfaces_nothing(tmp_path,
                                                           monkeypatch):
     world = _world(tmp_path, monkeypatch, old_tasks=_DONE)
@@ -288,7 +321,7 @@ def test_the_folders_named_for_the_sessions_id_are_read(tmp_path, monkeypatch, o
     write_task(world.tasks / folder, {"id": "202", "status": "in_progress"})
     frame = (_frame(world, "resume") if own
              else _frame(world, "startup", session_id=_STARTUP_SID))
-    assert _named(_run(monkeypatch, world, frame)) == {f"202 in `tasks/{folder}/`"}
+    assert _named(_run(monkeypatch, world, frame), own) == {f"202 in `tasks/{folder}/`"}
 
 
 @pytest.mark.parametrize("cloud, live_lead, holding", [
@@ -360,7 +393,7 @@ def test_the_team_kept_through_a_clear_is_named_after_it(tmp_path, monkeypatch, 
         frame.update(source=source,
                      session_id=world.clear_sid if source == "resume" else _STARTUP_SID)
         context = run_hook(world, "session_init", frame)
-        assert _named(context) == {f"301 in `tasks/{NEW_TEAM}/`"}
+        assert _named(context, source == "resume") == {f"301 in `tasks/{NEW_TEAM}/`"}
 
 
 def test_a_startup_reads_the_team_whose_config_names_the_predecessor_as_lead(tmp_path, monkeypatch):
@@ -369,7 +402,7 @@ def test_a_startup_reads_the_team_whose_config_names_the_predecessor_as_lead(tmp
                         live_team=NEW_TEAM, live_lead_sid=OLD_SID,
                         live_tasks=[{"id": "301", "status": "in_progress"}])
     context = _run(monkeypatch, world, _frame(world, "startup", session_id=_STARTUP_SID))
-    assert _named(context) == {f"301 in `tasks/{NEW_TEAM}/`"}
+    assert _named(context, own=False) == {f"301 in `tasks/{NEW_TEAM}/`"}
 
 
 @pytest.mark.parametrize("event", [
@@ -418,7 +451,7 @@ def test_no_later_launch_loses_a_task_of_a_team_the_session_moved_to(tmp_path, m
 
     def launch(source, session_id=sid):
         context = run_hook(world, "session_init", _frame(world, source, session_id=session_id))
-        return _named(context)
+        return _named(context, source == "resume")
 
     launch("resume")
     seed_team(world.root, NEW_TEAM, lead_sid=NEW_SID, lead_cwd=str(world.project_dir),
@@ -448,7 +481,8 @@ def test_a_startup_never_reports_its_own_folders_as_the_predecessors(tmp_path, m
         write_task(world.tasks / folder, _IN_FLIGHT[0])
     context = _run(monkeypatch, world, _frame(world, "startup", session_id=_STARTUP_SID))
     assert f"in-progress tasks none in `tasks/{OLD_TEAM}/`. Treat this as a resume." in context
-    assert _CHECK not in context, "there is no task to check"
+    assert "Work was in progress when the earlier session last ran: " in context
+    assert "check it: " not in context, "there is no task to check"
 
 
 def test_a_refresh_claim_wins_over_work_in_flight(tmp_path, monkeypatch):
@@ -463,6 +497,37 @@ def test_a_refresh_claim_wins_over_work_in_flight(tmp_path, monkeypatch):
     context = _run(monkeypatch, world, _frame(world, "resume"))
     assert "the refreshed feature" in context
     assert _CLAIM not in context
+
+
+@pytest.mark.parametrize("claim", ["halt", "conflict", "no-task-list", "halt-and-no-folder"])
+@pytest.mark.parametrize("source", ["resume", "startup", "clear"])
+def test_a_refresh_claim_of_another_session_names_that_sessions_task_folders(
+        tmp_path, monkeypatch, source, claim):
+    """`TaskList` can leave out the earlier session's tasks, so an open HALT would
+    look resolved. The HALT task here is pending: a folder counts when it exists,
+    not when it holds in-progress tasks. When none exists, the recorded team's is
+    named. The session's own claim has no such note."""
+    halt = claim.startswith("halt")
+    present = {"halt": [OLD_TEAM, OLD_SID], "halt-and-no-folder": []}.get(claim, [OLD_TEAM])
+    refreshed = {"type": "session_refreshed", "ts": _now(), "consolidation_completed": True,
+                 "halt_active": halt, "halt_task_ids": ["7"]}
+    paused = {"type": "session_paused", "ts": "no-time", "pr_number": 5, "branch": "b",
+              "worktree_path": "/w", "consolidation_completed": True}
+    journal = ("task_metadata_snapshot", refreshed, *([paused] if claim == "conflict" else []), "session_end")
+    world = _world(tmp_path, monkeypatch, old_tasks=[{"id": "7", "status": "pending"}], journal=journal)
+    if OLD_SID in present:
+        (world.tasks / OLD_SID).mkdir()
+    if not present:
+        shutil.rmtree(world.tasks / OLD_TEAM)
+    monkeypatch.setattr("shared.session_resume._check_pr_state", lambda _: "OPEN")
+    own = source == "resume"
+    context = _run(monkeypatch, world, _frame(world, source, session_id=OLD_SID if own else _STARTUP_SID))
+    assert "Refreshed workstream detected" in context
+    assert ("HALT/algedonic" in context, "CONFLICT" in context) == (halt, claim == "conflict")
+    note = (" `TaskList` can leave out the earlier session's tasks: read the task files in "
+            + " and ".join(f"`tasks/{f}/`" for f in present or [OLD_TEAM]) + " too.")
+    assert context.count(note) == (0 if own or claim == "no-task-list" else 1)
+    assert ("can leave out" in context) is (note in context)
 
 
 def _startup_after(tmp_path, monkeypatch, prev_journal):
