@@ -917,13 +917,49 @@ _RUST_TEST_ATTR_WORD_RE = re.compile(r"\btest\b")
 
 
 def _has_rust_test_marker(lines) -> bool:
-    """True when any diff line carries a Rust test attribute marker."""
-    for line in lines:
-        if not isinstance(line, str):
-            continue
-        stripped = line.strip()
-        if stripped.startswith("#[") and _RUST_TEST_ATTR_WORD_RE.search(stripped):
-            return True
+    """True when diff lines carry a Rust test attribute marker.
+
+    Matches outer (`#[...]`) and inner (`#![...]`) attributes, including
+    attributes whose text spans consecutive lines through the closing `]`.
+    """
+    stripped_lines = [
+        line.strip() for line in lines if isinstance(line, str)
+    ]
+    index = 0
+    while index < len(stripped_lines):
+        line = stripped_lines[index]
+        pos = 0
+        while pos < len(line):
+            while pos < len(line) and line[pos].isspace():
+                pos += 1
+            inner = line.startswith("#![", pos)
+            if not inner and not line.startswith("#[", pos):
+                break
+            open_index = pos + (2 if inner else 1)
+            close_index = line.find("]", open_index + 1)
+            if close_index != -1:
+                if _RUST_TEST_ATTR_WORD_RE.search(
+                    line[pos : close_index + 1]
+                ):
+                    return True
+                pos = close_index + 1
+                continue
+            parts = [line[pos:]]
+            cursor = index + 1
+            while cursor < len(stripped_lines):
+                candidate = stripped_lines[cursor]
+                candidate_close = candidate.find("]")
+                if candidate_close != -1:
+                    parts.append(candidate[: candidate_close + 1])
+                    cursor += 1
+                    break
+                parts.append(candidate)
+                cursor += 1
+            if _RUST_TEST_ATTR_WORD_RE.search("\n".join(parts)):
+                return True
+            index = cursor - 1
+            break
+        index += 1
     return False
 
 
@@ -4972,17 +5008,21 @@ _COMMENT_ONLY_PREFIXES = ("#", "//", "/*", "*/", "*")
 def _block_comment_remainder(stripped: str) -> str:
     """Return code left after leading `/* ... */` or `*/` segments.
 
-    An unclosed `/*` leaves no code (comment-only). A leading `*/` is removed
-    once so a remainder after it can be checked for code.
+    An unclosed `/*` leaves no code (comment-only). Leading `*/` closers and
+    block-comment segments are stripped repeatedly so a line with no
+    remaining code is non-effective.
     """
-    while stripped.startswith("/*"):
-        close = stripped.find("*/", 2)
-        if close == -1:
-            return ""
-        stripped = stripped[close + 2 :].lstrip()
-    if stripped.startswith("*/"):
-        stripped = stripped[2:].strip()
-    return stripped
+    while True:
+        if stripped.startswith("/*"):
+            close = stripped.find("*/", 2)
+            if close == -1:
+                return ""
+            stripped = stripped[close + 2 :].lstrip()
+            continue
+        if stripped.startswith("*/"):
+            stripped = stripped[2:].strip()
+            continue
+        return stripped
 
 
 def _is_effective_line(line: str) -> bool:
@@ -13135,6 +13175,50 @@ def _pyproject_index_table_identity(value):
     )
 
 
+# Dependency keys whose effect is already carried by version/source
+# comparison; every other accepted inline key is recorded as a constraint token.
+_INLINE_DEP_HANDLED_KEYS = frozenset(
+    {
+        "version",
+        "path",
+        "git",
+        "url",
+        "branch",
+        "tag",
+        "rev",
+        "subdirectory",
+        "workspace",
+        "registry",
+        "source",
+    }
+)
+
+
+def _inline_constraint_scalar(value) -> str:
+    if isinstance(value, str):
+        return re.sub(r"\s+", " ", value.strip())
+    try:
+        return json.dumps(value, sort_keys=True, separators=(",", ":"))
+    except (TypeError, ValueError):
+        return repr(value)
+
+
+def _inline_constraint_tokens(spec: dict) -> list[str]:
+    tokens = []
+    for field in sorted(spec):
+        if field not in _INLINE_DEP_KEYS or field in _INLINE_DEP_HANDLED_KEYS:
+            continue
+        value = spec[field]
+        if field == "extras" and isinstance(value, list):
+            rendered = ",".join(
+                sorted(_inline_constraint_scalar(item) for item in value)
+            )
+        else:
+            rendered = _inline_constraint_scalar(value)
+        tokens.append(rendered)
+    return tokens
+
+
 def _parse_toml_content(text: str):
     text = _strip_manifest_bom(text)
     try:
@@ -13184,6 +13268,8 @@ def _parse_toml_content(text: str):
             else:
                 pairs.setdefault(dist_name, []).append(None)
                 pairs.record_source(dist_name, None, source)
+            for token in _inline_constraint_tokens(value):
+                pairs.record_marker(dist_name, token)
         else:
             bad = True
 
@@ -15026,6 +15112,7 @@ def cmd_end(ctx: Context, args):
     _require_lease_readonly(root, args.token, now)
     with _locked(root):
         state = _read_state_unlocked(root)
+        now = utcnow()
         lease = _lease_guard(state, args.token, now)
         run_id = lease.get("run_id")
         state["lease"] = None
@@ -15050,6 +15137,7 @@ def cmd_heartbeat(ctx: Context, args):
     _require_lease_readonly(root, args.token, now)
     with _locked(root):
         state = _read_state_unlocked(root)
+        now = utcnow()
         _lease_guard(state, args.token, now)
         _refresh_lease(state["lease"], now)
         _write_state_unlocked(root, state)
@@ -15462,6 +15550,7 @@ def cmd_job_end(ctx: Context, args):
     policy = ctx.policy() if args.outcome == "merge-ready" else None
     with _locked(root):
         state = _read_state_unlocked(root)
+        now = utcnow()
         _lease_guard(state, args.token, now)
         ledger = read_ledger(root)
         job = latest_jobs(ledger).get(args.job)
@@ -15953,6 +16042,7 @@ def cmd_park(ctx: Context, args):
     _require_lease_readonly(root, args.token, now)
     with _locked(root):
         state = _read_state_unlocked(root)
+        now = utcnow()
         _lease_guard(state, args.token, now)
         row = {
             "v": 1,

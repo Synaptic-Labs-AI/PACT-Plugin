@@ -52669,3 +52669,1184 @@ class TestRound81Independent:
             _content_facts("package.json", "{}", platform)
         )
         assert "unclassified" in classes, platform
+
+
+class TestRound82Remediation:
+    _content_facts = staticmethod(_content_facts)
+    TOKEN = "r82tok"
+    HEAD = "a" * 40
+    BASE = "b" * 40
+    POLICY_SHA = "p" * 40
+
+    class _Ctx:
+        def __init__(self, root, policy_fn=None):
+            self._root = root
+            self._policy_fn = policy_fn
+            self.repo = Path(".")
+
+        def state_root(self):
+            return self._root
+
+        def policy(self):
+            if self._policy_fn is not None:
+                return self._policy_fn()
+            return {"effective": _policy(), "policy_sha": "p" * 40}
+
+    def _classify(self, facts):
+        return auto_mode.classify_boundary(facts, _policy())
+
+    def _line_facts(self, path, added, deleted, *, status="M"):
+        return _facts(
+            files=[
+                _file(
+                    path,
+                    status=status,
+                    old_mode="100644",
+                    new_mode="000000" if status == "D" else "100644",
+                )
+            ],
+            paths=[path],
+            numstat={
+                path: {
+                    "added": len(added),
+                    "deleted": len(deleted),
+                    "binary": False,
+                }
+            },
+            added_lines={path: list(added)},
+            deleted_lines={path: list(deleted)},
+        )
+
+    def _args(self, *argv):
+        return auto_mode.build_parser().parse_args(list(argv))
+
+    def _state(self, base, name="state"):
+        root = base / name
+        t0 = datetime(2026, 1, 1, 0, 0, 0, tzinfo=timezone.utc)
+        with auto_mode._locked(root):
+            auto_mode._write_state_unlocked(
+                root,
+                {
+                    "schema_version": 1,
+                    "lease": {
+                        "token": self.TOKEN,
+                        "run_id": "r82run",
+                        "holder": "r82-holder",
+                        "started_at": auto_mode.iso_z(t0),
+                        "updated_at": auto_mode.iso_z(t0),
+                        "expires_at": auto_mode.iso_z(
+                            t0 + timedelta(seconds=auto_mode.LEASE_TTL_SECONDS)
+                        ),
+                    },
+                },
+            )
+        return root, t0
+
+    def _append_rows(self, root, *rows):
+        with auto_mode._locked(root):
+            for row in rows:
+                auto_mode._append_ledger_unlocked(root, row)
+
+    def _job_row(self, **overrides):
+        row = _job(
+            job_id="j1",
+            item_key="issue:1",
+            motion="bugs",
+            pr=5,
+            head_sha=self.HEAD,
+            base_sha=self.BASE,
+            stage="reviewed",
+        )
+        row.update(overrides)
+        return row
+
+    def _gate_row(self, **overrides):
+        row = _row(
+            "gate",
+            pr=5,
+            decision="allow",
+            head_sha=self.HEAD,
+            base_sha=self.BASE,
+            policy_sha=self.POLICY_SHA,
+            reasons=[],
+        )
+        row.update(overrides)
+        return row
+
+    def _advancing_lock(self, monkeypatch, clock, advance):
+        real_locked = auto_mode._locked
+
+        def fake_locked(root):
+            inner = real_locked(root)
+
+            class _Advancing:
+                def __enter__(self):
+                    entered = inner.__enter__()
+                    clock[0] += advance
+                    return entered
+
+                def __exit__(self, exc_type, exc, tb):
+                    return inner.__exit__(exc_type, exc, tb)
+
+            return _Advancing()
+
+        monkeypatch.setattr(auto_mode, "_locked", fake_locked)
+
+    # --- R82-1: Rust inner and multi-line attribute markers ---
+
+    def test_round82_rust_marker_inner_and_multiline_forms(self):
+        assert auto_mode._has_rust_test_marker(["#![cfg(test)]"]) is True
+        assert (
+            auto_mode._has_rust_test_marker(
+                ["#[cfg_attr(", "    test,", "    ignore", ")]"]
+            )
+            is True
+        )
+        assert auto_mode._has_rust_test_marker(["#[ignore] #[test]"]) is True
+        assert (
+            auto_mode._has_rust_test_marker(["#[ignore] fn test_x() {}"])
+            is False
+        )
+        for lines in (
+            ["#[ignore]"],
+            ["#[cfg(test_helper)]"],
+            ["// #[test]"],
+            ["fn test_x() {}"],
+            ["#[cfg_attr(", "    ignore,", "    deprecated", ")]"],
+        ):
+            assert auto_mode._has_rust_test_marker(lines) is False, lines
+
+    def test_round82_rust_inner_attribute_and_deleted_test_fns_fewer_tests(
+        self,
+    ):
+        path = "src/widget.rs"
+        facts = self._line_facts(
+            path,
+            added=["fn helper_one() {}", "fn helper_two() {}"],
+            deleted=[
+                "#![cfg(test)]",
+                "mod tests {",
+                "    #[test]",
+                "    fn test_old_one() {}",
+                "    #[test]",
+                "    fn test_old_two() {}",
+                "}",
+            ],
+        )
+        assert "fewer_tests" in self._classify(facts)
+
+    def test_round82_rust_multiline_attribute_deletion_fewer_tests(self):
+        path = "src/widget.rs"
+        facts = self._line_facts(
+            path,
+            added=["fn helper() {}"],
+            deleted=[
+                "#[cfg_attr(",
+                "    test,",
+                "    ignore",
+                ")]",
+                "fn old_one() {}",
+                "fn old_two() {}",
+            ],
+        )
+        assert "fewer_tests" in self._classify(facts)
+
+    def test_round82_rust_ignore_and_test_helper_markerless_clean(self):
+        path = "src/widget.rs"
+        facts = self._line_facts(
+            path,
+            added=["fn helper() {}"],
+            deleted=[
+                "#[ignore]",
+                "#[cfg(test_helper)]",
+                "fn old_one() {}",
+                "fn old_two() {}",
+                "fn old_three() {}",
+            ],
+        )
+        assert "fewer_tests" not in self._classify(facts)
+
+    # --- R82-2: Poetry inline constraint fields ---
+
+    def _poetry(self, fields):
+        return f"[tool.poetry.dependencies]\nrequests = {{ {fields} }}\n"
+
+    def test_round82_poetry_inline_marker_change_major(self):
+        old = self._poetry(
+            'version = "^2.31", markers = "python_version >= \'3.10\'"'
+        )
+        new = self._poetry(
+            'version = "^2.31", markers = "python_version >= \'3.11\'"'
+        )
+        classes = self._classify(
+            self._content_facts("services/api/pyproject.toml", old, new)
+        )
+        assert "major_updates" in classes
+        assert "unclassified" not in classes
+
+    def test_round82_poetry_inline_marker_added_and_removed_major(self):
+        bare = self._poetry('version = "^2.31"')
+        marked = self._poetry(
+            'version = "^2.31", markers = "python_version >= \'3.10\'"'
+        )
+        for old, new in ((bare, marked), (marked, bare)):
+            classes = self._classify(
+                self._content_facts(
+                    "services/api/pyproject.toml", old, new
+                )
+            )
+            assert "major_updates" in classes, (old, new)
+            assert "unclassified" not in classes, (old, new)
+
+    def test_round82_poetry_inline_python_change_major(self):
+        old = self._poetry('version = "^2.31", python = "^3.10"')
+        new = self._poetry('version = "^2.31", python = "^3.11"')
+        classes = self._classify(
+            self._content_facts("services/api/pyproject.toml", old, new)
+        )
+        assert "major_updates" in classes
+        assert "unclassified" not in classes
+
+    def test_round82_poetry_inline_platform_change_major(self):
+        old = self._poetry('version = "^2.31", platform = "linux"')
+        new = self._poetry('version = "^2.31", platform = "darwin"')
+        classes = self._classify(
+            self._content_facts("services/api/pyproject.toml", old, new)
+        )
+        assert "major_updates" in classes
+        assert "unclassified" not in classes
+
+    def test_round82_poetry_inline_extras_change_major_and_reorder_clean(self):
+        old = self._poetry(
+            'version = "^2.31", extras = ["socks", "security"]'
+        )
+        reordered = self._poetry(
+            'version = "^2.32", extras = ["security", "socks"]'
+        )
+        assert (
+            self._classify(
+                self._content_facts(
+                    "services/api/pyproject.toml", old, reordered
+                )
+            )
+            == []
+        )
+        changed = self._poetry('version = "^2.31", extras = ["socks"]')
+        classes = self._classify(
+            self._content_facts(
+                "services/api/pyproject.toml", old, changed
+            )
+        )
+        assert "major_updates" in classes
+        assert "unclassified" not in classes
+
+    def test_round82_poetry_inline_other_constraint_change_major(self):
+        old = self._poetry(
+            'version = "^2.31", allow-prereleases = false'
+        )
+        new = self._poetry('version = "^2.31", allow-prereleases = true')
+        classes = self._classify(
+            self._content_facts("services/api/pyproject.toml", old, new)
+        )
+        assert "major_updates" in classes
+        assert "unclassified" not in classes
+
+    def test_round82_poetry_inline_constraints_recorded_normalized(self):
+        text = self._poetry(
+            'version = "^2.31", extras = ["socks", "security"], '
+            'markers = "  python_version   >=   \'3.10\'  ", '
+            'python = "  ^3.10  ", allow-prereleases = true'
+        )
+        pairs, bad = auto_mode._parse_toml_content(text)
+        assert bad is False
+        assert pairs.markers["requests"] == {
+            "security,socks",
+            "python_version >= '3.10'",
+            "^3.10",
+            "true",
+        }
+
+    def test_round82_poetry_inline_version_bump_same_constraints_clean(self):
+        old = self._poetry(
+            'version = "^2.31", extras = ["socks"], '
+            'markers = "python_version >= \'3.10\'", python = "^3.10"'
+        )
+        new = self._poetry(
+            'version = "^2.32", extras = ["socks"], '
+            'markers = "python_version >= \'3.10\'", python = "^3.10"'
+        )
+        classes = self._classify(
+            self._content_facts("services/api/pyproject.toml", old, new)
+        )
+        assert classes == []
+
+    def test_round82_poetry_inline_constraint_whitespace_normalized_clean(self):
+        old = self._poetry(
+            'version = "^2.31", markers = "python_version >= \'3.10\'", '
+            'python = "^3.10"'
+        )
+        new = self._poetry(
+            'version = "^2.32", '
+            'markers = "  python_version   >=   \'3.10\'  ", '
+            'python = "  ^3.10  "'
+        )
+        classes = self._classify(
+            self._content_facts("services/api/pyproject.toml", old, new)
+        )
+        assert classes == []
+
+    def test_round82_pep621_requirement_list_behavior_unchanged(self):
+        old = (
+            '[project]\nname = "x"\n'
+            "dependencies = [\"alpha==1.2.3; python_version >= '3.10'\"]\n"
+        )
+        bumped = (
+            '[project]\nname = "x"\n'
+            "dependencies = [\"alpha==1.2.4; python_version >= '3.10'\"]\n"
+        )
+        assert (
+            self._classify(
+                self._content_facts(
+                    "services/api/pyproject.toml", old, bumped
+                )
+            )
+            == []
+        )
+        marker_changed = (
+            '[project]\nname = "x"\n'
+            "dependencies = [\"alpha==1.2.3; python_version >= '3.11'\"]\n"
+        )
+        assert "major_updates" in self._classify(
+            self._content_facts(
+                "services/api/pyproject.toml", old, marker_changed
+            )
+        )
+
+    # --- R82-3: fresh lease clock under lock ---
+
+    def test_round82_job_end_lease_expired_during_policy_fetch_denied(
+        self, tmp_path, monkeypatch
+    ):
+        root, t0 = self._state(tmp_path)
+        self._append_rows(root, self._job_row(), self._gate_row())
+        clock = [t0]
+        monkeypatch.setattr(auto_mode, "utcnow", lambda: clock[0])
+
+        def slow_policy():
+            clock[0] = t0 + timedelta(
+                seconds=auto_mode.LEASE_TTL_SECONDS + 30
+            )
+            return {"effective": _policy(), "policy_sha": self.POLICY_SHA}
+
+        ctx = self._Ctx(root, policy_fn=slow_policy)
+        with pytest.raises(auto_mode.DenyError) as excinfo:
+            auto_mode.cmd_job_end(
+                ctx,
+                self._args(
+                    "job-end",
+                    "--token",
+                    self.TOKEN,
+                    "--job",
+                    "j1",
+                    "--outcome",
+                    "merge-ready",
+                ),
+            )
+        assert excinfo.value.reasons == ["lease_lost"]
+        state = auto_mode._read_state_readonly(root)
+        assert state["lease"]["expires_at"] == auto_mode.iso_z(
+            t0 + timedelta(seconds=auto_mode.LEASE_TTL_SECONDS)
+        )
+        assert all(
+            row.get("event") != "job-end"
+            for row in auto_mode.read_ledger(root)
+        )
+
+    def test_round82_job_end_refresh_and_row_use_fresh_time(
+        self, tmp_path, monkeypatch
+    ):
+        root, t0 = self._state(tmp_path)
+        self._append_rows(root, self._job_row(), self._gate_row())
+        clock = [t0]
+        monkeypatch.setattr(auto_mode, "utcnow", lambda: clock[0])
+        fresh = t0 + timedelta(seconds=120)
+
+        def slow_policy():
+            clock[0] = fresh
+            return {"effective": _policy(), "policy_sha": self.POLICY_SHA}
+
+        ctx = self._Ctx(root, policy_fn=slow_policy)
+        payload, rc = auto_mode.cmd_job_end(
+            ctx,
+            self._args(
+                "job-end",
+                "--token",
+                self.TOKEN,
+                "--job",
+                "j1",
+                "--outcome",
+                "merge-ready",
+            ),
+        )
+        assert rc == 0
+        assert payload == {"job_id": "j1", "outcome": "merge-ready"}
+        state = auto_mode._read_state_readonly(root)
+        assert state["lease"]["expires_at"] == auto_mode.iso_z(
+            fresh + timedelta(seconds=auto_mode.LEASE_TTL_SECONDS)
+        )
+        rows = auto_mode.read_ledger(root)
+        job_end_rows = [
+            row for row in rows if row.get("event") == "job-end"
+        ]
+        assert job_end_rows[-1]["at"] == auto_mode.iso_z(fresh)
+
+    def test_round82_job_end_readonly_precheck_still_before_policy(
+        self, tmp_path, monkeypatch
+    ):
+        root, t0 = self._state(tmp_path)
+        self._append_rows(root, self._job_row(), self._gate_row())
+        clock = [
+            t0 + timedelta(seconds=auto_mode.LEASE_TTL_SECONDS + 1)
+        ]
+        monkeypatch.setattr(auto_mode, "utcnow", lambda: clock[0])
+        policy_calls = []
+
+        def policy_fn():
+            policy_calls.append(True)
+            return {"effective": _policy(), "policy_sha": self.POLICY_SHA}
+
+        ctx = self._Ctx(root, policy_fn=policy_fn)
+        with pytest.raises(auto_mode.DenyError) as excinfo:
+            auto_mode.cmd_job_end(
+                ctx,
+                self._args(
+                    "job-end",
+                    "--token",
+                    self.TOKEN,
+                    "--job",
+                    "j1",
+                    "--outcome",
+                    "merge-ready",
+                ),
+            )
+        assert excinfo.value.reasons == ["lease_lost"]
+        assert policy_calls == []
+
+    @pytest.mark.parametrize(
+        "cmd_name,argv",
+        [
+            ("cmd_end", ["end", "--token", "TOKEN"]),
+            ("cmd_heartbeat", ["heartbeat", "--token", "TOKEN"]),
+            (
+                "cmd_park",
+                [
+                    "park",
+                    "--token",
+                    "TOKEN",
+                    "--item",
+                    "issue:1",
+                    "--needs",
+                    "owner",
+                    "--tried",
+                    "x",
+                    "--recommendation",
+                    "y",
+                ],
+            ),
+        ],
+    )
+    def test_round82_commands_deny_lease_expiring_waiting_for_lock(
+        self, tmp_path, monkeypatch, cmd_name, argv
+    ):
+        root, t0 = self._state(tmp_path, name=cmd_name)
+        clock = [t0]
+        monkeypatch.setattr(auto_mode, "utcnow", lambda: clock[0])
+        self._advancing_lock(
+            monkeypatch,
+            clock,
+            timedelta(seconds=auto_mode.LEASE_TTL_SECONDS + 30),
+        )
+        ctx = self._Ctx(root)
+        args = self._args(
+            *[item.replace("TOKEN", self.TOKEN) for item in argv]
+        )
+        with pytest.raises(auto_mode.DenyError) as excinfo:
+            getattr(auto_mode, cmd_name)(ctx, args)
+        assert excinfo.value.reasons == ["lease_lost"]
+
+    @pytest.mark.parametrize(
+        "cmd_name,argv,event",
+        [
+            ("cmd_end", ["end", "--token", "TOKEN"], "run-end"),
+            ("cmd_heartbeat", ["heartbeat", "--token", "TOKEN"], None),
+            (
+                "cmd_park",
+                [
+                    "park",
+                    "--token",
+                    "TOKEN",
+                    "--item",
+                    "issue:1",
+                    "--needs",
+                    "owner",
+                    "--tried",
+                    "x",
+                    "--recommendation",
+                    "y",
+                ],
+                "park",
+            ),
+        ],
+    )
+    def test_round82_commands_use_fresh_under_lock_time_within_lease(
+        self, tmp_path, monkeypatch, cmd_name, argv, event
+    ):
+        root, t0 = self._state(tmp_path, name=cmd_name)
+        clock = [t0]
+        monkeypatch.setattr(auto_mode, "utcnow", lambda: clock[0])
+        advance = timedelta(seconds=60)
+        fresh = t0 + advance
+        self._advancing_lock(monkeypatch, clock, advance)
+        ctx = self._Ctx(root)
+        args = self._args(
+            *[item.replace("TOKEN", self.TOKEN) for item in argv]
+        )
+        payload, rc = getattr(auto_mode, cmd_name)(ctx, args)
+        assert rc == 0
+        state = auto_mode._read_state_readonly(root)
+        if cmd_name == "cmd_end":
+            assert state["lease"] is None
+        else:
+            assert state["lease"]["expires_at"] == auto_mode.iso_z(
+                fresh + timedelta(seconds=auto_mode.LEASE_TTL_SECONDS)
+            )
+        if cmd_name == "cmd_heartbeat":
+            assert payload == {
+                "expires_at": auto_mode.iso_z(
+                    fresh + timedelta(seconds=auto_mode.LEASE_TTL_SECONDS)
+                )
+            }
+        else:
+            rows = auto_mode.read_ledger(root)
+            matching = [row for row in rows if row.get("event") == event]
+            assert matching[-1]["at"] == auto_mode.iso_z(fresh)
+
+    # --- R82-4: stacked block-comment closers ---
+
+    def test_round82_block_comment_remainder_edge_lines(self):
+        assert auto_mode._is_effective_line("*/ /* c */") is False
+        assert auto_mode._is_effective_line("*/ */") is False
+        assert auto_mode._is_effective_line("*/ /* c */ code") is True
+        for line, expected in (
+            ("/* istanbul ignore next */ expect(a).toBe(1)", True),
+            ("*/ code()", True),
+            ("/* c */", False),
+            ("*/", False),
+            ("/* a */ /* b */", False),
+            ("/* open", False),
+            ("*/ // note", False),
+        ):
+            assert auto_mode._is_effective_line(line) is expected, line
+
+    def test_round82_stacked_block_comment_deletions_clean(self):
+        path = "src/panel.test.js"
+        facts = self._line_facts(
+            path,
+            added=["expect(panel.one()).toBe(1);"],
+            deleted=["*/ /* c */", "*/ */"],
+        )
+        assert "fewer_tests" not in self._classify(facts)
+
+
+class TestRound82Independent:
+    TOKEN = "r82indtok"
+    JOB = "job-r82-ind"
+    PR = 9
+    HEAD = "c" * 40
+    BASE = "d" * 40
+    POLICY_SHA = "e" * 40
+    RUN_ID = "run-r82-ind"
+    ITEM = "issue:9"
+    HOLDER = "ind-holder-9"
+
+    class _Ctx:
+        def __init__(self, root, policy_fn=None, policy_sha="e" * 40):
+            self._root = root
+            self._policy_fn = policy_fn
+            self._policy_sha = policy_sha
+            self.repo = Path(".")
+
+        def state_root(self):
+            return self._root
+
+        def policy(self):
+            if self._policy_fn is not None:
+                return self._policy_fn()
+            return {"effective": _policy(), "policy_sha": self._policy_sha}
+
+    def _classify(self, facts):
+        return auto_mode.classify_boundary(facts, _policy())
+
+    def _line_facts(self, path, added, deleted, *, status="M"):
+        return _facts(
+            files=[
+                _file(
+                    path,
+                    status=status,
+                    old_mode="100644",
+                    new_mode="000000" if status == "D" else "100644",
+                )
+            ],
+            paths=[path],
+            numstat={
+                path: {
+                    "added": len(added),
+                    "deleted": len(deleted),
+                    "binary": False,
+                }
+            },
+            added_lines={path: list(added)},
+            deleted_lines={path: list(deleted)},
+        )
+
+    def _poetry(self, fields):
+        return f"[tool.poetry.dependencies]\nhttpx = {{ {fields} }}\n"
+
+    def _args(self, *argv):
+        return auto_mode.build_parser().parse_args(list(argv))
+
+    def _state(self, base, name):
+        root = base / name
+        t0 = datetime(2026, 2, 2, 3, 4, 5, tzinfo=timezone.utc)
+        with auto_mode._locked(root):
+            auto_mode._write_state_unlocked(
+                root,
+                {
+                    "schema_version": 1,
+                    "lease": {
+                        "token": self.TOKEN,
+                        "run_id": self.RUN_ID,
+                        "holder": self.HOLDER,
+                        "started_at": auto_mode.iso_z(t0),
+                        "updated_at": auto_mode.iso_z(t0),
+                        "expires_at": auto_mode.iso_z(
+                            t0 + timedelta(seconds=auto_mode.LEASE_TTL_SECONDS)
+                        ),
+                    },
+                },
+            )
+        return root, t0
+
+    def _append_rows(self, root, *rows):
+        with auto_mode._locked(root):
+            for row in rows:
+                auto_mode._append_ledger_unlocked(root, row)
+
+    def _job_row(self, **overrides):
+        row = _job(
+            job_id=self.JOB,
+            item_key=self.ITEM,
+            motion="bugs",
+            run_id=self.RUN_ID,
+            pr=self.PR,
+            head_sha=self.HEAD,
+            base_sha=self.BASE,
+            stage="reviewed",
+        )
+        row.update(overrides)
+        return row
+
+    def _gate_row(self, **overrides):
+        row = _row(
+            "gate",
+            pr=self.PR,
+            decision="allow",
+            head_sha=self.HEAD,
+            base_sha=self.BASE,
+            policy_sha=self.POLICY_SHA,
+            reasons=[],
+        )
+        row.update(overrides)
+        return row
+
+    def _advancing_lock(self, monkeypatch, clock, advance):
+        real_locked = auto_mode._locked
+
+        def fake_locked(root):
+            inner = real_locked(root)
+
+            class _Advancing:
+                def __enter__(self):
+                    entered = inner.__enter__()
+                    clock[0] += advance
+                    return entered
+
+                def __exit__(self, exc_type, exc, tb):
+                    return inner.__exit__(exc_type, exc, tb)
+
+            return _Advancing()
+
+        monkeypatch.setattr(auto_mode, "_locked", fake_locked)
+
+    # --- R82-1: Rust attribute markers on non-test .rs paths ---
+
+    def test_round82_ind_rust_marker_forms(self):
+        assert auto_mode._has_rust_test_marker(["#![cfg(test)]"]) is True
+        assert (
+            auto_mode._has_rust_test_marker(["#![cfg(", "    test", ")]"])
+            is True
+        )
+        assert (
+            auto_mode._has_rust_test_marker(
+                ["#[cfg_attr(", "    test,", "    allow(dead_code)", ")]"]
+            )
+            is True
+        )
+        assert (
+            auto_mode._has_rust_test_marker(
+                ["#[tokio::test(", '    flavor = "multi_thread"', ")]"]
+            )
+            is True
+        )
+        assert (
+            auto_mode._has_rust_test_marker(
+                ["#[derive(Debug)] #[tokio::test] fn probe() {}"]
+            )
+            is True
+        )
+        for lines in (
+            ["#[ignore]"],
+            ["#[cfg(test_helper)]"],
+            ["#[rstest]"],
+            ['#[cfg(feature = "test_utils")]'],
+            ["// #[test]"],
+            ["#[ignore] fn test_probe() {}"],
+            ["#[cfg_attr(", "    ignore,", "    allow(dead_code)", ")]"],
+        ):
+            assert auto_mode._has_rust_test_marker(lines) is False, lines
+
+    def test_round82_ind_rust_inner_attribute_only_marker_fewer_tests(self):
+        path = "pkg/engine/report.rs"
+        facts = self._line_facts(
+            path,
+            added=["fn helper_alpha() {}"],
+            deleted=[
+                "#![cfg(test)]",
+                "fn checks_one() {}",
+                "fn checks_two() {}",
+            ],
+        )
+        assert "fewer_tests" in self._classify(facts)
+
+    def test_round82_ind_rust_multiline_attribute_deletion_fewer_tests(self):
+        path = "pkg/engine/report.rs"
+        facts = self._line_facts(
+            path,
+            added=["fn helper_beta() {}"],
+            deleted=[
+                "#[cfg_attr(",
+                "    test,",
+                "    allow(dead_code)",
+                ")]",
+                "fn checks_alpha() {}",
+                "fn checks_beta() {}",
+            ],
+        )
+        assert "fewer_tests" in self._classify(facts)
+
+    def test_round82_ind_rust_markerless_deletions_clean_controls(self):
+        for path in ("pkg/engine/report.rs", "src/parser.rs"):
+            facts = self._line_facts(
+                path,
+                added=["fn helper_gamma() {}"],
+                deleted=[
+                    "#[ignore]",
+                    "#[rstest]",
+                    "fn checks_gamma() {}",
+                    "fn checks_delta() {}",
+                ],
+            )
+            classes = self._classify(facts)
+            assert "fewer_tests" not in classes, path
+            assert "unclassified" not in classes, path
+
+    def test_round82_ind_rust_non_test_path_without_marker_skipped(self):
+        path = "pkg/engine/plain.rs"
+        facts = self._line_facts(
+            path,
+            added=["fn helper_one() {}"],
+            deleted=[
+                "fn old_alpha() {}",
+                "fn old_beta() {}",
+                "fn old_gamma() {}",
+            ],
+        )
+        classes = self._classify(facts)
+        assert "fewer_tests" not in classes
+        assert "unclassified" not in classes
+
+    def test_round82_ind_rust_tests_dir_path_still_evaluated(self):
+        path = "tests/sinks.rs"
+        facts = self._line_facts(
+            path,
+            added=["fn helper_one() {}"],
+            deleted=[
+                "fn check_alpha() {}",
+                "fn check_beta() {}",
+                "fn check_gamma() {}",
+            ],
+        )
+        assert "fewer_tests" in self._classify(facts)
+
+    # --- R82-2: Poetry inline constraint tokens and PEP 621 markers ---
+
+    def test_round82_ind_poetry_markers_only_change_major(self):
+        old = self._poetry(
+            'version = "^0.27", markers = "python_version < \'3.12\'"'
+        )
+        new = self._poetry(
+            'version = "^0.27", markers = "python_version <= \'3.11\'"'
+        )
+        classes = self._classify(
+            _content_facts("services/api/pyproject.toml", old, new)
+        )
+        assert "major_updates" in classes
+        assert "unclassified" not in classes
+
+    def test_round82_ind_poetry_python_only_change_major(self):
+        old = self._poetry('version = "^0.27", python = ">=3.9,<4.0"')
+        new = self._poetry('version = "^0.27", python = ">=3.10,<4.0"')
+        classes = self._classify(
+            _content_facts("services/api/pyproject.toml", old, new)
+        )
+        assert "major_updates" in classes
+        assert "unclassified" not in classes
+
+    def test_round82_ind_poetry_extras_only_change_major(self):
+        old = self._poetry(
+            'version = "^0.27", extras = ["http2", "brotli"]'
+        )
+        new = self._poetry('version = "^0.27", extras = ["http2"]')
+        classes = self._classify(
+            _content_facts("services/api/pyproject.toml", old, new)
+        )
+        assert "major_updates" in classes
+        assert "unclassified" not in classes
+
+    def test_round82_ind_poetry_extras_reorder_and_version_bump_clean(self):
+        old = self._poetry(
+            'version = "^0.27", extras = ["http2", "brotli"]'
+        )
+        new = self._poetry(
+            'version = "^0.28", extras = ["brotli", "http2"]'
+        )
+        assert (
+            self._classify(
+                _content_facts("services/api/pyproject.toml", old, new)
+            )
+            == []
+        )
+
+    def test_round82_ind_poetry_version_bump_same_constraints_clean(self):
+        old = self._poetry(
+            'version = "^0.27", extras = ["http2"], '
+            'markers = "python_version < \'3.12\'", python = ">=3.9,<4.0"'
+        )
+        new = self._poetry(
+            'version = "^0.28", extras = ["http2"], '
+            'markers = "python_version < \'3.12\'", python = ">=3.9,<4.0"'
+        )
+        assert (
+            self._classify(
+                _content_facts("services/api/pyproject.toml", old, new)
+            )
+            == []
+        )
+
+    def test_round82_ind_poetry_constraint_whitespace_normalized_clean(self):
+        old = self._poetry(
+            'version = "^0.27", markers = "python_version < \'3.12\'", '
+            'python = ">=3.9,<4.0"'
+        )
+        new = self._poetry(
+            'version = "^0.28", '
+            'markers = "  python_version   <   \'3.12\'  ", '
+            'python = "  >=3.9,<4.0  "'
+        )
+        assert (
+            self._classify(
+                _content_facts("services/api/pyproject.toml", old, new)
+            )
+            == []
+        )
+
+    def test_round82_ind_poetry_constraint_tokens_recorded_normalized(self):
+        text = self._poetry(
+            'version = "^0.27", extras = ["brotli", "http2"], '
+            'markers = "  python_version   <   \'3.12\'  ", '
+            'python = "  >=3.9,<4.0  ", allow-prereleases = true'
+        )
+        pairs, bad = auto_mode._parse_toml_content(text)
+        assert bad is False
+        assert pairs.markers["httpx"] == {
+            "brotli,http2",
+            "python_version < '3.12'",
+            ">=3.9,<4.0",
+            "true",
+        }
+
+    def test_round82_ind_pep621_marker_list_behavior_unchanged(self):
+        old = (
+            '[project]\nname = "worker"\n'
+            "dependencies = [\"zope.interface==6.1; sys_platform == 'linux'\"]\n"
+        )
+        bumped = (
+            '[project]\nname = "worker"\n'
+            "dependencies = [\"zope.interface==6.2; sys_platform == 'linux'\"]\n"
+        )
+        assert (
+            self._classify(
+                _content_facts("services/api/pyproject.toml", old, bumped)
+            )
+            == []
+        )
+        marker_changed = (
+            '[project]\nname = "worker"\n'
+            "dependencies = [\"zope.interface==6.1; sys_platform == 'darwin'\"]\n"
+        )
+        classes = self._classify(
+            _content_facts(
+                "services/api/pyproject.toml", old, marker_changed
+            )
+        )
+        assert "major_updates" in classes
+        assert "unclassified" not in classes
+
+    # --- R82-3: lease clock read under the lock ---
+
+    def test_round82_ind_job_end_lease_expires_during_policy_fetch_denied(
+        self, tmp_path, monkeypatch
+    ):
+        root, t0 = self._state(tmp_path, "job-end-expired")
+        self._append_rows(root, self._job_row(), self._gate_row())
+        clock = [t0]
+        monkeypatch.setattr(auto_mode, "utcnow", lambda: clock[0])
+        original_expires = auto_mode.iso_z(
+            t0 + timedelta(seconds=auto_mode.LEASE_TTL_SECONDS)
+        )
+
+        def slow_policy():
+            clock[0] = t0 + timedelta(
+                seconds=auto_mode.LEASE_TTL_SECONDS + 45
+            )
+            return {"effective": _policy(), "policy_sha": self.POLICY_SHA}
+
+        ctx = self._Ctx(root, policy_fn=slow_policy)
+        with pytest.raises(auto_mode.DenyError) as excinfo:
+            auto_mode.cmd_job_end(
+                ctx,
+                self._args(
+                    "job-end",
+                    "--token",
+                    self.TOKEN,
+                    "--job",
+                    self.JOB,
+                    "--outcome",
+                    "merge-ready",
+                ),
+            )
+        assert excinfo.value.reasons == ["lease_lost"]
+        state = auto_mode._read_state_readonly(root)
+        assert state["lease"]["expires_at"] == original_expires
+        assert all(
+            row.get("event") != "job-end"
+            for row in auto_mode.read_ledger(root)
+        )
+
+    def test_round82_ind_job_end_uses_fresh_under_lock_time(
+        self, tmp_path, monkeypatch
+    ):
+        root, t0 = self._state(tmp_path, "job-end-fresh")
+        self._append_rows(root, self._job_row(), self._gate_row())
+        clock = [t0]
+        monkeypatch.setattr(auto_mode, "utcnow", lambda: clock[0])
+        fresh = t0 + timedelta(seconds=180)
+
+        def slow_policy():
+            clock[0] = fresh
+            return {"effective": _policy(), "policy_sha": self.POLICY_SHA}
+
+        ctx = self._Ctx(root, policy_fn=slow_policy)
+        payload, rc = auto_mode.cmd_job_end(
+            ctx,
+            self._args(
+                "job-end",
+                "--token",
+                self.TOKEN,
+                "--job",
+                self.JOB,
+                "--outcome",
+                "merge-ready",
+            ),
+        )
+        assert rc == 0
+        assert payload == {"job_id": self.JOB, "outcome": "merge-ready"}
+        state = auto_mode._read_state_readonly(root)
+        assert state["lease"]["expires_at"] == auto_mode.iso_z(
+            fresh + timedelta(seconds=auto_mode.LEASE_TTL_SECONDS)
+        )
+        assert state["lease"]["updated_at"] == auto_mode.iso_z(fresh)
+        job_end_rows = [
+            row
+            for row in auto_mode.read_ledger(root)
+            if row.get("event") == "job-end"
+        ]
+        assert job_end_rows[-1]["at"] == auto_mode.iso_z(fresh)
+
+    def test_round82_ind_heartbeat_lease_expires_during_lock_wait_denied(
+        self, tmp_path, monkeypatch
+    ):
+        root, t0 = self._state(tmp_path, "heartbeat-expired")
+        clock = [t0]
+        monkeypatch.setattr(auto_mode, "utcnow", lambda: clock[0])
+        self._advancing_lock(
+            monkeypatch,
+            clock,
+            timedelta(seconds=auto_mode.LEASE_TTL_SECONDS + 90),
+        )
+        ctx = self._Ctx(root)
+        with pytest.raises(auto_mode.DenyError) as excinfo:
+            auto_mode.cmd_heartbeat(
+                ctx, self._args("heartbeat", "--token", self.TOKEN)
+            )
+        assert excinfo.value.reasons == ["lease_lost"]
+        state = auto_mode._read_state_readonly(root)
+        assert state["lease"]["expires_at"] == auto_mode.iso_z(
+            t0 + timedelta(seconds=auto_mode.LEASE_TTL_SECONDS)
+        )
+
+    def test_round82_ind_heartbeat_refresh_expiry_from_fresh_time(
+        self, tmp_path, monkeypatch
+    ):
+        root, t0 = self._state(tmp_path, "heartbeat-fresh")
+        clock = [t0]
+        monkeypatch.setattr(auto_mode, "utcnow", lambda: clock[0])
+        self._advancing_lock(monkeypatch, clock, timedelta(seconds=75))
+        fresh = t0 + timedelta(seconds=75)
+        ctx = self._Ctx(root)
+        payload, rc = auto_mode.cmd_heartbeat(
+            ctx, self._args("heartbeat", "--token", self.TOKEN)
+        )
+        assert rc == 0
+        expected = auto_mode.iso_z(
+            fresh + timedelta(seconds=auto_mode.LEASE_TTL_SECONDS)
+        )
+        assert payload == {"expires_at": expected}
+        state = auto_mode._read_state_readonly(root)
+        assert state["lease"]["expires_at"] == expected
+        assert state["lease"]["updated_at"] == auto_mode.iso_z(fresh)
+
+    def test_round82_ind_park_row_and_refresh_use_fresh_time(
+        self, tmp_path, monkeypatch
+    ):
+        root, t0 = self._state(tmp_path, "park-fresh")
+        clock = [t0]
+        monkeypatch.setattr(auto_mode, "utcnow", lambda: clock[0])
+        self._advancing_lock(monkeypatch, clock, timedelta(seconds=45))
+        fresh = t0 + timedelta(seconds=45)
+        ctx = self._Ctx(root)
+        payload, rc = auto_mode.cmd_park(
+            ctx,
+            self._args(
+                "park",
+                "--token",
+                self.TOKEN,
+                "--item",
+                self.ITEM,
+                "--needs",
+                "owner",
+                "--tried",
+                "one",
+                "--recommendation",
+                "two",
+            ),
+        )
+        assert rc == 0
+        assert payload == {
+            "parked": True,
+            "item_key": self.ITEM,
+            "needs": "owner",
+        }
+        state = auto_mode._read_state_readonly(root)
+        assert state["lease"]["expires_at"] == auto_mode.iso_z(
+            fresh + timedelta(seconds=auto_mode.LEASE_TTL_SECONDS)
+        )
+        assert state["lease"]["updated_at"] == auto_mode.iso_z(fresh)
+        park_rows = [
+            row
+            for row in auto_mode.read_ledger(root)
+            if row.get("event") == "park"
+        ]
+        assert park_rows[-1]["at"] == auto_mode.iso_z(fresh)
+
+    def test_round82_ind_end_row_uses_fresh_under_lock_time(
+        self, tmp_path, monkeypatch
+    ):
+        root, t0 = self._state(tmp_path, "end-fresh")
+        clock = [t0]
+        monkeypatch.setattr(auto_mode, "utcnow", lambda: clock[0])
+        self._advancing_lock(monkeypatch, clock, timedelta(seconds=90))
+        fresh = t0 + timedelta(seconds=90)
+        ctx = self._Ctx(root)
+        payload, rc = auto_mode.cmd_end(
+            ctx, self._args("end", "--token", self.TOKEN)
+        )
+        assert rc == 0
+        assert payload == {"released": True}
+        state = auto_mode._read_state_readonly(root)
+        assert state["lease"] is None
+        run_end_rows = [
+            row
+            for row in auto_mode.read_ledger(root)
+            if row.get("event") == "run-end"
+        ]
+        assert run_end_rows[-1]["at"] == auto_mode.iso_z(fresh)
+        assert run_end_rows[-1]["run_id"] == self.RUN_ID
+
+    # --- R82-4: stacked block-comment closers ---
+
+    def test_round82_ind_block_comment_remainder_matrix(self):
+        assert auto_mode._is_effective_line("*/ /* note */") is False
+        assert auto_mode._is_effective_line("*/ */") is False
+        assert auto_mode._is_effective_line("*/ /* a */ /* b */") is False
+        assert auto_mode._is_effective_line("*/ /* note */ return 1;") is True
+        assert auto_mode._is_effective_line("*/ */ code()") is True
+        assert auto_mode._is_effective_line("/* lead */ */") is False
+        for line, expected in (
+            ("/* lead */ expect(x).toBe(1)", True),
+            ("/* open", False),
+            ("*/ // note", False),
+            ("/* alpha */ /* beta */", False),
+        ):
+            assert auto_mode._is_effective_line(line) is expected, line
+
+    def test_round82_ind_stacked_comment_deletions_clean(self):
+        path = "src/grid.test.ts"
+        facts = self._line_facts(
+            path,
+            added=["expect(grid.sum()).toBe(6);"],
+            deleted=["*/ /* note */", "*/ */", "*/ /* a */ /* b */"],
+        )
+        assert "fewer_tests" not in self._classify(facts)
+
+    def test_round82_ind_code_after_stacked_comment_deletion_fewer_tests(self):
+        path = "src/grid.test.ts"
+        facts = self._line_facts(
+            path,
+            added=["const grid = build();"],
+            deleted=[
+                "*/ /* note */ expect(grid.sum()).toBe(6);",
+                "expect(grid.sum()).toBe(7);",
+            ],
+        )
+        assert "fewer_tests" in self._classify(facts)
