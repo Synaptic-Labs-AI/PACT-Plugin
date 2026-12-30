@@ -432,7 +432,8 @@ _SECRET_PATTERNS = (
     re.compile(r"-----BEGIN [A-Z ]{0,128}PRIVATE KEY-----"),
     re.compile(
         r"(?i)(?:api[_-]?key|secret|password|access[_-]?token|access[_-]?key|private[_-]?key)\w{0,64}[\"']?\s{0,64}[:=]\s{0,64}"
-        r"(?:[\"'][^\"']{8,1024}[\"']|"
+        r'(?:"(?:[^"\\]|\\.){8,1024}"|'
+        r"'(?:[^'\\]|\\.){8,1024}'|"
         r"(?!(?:[A-Za-z_][A-Za-z0-9_]{0,64}\.){0,64}[A-Za-z_][A-Za-z0-9_]{0,64}\s{0,64}[\(\[{])"
         r"(?=[A-Za-z0-9_+/=.!@#$%^&*~?|:\-]{0,1024}[0-9+/=!@#$%^&*~?|:\-])"
         r"[A-Za-z0-9_+/=.!@#$%^&*~?|:\-]{12,1024})"
@@ -446,7 +447,7 @@ _SECRET_PATTERNS = (
         r"CREDENTIALS(?!X)|CREDENTIAL(?!S|X)|"
         r"PASSWORD(?!LESS|ED|ING)|PASSWD|"
         r"SECRETS(?!AUCE)|SECRET(?!SAUCE|AR|ION|IVE|ED|ING|LY)|"
-        r"TOKENS|TOKEN(?!I)|"
+        r"TOKENS|TOKEN(?!IZ|ISM)|"
         r"PASSPHRASE|"
         r"(?:"
         r"(?<![A-Z])(?:KEYS|KEY)(?![A-Z])"
@@ -454,7 +455,7 @@ _SECRET_PATTERNS = (
         r"(?<=[A-Z])(?<!MON)(?<!DON)(?<!TUR)(?<!HOC)(?<!JOC)"
         r"(?<!WHIS)(?<!TURN)(?<!HOT)(?<!LOW)(?<!PASS)(?<!SORT)"
         r"(?<!PRIMARY)(?<!FOREIGN)(?<!PUBLIC)(?<!SUPER)(?<!UNIQUE)"
-        r"(?:KEYS|KEY(?!ID))"
+        r"(?:KEYS|KEY(?!RING|ID))"
         r")"
         r")[A-Z0-9_]*?[\"']?\s{0,64}[:=]"
         r"|"
@@ -463,7 +464,8 @@ _SECRET_PATTERNS = (
         r"))"
         r"[A-Z][A-Z0-9_]{0,64}[\"']?\s{0,64}[:=]\s{0,64}"
         r"(?:"
-        r"[\"'][^\"']{8,1024}[\"']|"
+        r'"(?:[^"\\]|\\.){8,1024}"|'
+        r"'(?:[^'\\]|\\.){8,1024}'|"
         r"(?!(?:[A-Za-z_][A-Za-z0-9_]{0,64}\.){0,64}[A-Za-z_][A-Za-z0-9_]{0,64}\s{0,64}[\(\[{])"
         r"(?:"
         r"[A-Za-z]{12,1024}(?![A-Za-z0-9_])|"
@@ -1053,7 +1055,7 @@ def _rust_raw_string_close(line: str, quote_pos: int, hashes: int):
     return index
 
 
-def _rust_scan_brackets(lines, *, skip_char_literals):
+def _rust_scan_brackets(lines, *, skip_char_literals, state=None):
     """Tokenize bracket and attribute positions from Rust source lines."""
     tokens = []
     candidates = []
@@ -1134,6 +1136,9 @@ def _rust_scan_brackets(lines, *, skip_char_literals):
         if raw_hashes is None:
             in_string = False
         line_index += 1
+    if state is not None:
+        state["unclosed_block_comment"] = block_depth > 0
+        state["unclosed_raw_string"] = raw_hashes is not None
     return tokens, candidates, candidate_token_indices
 
 
@@ -1305,6 +1310,123 @@ def _has_rust_test_marker(lines) -> bool:
             return True
         after = (end_line, closer_col + 1)
     return False
+
+
+def _rust_bracket_pairs(tokens):
+    """Match bracket tokens strictly and report mismatched or unclosed ones."""
+    openers = "([{"
+    closers = {")": "(", "]": "[", "}": "{"}
+    stack = []
+    pairs = {}
+    for line_index, col, ch in tokens:
+        if ch in openers:
+            stack.append((line_index, col, ch))
+            continue
+        opener = closers.get(ch)
+        if opener is None:
+            continue
+        if not stack or stack[-1][2] != opener:
+            return {}, True
+        open_line, open_col, _ = stack.pop()
+        pairs[(open_line, open_col)] = (line_index, col)
+    if stack:
+        return {}, True
+    return pairs, False
+
+
+def _rust_test_scope_lines(lines):
+    """Return (scope line indexes, malformed) for Rust lines in test scope.
+
+    Test scope covers attributed items whose attribute text carries the word
+    `test` (for example `#[test] fn ...` or `#[cfg(test)] mod ...`), plus
+    inner `#![...test...]` attributes applied to the enclosing block or file.
+    Malformed bracket/comment/raw-string structure returns `(set(), True)`.
+    """
+    if any(not isinstance(line, str) for line in lines):
+        return set(), True
+    stripped = [line.strip() for line in lines]
+    state = {}
+    tokens, _, _ = _rust_scan_brackets(
+        stripped, skip_char_literals=True, state=state
+    )
+    pairs, malformed = _rust_bracket_pairs(tokens)
+    if (
+        malformed
+        or state.get("unclosed_block_comment")
+        or state.get("unclosed_raw_string")
+    ):
+        return set(), True
+    matches, candidates = _rust_bracket_matches(stripped)
+    scope_lines = set()
+    for line_index, start_col, open_len in candidates:
+        bracket_pos = start_col + open_len - 1
+        end_pos = matches.get((line_index, bracket_pos))
+        if end_pos is None:
+            continue
+        end_line, closer_col = end_pos
+        attr_text = _rust_attribute_code(
+            stripped,
+            line_index,
+            start_col,
+            start_col + open_len,
+            end_line,
+            closer_col + 1,
+        )
+        if not _RUST_TEST_ATTR_WORD_RE.search(attr_text):
+            continue
+        if open_len == 3:
+            containing = [
+                (open_pos, close_pos)
+                for open_pos, close_pos in pairs.items()
+                if open_pos <= (line_index, start_col) <= close_pos
+            ]
+            if containing:
+                _, close_pos = max(containing, key=lambda item: item[0])
+                scope_end = close_pos[0]
+            else:
+                scope_end = len(stripped) - 1
+            scope_lines.update(range(line_index, scope_end + 1))
+            continue
+        attr_end = (end_line, closer_col)
+        body_open = None
+        for token_line, token_col, ch in tokens:
+            if (token_line, token_col) <= attr_end:
+                continue
+            if ch == "{":
+                body_open = (token_line, token_col)
+                break
+            if ch in (";", "}"):
+                break
+        if body_open is None:
+            continue
+        body_close = pairs.get(body_open)
+        if body_close is None:
+            return set(), True
+        scope_lines.update(range(line_index, body_close[0] + 1))
+    return scope_lines, False
+
+
+def _rust_scope_effective_line_counts(lines, scope_lines):
+    counts = {}
+    for line_index in scope_lines:
+        if 0 <= line_index < len(lines):
+            line = lines[line_index]
+            if _is_effective_line(line):
+                counts[line] = counts.get(line, 0) + 1
+    return counts
+
+
+def _rust_count_lines_in_scope(lines, scope_counts):
+    remaining = dict(scope_counts)
+    count = 0
+    for line in lines:
+        if not _is_effective_line(line):
+            continue
+        available = remaining.get(line, 0)
+        if available:
+            remaining[line] = available - 1
+            count += 1
+    return count
 
 
 def _is_release_path(path: str) -> bool:
@@ -5554,12 +5676,18 @@ def _parse_manifest_line(line: str, kind: str):
 
 
 # Comment-only prefixes for the test languages TEST_PATH_GLOBS recognizes:
-# Python '#', plus '//', '/*', '*/' and '*' block-comment lines for JS/TS,
-# Go, Java, Ruby, C# and PHP. A '*'-leading line is treated as a block-comment
-# continuation for every path: without block-comment state a Go pointer line
-# ('*p = x'), a Ruby splat or Python '**kwargs' cannot be told apart from a
-# continuation line, so the prefix excludes them.
-_COMMENT_ONLY_PREFIXES = ("#", "//", "/*", "*/", "*")
+# Python '#', plus '//', '/*' and '*/' block-comment lines for JS/TS, Go,
+# Java, Ruby, C# and PHP. A leading '*' line counts as a comment continuation
+# only when it is '*' alone or '*' followed by whitespace (or a '*/' closer);
+# pointer dereferences such as '*ptr = value;' stay effective.
+_COMMENT_ONLY_PREFIXES = ("#", "//", "/*", "*/")
+
+
+def _leading_star_comment_only(stripped: str) -> bool:
+    """True when a leading-* line is a block-comment continuation."""
+    return stripped == "*" or (
+        stripped.startswith("*") and stripped[1:2].isspace()
+    )
 
 
 def _block_comment_remainder(stripped: str) -> str:
@@ -5595,9 +5723,10 @@ def _block_comment_remainder(stripped: str) -> str:
 def _is_effective_line(line: str) -> bool:
     """Count a diff line toward the fewer_tests guard unless it is non-effective.
 
-    Blank, comment-only (`#`, `//`, `/*`, `*/`, `*` block-comment
-    continuation) and import-only lines are non-effective. A `/*` or `*/`
-    leading comment is comment-only only when no code remains after it.
+    Blank, comment-only (`#`, `//`, `/*`, `*/`, or a `*` block-comment
+    continuation: `*` alone or followed by whitespace) and import-only lines
+    are non-effective. A `/*` or `*/` leading comment is comment-only only
+    when no code remains after it.
     """
     stripped = line.strip()
     if not stripped:
@@ -5606,12 +5735,16 @@ def _is_effective_line(line: str) -> bool:
         remainder = _block_comment_remainder(stripped)
         if not remainder:
             return False
-        if remainder.startswith(("#", "//", "*")):
+        if remainder.startswith(("#", "//")):
+            return False
+        if _leading_star_comment_only(remainder):
             return False
         if _IMPORT_LINE_RE.match(remainder):
             return False
         return True
     if stripped.startswith(_COMMENT_ONLY_PREFIXES):
+        return False
+    if _leading_star_comment_only(stripped):
         return False
     if _IMPORT_LINE_RE.match(stripped):
         return False
@@ -15177,6 +15310,17 @@ _LOCKFILE_MANIFEST_KINDS = frozenset(
 _UV_NON_REGISTRY_SOURCE_KEYS = frozenset({"git", "url", "path", "workspace"})
 
 
+def _is_http_index_url(url) -> bool:
+    """True when a Pipfile [[source]] URL is an http(s) index URL."""
+    if not isinstance(url, str):
+        return False
+    try:
+        parsed = urlsplit(url.strip())
+    except ValueError:
+        return False
+    return parsed.scheme.lower() in ("http", "https") and bool(parsed.netloc)
+
+
 def _is_registry_index_source(source, kind: str) -> bool:
     """True when a provenance source identity is a registry index source."""
     if not isinstance(source, str):
@@ -15192,8 +15336,7 @@ def _is_registry_index_source(source, kind: str) -> bool:
                 and not (set(entry) - _PIPFILE_SOURCE_TABLE_KEYS)
                 and isinstance(entry.get("name"), str)
                 and bool(entry["name"].strip())
-                and isinstance(entry.get("url"), str)
-                and bool(entry["url"].strip())
+                and _is_http_index_url(entry.get("url"))
                 for entry in parsed
             )
         return (
@@ -15455,6 +15598,57 @@ def classify_boundary(diff_facts: dict, policy: dict) -> list[str]:
                     or _has_rust_test_marker(path_deleted)
                 )
             if not marker_found:
+                if not path_deleted:
+                    continue
+                contents = diff_facts.get("manifest_contents")
+                entry = (
+                    contents.get(path)
+                    if isinstance(contents, dict)
+                    else None
+                )
+                if not isinstance(entry, dict):
+                    continue
+                if entry.get("old_error") or entry.get("new_error"):
+                    continue
+                old_text = entry.get("old")
+                new_text = entry.get("new")
+                if old_text is None or (
+                    new_text is None and file_status.get(path) != "D"
+                ):
+                    continue
+                if not isinstance(old_text, str) or (
+                    new_text is not None and not isinstance(new_text, str)
+                ):
+                    matched["unclassified"] = True
+                    continue
+                old_lines = old_text.splitlines()
+                old_scope, old_malformed = _rust_test_scope_lines(old_lines)
+                if old_malformed:
+                    matched["unclassified"] = True
+                    continue
+                if new_text is not None:
+                    new_lines = new_text.splitlines()
+                    new_scope, new_malformed = _rust_test_scope_lines(new_lines)
+                    if new_malformed:
+                        matched["unclassified"] = True
+                        continue
+                else:
+                    new_lines = []
+                    new_scope = set()
+                old_counts = _rust_scope_effective_line_counts(
+                    old_lines, old_scope
+                )
+                new_counts = _rust_scope_effective_line_counts(
+                    new_lines, new_scope
+                )
+                deleted_test_effective = _rust_count_lines_in_scope(
+                    path_deleted, old_counts
+                )
+                added_test_effective = _rust_count_lines_in_scope(
+                    path_added, new_counts
+                )
+                if deleted_test_effective > added_test_effective:
+                    matched["fewer_tests"] = True
                 continue
         if file_status.get(path) == "D":
             matched["fewer_tests"] = True
@@ -16055,7 +16249,17 @@ def _collect_diff_facts(repo: Path, merge_bases, head_sha: str) -> dict:
     if diff_error is None:
         for entry in files:
             path = entry.get("path")
-            if not isinstance(path, str) or not _is_major_update_manifest(path):
+            if not isinstance(path, str):
+                continue
+            # Non-test Rust source contents share the blob map so
+            # classify_boundary can detect inline test scope deletions.
+            if not (
+                _is_major_update_manifest(path)
+                or (
+                    path.casefold().endswith(".rs")
+                    and not _is_test_path(path)
+                )
+            ):
                 continue
             status = entry.get("status") or ""
             old_path = entry.get("old_path") or path

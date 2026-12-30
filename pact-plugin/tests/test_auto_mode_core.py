@@ -51053,13 +51053,13 @@ class TestRound80Remediation:
         assert "fewer_tests" not in self._classify_facts(facts)
 
     def test_round80_star_leading_line_is_comment_continuation(self):
-        # Documented prefix rule: a '*' leading line is a block-comment
-        # continuation for every language, so a Go pointer line is excluded.
+        # A leading '*' line is a block-comment continuation only when it is
+        # '*' alone or followed by whitespace; pointer code stays effective.
         assert auto_mode._is_effective_line(" * continuation") is False
         assert auto_mode._is_effective_line("*") is False
         assert auto_mode._is_effective_line("/* block") is False
         assert auto_mode._is_effective_line("*/") is False
-        assert auto_mode._is_effective_line("*p = q") is False
+        assert auto_mode._is_effective_line("*p = q") is True
         assert auto_mode._is_effective_line("p := q") is True
 
     @pytest.mark.parametrize(
@@ -51477,7 +51477,7 @@ class TestRound80Independent:
         assert auto_mode._is_effective_line("  /* r80indtok") is False
         assert auto_mode._is_effective_line("  */ r80indtok") is True
         assert auto_mode._is_effective_line("  * r80indtok") is False
-        assert auto_mode._is_effective_line("  ** r80indtok") is False
+        assert auto_mode._is_effective_line("  ** r80indtok") is True
         assert auto_mode._is_effective_line("  import r80indtok") is False
         assert auto_mode._is_effective_line("  from r80indtok import x") is False
         assert auto_mode._is_effective_line("  r80indtok = 1") is True
@@ -51485,9 +51485,9 @@ class TestRound80Independent:
             auto_mode._is_effective_line("  func TestR80ind(t *testing.T) {}")
             is True
         )
-        # Documented decision: a '*' leading line is always a block-comment
-        # continuation, so a Go pointer assignment is non-effective too.
-        assert auto_mode._is_effective_line("  *p = r80indtok") is False
+        # A leading '*' is a comment continuation only when '*' stands alone
+        # or is followed by whitespace, so pointer dereferences are effective.
+        assert auto_mode._is_effective_line("  *p = r80indtok") is True
 
     # --- R80-2: alert ordering ---
 
@@ -53483,6 +53483,14 @@ class TestRound82Independent:
                 "fn old_gamma() {}",
             ],
         )
+        facts["manifest_contents"] = {
+            path: {
+                "old": "fn old_alpha() {}\nfn old_beta() {}\nfn old_gamma() {}\n",
+                "new": "fn helper_one() {}\n",
+                "old_error": None,
+                "new_error": None,
+            }
+        }
         classes = self._classify(facts)
         assert "fewer_tests" not in classes
         assert "unclassified" not in classes
@@ -60905,4 +60913,1547 @@ class TestRound89Independent:
                 ],
             )
             == ""
+        )
+
+
+class TestRound90Remediation:
+    _VALUE = "qazwsxedcrfvtgby"
+    _MIXED = "abc123def456ghi789"
+
+    def _line_facts(self, line, path="src/config.py"):
+        return _facts(
+            files=[_file(path)],
+            paths=[path],
+            numstat={path: {"added": 1, "deleted": 0, "binary": False}},
+            added_lines={path: [line]},
+        )
+
+    def _classify_line(self, line, path="src/config.py"):
+        return auto_mode.classify_boundary(
+            self._line_facts(line, path), _policy()
+        )
+
+    def _content_classes(self, path, old, new):
+        return auto_mode.classify_boundary(
+            _content_facts(path, old, new), _policy()
+        )
+
+    def _pair(self, kind, old, new):
+        return auto_mode._analyse_manifest_content_pair(
+            kind, old, new, False, False
+        )
+
+    def _rust_facts(self, path, old, new, deleted, added=()):
+        return _facts(
+            files=[_file(path)],
+            paths=[path],
+            numstat={
+                path: {
+                    "added": len(added),
+                    "deleted": len(deleted),
+                    "binary": False,
+                }
+            },
+            added_lines={path: list(added)},
+            deleted_lines={path: list(deleted)},
+            manifest_contents={
+                path: {
+                    "old": old,
+                    "new": new,
+                    "old_error": None,
+                    "new_error": None,
+                }
+            },
+        )
+
+    # --- R90-1: TOKEN lookahead keeps ID/INFO/ISSUER compounds ---
+
+    def test_round90_r1_token_compounds_match_again(self):
+        keys = (
+            "TOKENID",
+            "TOKENINFO",
+            "TOKENINDEX",
+            "TOKENISSUER",
+            "TOKENISSUED",
+            "TOKENISSUANCE",
+            "TOKENIDENTIFIER",
+            "TOKENINTROSPECT",
+            "AUTHTOKENID",
+            "ACCESSTOKENID",
+            "REFRESHTOKENID",
+        )
+        quotes = '"'
+        for key in keys:
+            for line in (
+                key + "=" + self._VALUE,
+                key + "=" + self._MIXED,
+                key + "=" + quotes + self._VALUE + quotes,
+            ):
+                assert auto_mode._line_has_secret(line) is True, line
+                assert self._classify_line(line) == ["secrets"], line
+
+    def test_round90_r1_tokenize_family_stays_clean(self):
+        positives = (
+            "TOKEN=" + self._VALUE,
+            "TOKENS=" + self._VALUE,
+            "AUTHTOKEN=" + self._VALUE,
+            "ACCESSTOKEN=" + self._VALUE,
+        )
+        for line in positives:
+            assert auto_mode._line_has_secret(line) is True, line
+            assert self._classify_line(line) == ["secrets"], line
+
+        quotes = '"'
+        for key in ("TOKENIZE", "TOKENIZED", "TOKENIZER", "TOKENISM"):
+            for line in (
+                key + "=" + self._VALUE,
+                key + "=" + self._MIXED,
+                key + "=" + quotes + self._VALUE + quotes,
+            ):
+                assert auto_mode._line_has_secret(line) is False, line
+                assert auto_mode._SECRET_PATTERNS[3].search(line) is None, line
+                assert self._classify_line(line) == [], line
+
+    # --- R90-2: glued KEYRING compounds stay clean ---
+
+    def test_round90_r2_keyring_compounds_stay_clean(self):
+        keys = (
+            "MYKEYRING",
+            "XKEYRING",
+            "APIKEYRING",
+            "ACCESSKEYRING",
+            "ADMINKEYRING",
+            "MYKEYRINGS",
+            "MYKEYRING2",
+            "KEYRING",
+            "KEYRINGS",
+            "MY_KEYRING",
+        )
+        quotes = '"'
+        pattern1_shadowed = {"APIKEYRING", "ACCESSKEYRING"}
+        for key in keys:
+            for shape, value in (
+                ("alpha", self._VALUE),
+                ("quoted", quotes + self._VALUE + quotes),
+                ("mixed", self._MIXED),
+            ):
+                line = key + "=" + value
+                assert auto_mode._SECRET_PATTERNS[3].search(line) is None, (
+                    key,
+                    shape,
+                )
+                if shape == "alpha" or key not in pattern1_shadowed:
+                    assert auto_mode._line_has_secret(line) is False, (
+                        key,
+                        shape,
+                    )
+                    assert self._classify_line(line) == [], (key, shape)
+
+    def test_round90_r2_keyring_controls_and_bounds(self):
+        for key in (
+            "KEY",
+            "KEYS",
+            "MYKEY",
+            "MYKEYS",
+            "APIKEY",
+            "ACCESSKEY",
+            "ADMINKEY",
+        ):
+            line = key + "=" + self._VALUE
+            assert auto_mode._line_has_secret(line) is True, key
+            assert self._classify_line(line) == ["secrets"], key
+
+        for key in ("KEYID", "MYKEYID", "APIKEYID"):
+            line = key + "=" + self._VALUE
+            assert auto_mode._line_has_secret(line) is False, key
+
+        assert auto_mode._line_has_secret("MYKEY=" + "a" * 11) is False
+        assert auto_mode._line_has_secret("MYKEY=" + "a" * 12) is True
+        assert auto_mode._line_has_secret("MYKEYRING=" + "a" * 12) is False
+        assert (
+            auto_mode._line_has_secret(
+                "MYKEYRING=" + '"' + "a" * 8 + '"'
+            )
+            is False
+        )
+
+    # --- R90-3: per-delimiter quoted values in patterns 1 and 3 ---
+
+    def test_round90_r3_per_delimiter_quoted_shapes(self):
+        q = '"'
+        apos = "'"
+        bs = "\\"
+        cases = (
+            "PASSPHRASE=" + q + "let" + apos + "s-go-there" + q,
+            "API_TOKEN=" + q + "it" + apos + "s-a-long-secret-value" + q,
+            "TOKEN=" + apos + 'say "hello" now' + apos,
+            "TOKEN=" + q + "don" + bs + q + "t-stop-now" + q,
+            "TOKEN=" + apos + "don" + bs + apos + "t-stop-now" + apos,
+            "api_key = " + q + "let" + apos + "s-go-there" + q,
+            "api_key = " + apos + 'say "hello" now' + apos,
+            "api_key = " + q + "don" + bs + q + "t-stop-now" + q,
+            "api_key = " + apos + "don" + bs + apos + "t-stop-now" + apos,
+        )
+        for line in cases:
+            assert auto_mode._line_has_secret(line) is True, line
+            assert self._classify_line(line) == ["secrets"], line
+
+    def test_round90_r3_quoted_bounds_and_lowercase_negative(self):
+        q = '"'
+        apos = "'"
+        for count, expected in (
+            (7, False),
+            (8, True),
+            (1024, True),
+            (1025, False),
+        ):
+            for line in (
+                "TOKEN=" + q + "a" * count + q,
+                "TOKEN=" + apos + "a" * count + apos,
+                "api_key = " + q + "a" * count + q,
+                "api_key = " + apos + "a" * count + apos,
+            ):
+                assert auto_mode._line_has_secret(line) is expected, (
+                    count,
+                    line[:24],
+                )
+
+        for line in (
+            "token = " + q + "abcdefgh1234" + q,
+            "token = " + q + "let" + apos + "s-go-there" + q,
+            "token = " + apos + "abcdefgh1234" + apos,
+        ):
+            assert auto_mode._line_has_secret(line) is False, line
+
+    def test_round90_r3_ordinary_prose_and_call_index_clean(self):
+        q = '"'
+        apos = "'"
+        for line in (
+            "TOKENIZE=" + q + self._VALUE + q,
+            "TOKENISM=" + apos + self._VALUE + apos,
+            "TOKENIZER=" + q + self._VALUE + q,
+            "KEYRING=" + q + self._VALUE + q,
+            "MYKEYRING=" + q + self._VALUE + q,
+            "KEYWORD=" + q + "alphabeticalValue" + q,
+            "TOKENIZED=" + q + "authentication" + q,
+        ):
+            assert auto_mode._line_has_secret(line) is False, line
+            assert self._classify_line(line) == [], line
+
+        for line in (
+            "SECRETARY: administrative",
+            "KEYBOARD: mechanicalKeyboard",
+            "TOKENIZED: authentication",
+            "KEYWORD = alphabeticalValue",
+        ):
+            assert auto_mode._line_has_secret(line) is False, line
+
+        for line in (
+            "TOKEN=fetchsecretvalue(" + q + "let" + apos + "s-go-there" + q + ")",
+            "TOKEN=config[" + q + "let" + apos + "s-go-there" + q + "]",
+            "api_key = fetchsecretvalue("
+            + q
+            + "let"
+            + apos
+            + "s-go-there"
+            + q
+            + ")",
+            "api_key = config[" + q + "let" + apos + "s-go-there" + q + "]",
+        ):
+            assert auto_mode._line_has_secret(line) is False, line
+            assert self._classify_line(line) == [], line
+
+    # --- R90-4: Rust inline test scope from base/head content ---
+
+    def test_round90_r4_inline_test_deletion_without_attribute_line(self):
+        path = "src/lib.rs"
+        old = (
+            "fn helper() -> i32 {\n"
+            "    1\n"
+            "}\n"
+            "\n"
+            "#[test]\n"
+            "fn checks_alpha() {\n"
+            "    assert_eq!(helper(), 1);\n"
+            "    assert_eq!(helper(), 2);\n"
+            "}\n"
+        )
+        new = (
+            "fn helper() -> i32 {\n"
+            "    1\n"
+            "}\n"
+            "\n"
+            "#[test]\n"
+            "fn checks_alpha() {\n"
+            "}\n"
+        )
+        deleted = [
+            "    assert_eq!(helper(), 1);",
+            "    assert_eq!(helper(), 2);",
+        ]
+        facts = self._rust_facts(path, old, new, deleted)
+        assert auto_mode._has_rust_test_marker(deleted) is False
+        assert "fewer_tests" in auto_mode.classify_boundary(facts, _policy())
+        assert "unclassified" not in auto_mode.classify_boundary(
+            facts, _policy()
+        )
+
+    def test_round90_r4_cfg_test_module_deletion_without_attribute_line(self):
+        path = "src/checks.rs"
+        old = (
+            "pub fn helper() -> i32 {\n"
+            "    1\n"
+            "}\n"
+            "\n"
+            "#[cfg(test)]\n"
+            "mod tests {\n"
+            "    use super::*;\n"
+            "\n"
+            "    #[test]\n"
+            "    fn checks_beta() {\n"
+            "        assert_eq!(helper(), 1);\n"
+            "        let expected = 2;\n"
+            "        assert_eq!(helper(), expected);\n"
+            "    }\n"
+            "}\n"
+        )
+        new = (
+            "pub fn helper() -> i32 {\n"
+            "    2\n"
+            "}\n"
+            "\n"
+            "#[cfg(test)]\n"
+            "mod tests {\n"
+            "    use super::*;\n"
+            "\n"
+            "    #[test]\n"
+            "    fn checks_beta() {\n"
+            "        let expected = 2;\n"
+            "        assert_eq!(helper(), expected);\n"
+            "    }\n"
+            "}\n"
+        )
+        deleted = [
+            "    1",
+            "        assert_eq!(helper(), 1);",
+        ]
+        added = ["    2"]
+        facts = self._rust_facts(path, old, new, deleted, added)
+        assert auto_mode._has_rust_test_marker(deleted) is False
+        classes = auto_mode.classify_boundary(facts, _policy())
+        assert "fewer_tests" in classes
+        assert "unclassified" not in classes
+
+    def test_round90_r4_production_deletion_and_attribute_body(self):
+        path = "src/lib.rs"
+        old = (
+            "pub fn compute(value: i32) -> i32 {\n"
+            "    let doubled = value * 2;\n"
+            "    doubled + 1\n"
+            "}\n"
+            "\n"
+            "#[test]\n"
+            "fn checks_gamma() {\n"
+            "    assert_eq!(compute(2), 5);\n"
+            "}\n"
+        )
+        new = (
+            "pub fn compute(value: i32) -> i32 {\n"
+            "    value + 1\n"
+            "}\n"
+            "\n"
+            "#[test]\n"
+            "fn checks_gamma() {\n"
+            "    assert_eq!(compute(2), 3);\n"
+            "}\n"
+        )
+        deleted = [
+            "    let doubled = value * 2;",
+            "    doubled + 1",
+        ]
+        added = ["    value + 1"]
+        facts = self._rust_facts(path, old, new, deleted, added)
+        classes = auto_mode.classify_boundary(facts, _policy())
+        assert "fewer_tests" not in classes
+        assert "unclassified" not in classes
+
+        marker_deleted = [
+            "#[test]",
+            "fn checks_gamma() {",
+            "    assert_eq!(compute(2), 5);",
+            "}",
+        ]
+        marker_facts = self._rust_facts(path, old, new, marker_deleted, added)
+        assert "fewer_tests" in auto_mode.classify_boundary(
+            marker_facts, _policy()
+        )
+
+    def test_round90_r4_replacement_within_test_scope_not_fewer(self):
+        path = "src/lib.rs"
+        old = (
+            "#[test]\n"
+            "fn checks_delta() {\n"
+            "    assert_eq!(alpha(), 1);\n"
+            "}\n"
+        )
+        new = (
+            "#[test]\n"
+            "fn checks_delta() {\n"
+            "    assert_eq!(beta(), 2);\n"
+            "}\n"
+        )
+        facts = self._rust_facts(
+            path,
+            old,
+            new,
+            ["    assert_eq!(alpha(), 1);"],
+            ["    assert_eq!(beta(), 2);"],
+        )
+        classes = auto_mode.classify_boundary(facts, _policy())
+        assert "fewer_tests" not in classes
+        assert "unclassified" not in classes
+
+    def test_round90_r4_fallback_and_malformed_controls(self):
+        path = "src/lib.rs"
+        old = "fn old_one() {}\nfn old_two() {}\n"
+        new = "fn new_one() {}\n"
+        deleted = ["fn old_one() {}", "fn old_two() {}"]
+        added = ["fn new_one() {}"]
+
+        facts = self._rust_facts(path, old, new, deleted, added)
+        no_content = dict(facts)
+        no_content.pop("manifest_contents")
+        assert auto_mode.classify_boundary(no_content, _policy()) == []
+
+        fetch_error = self._rust_facts(path, old, new, deleted, added)
+        fetch_error["manifest_contents"][path]["old_error"] = (
+            "manifest blob unreadable"
+        )
+        assert auto_mode.classify_boundary(fetch_error, _policy()) == []
+
+        missing_entry = self._rust_facts(path, old, new, deleted, added)
+        missing_entry["manifest_contents"] = {}
+        assert auto_mode.classify_boundary(missing_entry, _policy()) == []
+
+        added_file = _facts(
+            files=[_file(path, status="A", old_mode="000000", new_mode="100644")],
+            paths=[path],
+            numstat={path: {"added": 1, "deleted": 0, "binary": False}},
+            added_lines={path: ["fn new_one() {}"]},
+        )
+        assert auto_mode.classify_boundary(added_file, _policy()) == []
+
+        for bad_old in (
+            "fn broken() {\n",
+            "/* unclosed comment\nfn broken() {}\n",
+            'fn broken() { let raw = r#"oops\n}\n',
+        ):
+            bad = self._rust_facts(
+                path, bad_old, new, ["fn broken() {"], added
+            )
+            classes = auto_mode.classify_boundary(bad, _policy())
+            assert "unclassified" in classes, bad_old
+            assert "fewer_tests" not in classes, bad_old
+
+        bad_new = self._rust_facts(
+            path, old, "fn new_one() {\n", deleted, added
+        )
+        classes = auto_mode.classify_boundary(bad_new, _policy())
+        assert "unclassified" in classes
+        assert "fewer_tests" not in classes
+
+    def test_round90_r4_collect_diff_facts_fetches_non_test_rust(self, monkeypatch, tmp_path):
+        class _Proc:
+            def __init__(self, returncode=0, stdout=b""):
+                self.returncode = returncode
+                self.stdout = stdout
+                self.stderr = b""
+
+        old_content = (
+            "fn helper() -> i32 {\n"
+            "    1\n"
+            "}\n"
+            "\n"
+            "#[test]\n"
+            "fn checks_epsilon() {\n"
+            "    assert_eq!(helper(), 1);\n"
+            "    assert_eq!(helper(), 2);\n"
+            "}\n"
+        ).encode()
+        new_content = (
+            "fn helper() -> i32 {\n"
+            "    1\n"
+            "}\n"
+            "\n"
+            "#[test]\n"
+            "fn checks_epsilon() {\n"
+            "}\n"
+        ).encode()
+        raw = (
+            b":100644 100644 "
+            + b"a" * 40
+            + b" "
+            + b"b" * 40
+            + b" M\0src/lib.rs\0"
+        )
+        numstat = b"2\t0\tsrc/lib.rs\0"
+        unified = (
+            b"diff --git a/src/lib.rs b/src/lib.rs\n"
+            b"--- a/src/lib.rs\n"
+            b"+++ b/src/lib.rs\n"
+            b"@@ -7,2 +7,0 @@\n"
+            b"-    assert_eq!(helper(), 1);\n"
+            b"-    assert_eq!(helper(), 2);\n"
+        )
+        seen = []
+
+        def fake_git(repo, args, **kwargs):
+            seen.append(tuple(args))
+            if args[0] == "cat-file":
+                spec = args[2]
+                if spec.startswith("a" * 40 + ":src/lib.rs"):
+                    return _Proc(stdout=str(len(old_content)).encode())
+                if spec.startswith("b" * 40 + ":src/lib.rs"):
+                    return _Proc(stdout=str(len(new_content)).encode())
+                return _Proc(returncode=1)
+            if args[0] == "show":
+                if args[1].startswith("a" * 40 + ":src/lib.rs"):
+                    return _Proc(stdout=old_content)
+                if args[1].startswith("b" * 40 + ":src/lib.rs"):
+                    return _Proc(stdout=new_content)
+                return _Proc(returncode=1)
+            if "--raw" in args:
+                return _Proc(stdout=raw)
+            if "--numstat" in args:
+                return _Proc(stdout=numstat)
+            return _Proc(stdout=unified)
+
+        monkeypatch.setattr(auto_mode, "_git", fake_git)
+        facts = auto_mode._collect_diff_facts(
+            tmp_path, "a" * 40, "b" * 40
+        )
+        assert facts["diff_error"] is None
+        entry = facts["manifest_contents"]["src/lib.rs"]
+        assert entry["old"] == old_content.decode()
+        assert entry["new"] == new_content.decode()
+        assert entry["old_error"] is None
+        assert entry["new_error"] is None
+        assert (
+            "cat-file",
+            "-s",
+            "a" * 40 + ":src/lib.rs",
+        ) in seen
+        assert (
+            "show",
+            "a" * 40 + ":src/lib.rs",
+        ) in seen
+        classes = auto_mode.classify_boundary(facts, _policy())
+        assert "fewer_tests" in classes
+        assert "unclassified" not in classes
+
+    # --- R90-5: leading-* comment classification ---
+
+    def test_round90_r5_leading_star_comment_classification(self):
+        for line in (
+            "*ptr = value;",
+            "  *ptr = value;",
+            "*p = q",
+            "**kwargs = {}",
+            "** r80indtok",
+            "*/ code",
+            "/* block */ *ptr = value;",
+        ):
+            assert auto_mode._is_effective_line(line) is True, line
+
+        for line in (
+            "*",
+            "  *",
+            "* comment",
+            "*\tcomment",
+            "  *   comment",
+            "*/",
+            "/* block */",
+            "/* block */ * comment",
+            "# comment",
+            "// comment",
+            "  // comment",
+            "#",
+            "/*",
+        ):
+            assert auto_mode._is_effective_line(line) is False, line
+
+    def test_round90_r5_pointer_lines_prevent_fewer_tests_false_positive(
+        self,
+    ):
+        path = "tests/test_pointer.c"
+        deleted = ["assert(one());", "assert(two());"]
+        added = ["  *ptr = value;", "  *other = value;"]
+        facts = _facts(
+            files=[_file(path)],
+            paths=[path],
+            numstat={path: {"added": 2, "deleted": 2, "binary": False}},
+            added_lines={path: added},
+            deleted_lines={path: deleted},
+        )
+        classes = auto_mode.classify_boundary(facts, _policy())
+        assert "fewer_tests" not in classes
+
+        comment_facts = _facts(
+            files=[_file(path)],
+            paths=[path],
+            numstat={path: {"added": 2, "deleted": 2, "binary": False}},
+            added_lines={path: ["  * comment", "  *"]},
+            deleted_lines={path: deleted},
+        )
+        assert "fewer_tests" in auto_mode.classify_boundary(
+            comment_facts, _policy()
+        )
+
+    # --- R90-7: Pipfile [[source]] URL scheme classification ---
+
+    def test_round90_r7_non_http_pipfile_source_is_non_registry(self):
+        base = '[packages]\ndjango = "==4.2"\n'
+        for url in (
+            "git+https://example.com/simple",
+            "file:///srv/pypi/simple",
+            "ssh://git@example.com/simple",
+            "./vendor/simple",
+            "ftp://mirror.example.com/simple",
+            "http://[::1/simple",
+        ):
+            old = (
+                '[[source]]\nname = "corp"\nurl = "'
+                + url
+                + '"\nverify_ssl = true\n\n'
+                + base
+            )
+            new = old + 'requests = "==2.31.0"\n'
+            assert self._pair("pipfile", old, new) == (True, False), url
+            classes = self._content_classes("Pipfile", old, new)
+            assert "major_updates" in classes, (url, classes)
+            assert "unclassified" not in classes, (url, classes)
+
+    def test_round90_r7_http_sources_inline_and_uv_unchanged(self):
+        base = '[packages]\ndjango = "==4.2"\n'
+        for url in (
+            "https://pypi.org/simple",
+            "http://mirror.example.com/simple",
+            "https://mirror.example.com:8443/simple",
+        ):
+            old = (
+                '[[source]]\nname = "corp"\nurl = "'
+                + url
+                + '"\nverify_ssl = true\n\n'
+                + base
+            )
+            new = old + 'requests = "==2.31.0"\n'
+            assert self._pair("pipfile", old, new) == (False, False), url
+            assert self._content_classes("Pipfile", old, new) == [], url
+
+        inline_old = (
+            '[packages]\ndjango = { version = "==4.2", index = "corp" }\n'
+        )
+        inline_new = inline_old + (
+            'requests = { version = "==2.31.0", index = "corp" }\n'
+        )
+        assert self._pair("pipfile", inline_old, inline_new) == (False, False)
+        assert self._content_classes("Pipfile", inline_old, inline_new) == []
+
+        uv_old = '[project]\nname = "x"\ndependencies = ["django==4.2"]\n'
+        uv_new = (
+            '[project]\nname = "x"\n'
+            'dependencies = ["django==4.2", "requests==2.31.0"]\n'
+            '[tool.uv.sources]\nrequests = { index = "pypi" }\n'
+        )
+        assert self._pair("toml", uv_old, uv_new) == (False, False)
+        assert (
+            self._content_classes("app/pyproject.toml", uv_old, uv_new) == []
+        )
+
+    def test_round90_r7_registry_source_helper(self):
+        good = json.dumps(
+            [
+                {
+                    "name": "corp",
+                    "url": "https://mirror.example.com/simple",
+                    "verify_ssl": True,
+                }
+            ]
+        )
+        assert auto_mode._is_registry_index_source(good, "pipfile") is True
+        assert (
+            auto_mode._is_registry_index_source(
+                json.dumps(
+                    [
+                        {
+                            "name": "corp",
+                            "url": "HTTPS://mirror.example.com/simple",
+                        }
+                    ]
+                ),
+                "pipfile",
+            )
+            is True
+        )
+        for url in (
+            "git+https://example.com/simple",
+            "file:///srv/pypi/simple",
+            "ssh://git@example.com/simple",
+            "./vendor/simple",
+            "ftp://mirror.example.com/simple",
+            "https:///simple",
+            "http://[::1/simple",
+            "",
+        ):
+            bad = json.dumps([{"name": "corp", "url": url}])
+            assert auto_mode._is_registry_index_source(bad, "pipfile") is False, (
+                url
+            )
+
+        for bad in (
+            None,
+            123,
+            "not json",
+            json.dumps([]),
+            json.dumps([{"name": "corp"}]),
+            json.dumps([{"name": "corp", "url": 123}]),
+            json.dumps([{"name": "", "url": "https://x"}]),
+            json.dumps(
+                [{"name": "corp", "url": "https://x", "extra": True}]
+            ),
+            json.dumps({"url": "https://x"}),
+        ):
+            assert (
+                auto_mode._is_registry_index_source(bad, "pipfile") is False
+            ), bad
+        assert (
+            auto_mode._is_registry_index_source(
+                json.dumps({"index": "corp"}), "pipfile"
+            )
+            is True
+        )
+        assert (
+            auto_mode._is_registry_index_source(
+                json.dumps({"index": "pypi"}), "toml"
+            )
+            is True
+        )
+        assert (
+            auto_mode._is_registry_index_source(
+                json.dumps({"index": "pypi", "git": "https://x"}), "toml"
+            )
+            is False
+        )
+
+
+class TestRound90Independent:
+    _VALUE = "rvqzkxwmjnpbftgd"
+    _MIXED = "m4n8p2q6r1s5t9u3"
+    _Q = '"'
+    _S = "'"
+    _PATH = "app/handlers/worker.py"
+    _RUST_PATH = "crates/worker/engine.rs"
+    _RUST_TEST_PATH = "tests/engine.rs"
+    _RUST_ASSERTS = (
+        "    assert_eq!(scale(1), 3);",
+        "    assert_eq!(scale(2), 6);",
+        "    assert_eq!(scale(3), 9);",
+    )
+    _RUST_OLD = (
+        "fn scale(x: i32) -> i32 {\n"
+        "    x * 3\n"
+        "}\n"
+        "\n"
+        "#[test]\n"
+        "fn checks_zeta() {\n"
+        "    assert_eq!(scale(1), 3);\n"
+        "    assert_eq!(scale(2), 6);\n"
+        "    assert_eq!(scale(3), 9);\n"
+        "}\n"
+    )
+    _RUST_NEW = (
+        "fn scale(x: i32) -> i32 {\n"
+        "    x * 3\n"
+        "}\n"
+        "\n"
+        "#[test]\n"
+        "fn checks_zeta() {\n"
+        "}\n"
+    )
+
+    @staticmethod
+    def _assign(key, value, *, sep="=", quote=None):
+        rendered = value if quote is None else quote + value + quote
+        return key + sep + rendered
+
+    def _line_facts(self, lines, path=None):
+        path = path or self._PATH
+        return _facts(
+            files=[_file(path)],
+            paths=[path],
+            numstat={
+                path: {"added": len(lines), "deleted": 0, "binary": False}
+            },
+            added_lines={path: list(lines)},
+        )
+
+    def _classify_lines(self, lines, path=None):
+        return auto_mode.classify_boundary(
+            self._line_facts(lines, path), _policy()
+        )
+
+    def _classify_line(self, line, path=None):
+        return self._classify_lines([line], path)
+
+    def _pair(self, kind, old, new):
+        return auto_mode._analyse_manifest_content_pair(
+            kind, old, new, False, False
+        )
+
+    def _content(self, path, old, new):
+        return auto_mode.classify_boundary(
+            _content_facts(path, old, new), _policy()
+        )
+
+    def _rust_facts(self, path, old, new, deleted, added=(), contents=None):
+        facts = _facts(
+            files=[_file(path)],
+            paths=[path],
+            numstat={
+                path: {
+                    "added": len(added),
+                    "deleted": len(deleted),
+                    "binary": False,
+                }
+            },
+            added_lines={path: list(added)},
+            deleted_lines={path: list(deleted)},
+        )
+        if contents is None:
+            contents = {
+                path: {
+                    "old": old,
+                    "new": new,
+                    "old_error": None,
+                    "new_error": None,
+                }
+            }
+        facts["manifest_contents"] = contents
+        return facts
+
+    @staticmethod
+    def _elapsed_secret(line):
+        start = time.perf_counter()
+        auto_mode._line_has_secret(line)
+        return time.perf_counter() - start
+
+    # --- R90-1: TOKEN compounds match, TOKENIZE family stays clean ---
+
+    def test_round90_ind_r1_token_compounds_match_shapes(self):
+        keys = (
+            "TOKENID",
+            "TOKENINFO",
+            "TOKENINDEX",
+            "TOKENISSUER",
+            "TOKENISSUED",
+            "TOKENISSUANCE",
+            "TOKENIDENTIFIER",
+            "TOKENINTROSPECT",
+            "AUTHTOKENID",
+            "ACCESSTOKENID",
+            "REFRESHTOKENID",
+        )
+        for key in keys:
+            for value in (
+                self._VALUE,
+                self._MIXED,
+                self._Q + self._VALUE + self._Q,
+            ):
+                line = self._assign(key, value)
+                assert auto_mode._line_has_secret(line) is True, (key, value)
+                assert self._classify_line(line) == ["secrets"], (key, value)
+
+    def test_round90_ind_r1_tokenize_family_and_lookahead_controls(self):
+        for key in ("TOKENIZE", "TOKENIZED", "TOKENIZER", "TOKENISM"):
+            for value in (
+                self._VALUE,
+                self._MIXED,
+                self._Q + self._VALUE + self._Q,
+            ):
+                line = self._assign(key, value)
+                assert auto_mode._line_has_secret(line) is False, (key, value)
+                assert (
+                    auto_mode._SECRET_PATTERNS[3].search(line) is None
+                ), (key, value)
+                assert self._classify_line(line) == [], (key, value)
+
+        for key in (
+            "TOKEN",
+            "TOKENS",
+            "AUTHTOKEN",
+            "ACCESSTOKEN",
+            "PASSPHRASE",
+            "PASSWORD",
+            "SECRET",
+            "KEYS",
+            "CREDENTIALS",
+        ):
+            line = self._assign(key, self._VALUE)
+            assert auto_mode._line_has_secret(line) is True, key
+
+        for key in (
+            "PASSWORDLESS",
+            "PASSWORDED",
+            "SECRETSAUCE",
+            "CREDENTIALSX",
+            "CREDENTIALX",
+            "SECRETIVE",
+            "SECRETION",
+        ):
+            line = self._assign(key, self._VALUE)
+            assert auto_mode._line_has_secret(line) is False, key
+
+    # --- R90-2: glued KEYRING compounds clean, positives intact ---
+
+    def test_round90_ind_r2_keyring_compounds_clean_and_shadow(self):
+        clean_keys = (
+            "MYKEYRING",
+            "XKEYRING",
+            "APIKEYRING",
+            "ACCESSKEYRING",
+            "ADMINKEYRING",
+            "MYKEYRINGS",
+            "MYKEYRING2",
+            "KEYRING",
+            "KEYRINGS",
+            "MY_KEYRING",
+            "ROTATIONKEYRING",
+            "SERVICE_KEYRING",
+        )
+        for key in clean_keys:
+            for shape, value in (
+                ("alpha", self._VALUE),
+                ("quoted", self._Q + self._VALUE + self._Q),
+                ("mixed", self._MIXED),
+            ):
+                line = self._assign(key, value)
+                assert (
+                    auto_mode._SECRET_PATTERNS[3].search(line) is None
+                ), (key, shape)
+                if shape == "alpha":
+                    assert auto_mode._line_has_secret(line) is False, key
+                    assert self._classify_line(line) == [], key
+
+        for key in ("APIKEYRING", "ACCESSKEYRING"):
+            for value in (self._Q + self._VALUE + self._Q, self._MIXED):
+                line = self._assign(key, value)
+                assert (
+                    auto_mode._SECRET_PATTERNS[3].search(line) is None
+                ), (key, value)
+                assert auto_mode._line_has_secret(line) is True, (key, value)
+
+        for key in (
+            "KEY",
+            "KEYS",
+            "MYKEY",
+            "MYKEYS",
+            "APIKEY",
+            "ACCESSKEY",
+            "ADMINKEY",
+            "SERVICEKEY",
+        ):
+            line = self._assign(key, self._VALUE)
+            assert auto_mode._line_has_secret(line) is True, key
+            assert self._classify_line(line) == ["secrets"], key
+
+        for key in ("KEYID", "MYKEYID", "APIKEYID"):
+            assert (
+                auto_mode._line_has_secret(self._assign(key, self._VALUE))
+                is False
+            ), key
+
+        assert (
+            auto_mode._line_has_secret(self._assign("MYKEY", "b" * 11))
+            is False
+        )
+        assert (
+            auto_mode._line_has_secret(self._assign("MYKEY", "b" * 12))
+            is True
+        )
+        assert (
+            auto_mode._line_has_secret(
+                self._assign("MYKEYRING", self._Q + "b" * 8 + self._Q)
+            )
+            is False
+        )
+
+    # --- R90-3: per-delimiter quoted values ---
+
+    def test_round90_ind_r3_quote_shapes_and_variants(self):
+        q = self._Q
+        s = self._S
+        bs = "\\"
+        lines = (
+            "PASSPHRASE=" + q + "let" + s + "s-go-there" + q,
+            "API_TOKEN=" + q + "it" + s + "s-a-long-secret-value" + q,
+            "TOKEN=" + s + 'say "hello" now' + s,
+            "TOKEN=" + q + "don" + bs + q + "t-stop-now" + q,
+            "TOKEN=" + s + "don" + bs + s + "t-stop-now" + s,
+            "api_key = " + q + "let" + s + "s-go-there" + q,
+            "api_key = " + s + 'say "hello" now' + s,
+            "api_key = " + q + "don" + bs + q + "t-stop-now" + q,
+            "api_key = " + s + "don" + bs + s + "t-stop-now" + s,
+        )
+        for line in lines:
+            assert auto_mode._line_has_secret(line) is True, line
+            assert self._classify_line(line) == ["secrets"], line
+
+    def test_round90_ind_r3_bounds_lowercase_and_call_index(self):
+        q = self._Q
+        s = self._S
+        for count, expected in (
+            (7, False),
+            (8, True),
+            (1024, True),
+            (1025, False),
+        ):
+            for line in (
+                "TOKEN=" + q + "c" * count + q,
+                "TOKEN=" + s + "c" * count + s,
+                "api_key = " + q + "c" * count + q,
+                "api_key = " + s + "c" * count + s,
+            ):
+                assert auto_mode._line_has_secret(line) is expected, (
+                    count,
+                    line[:20],
+                )
+
+        for line in (
+            "token = " + q + "abcdefgh1234" + q,
+            "token = " + q + "let" + s + "s-go-there" + q,
+            "token = " + s + "abcdefgh1234" + s,
+        ):
+            assert auto_mode._line_has_secret(line) is False, line
+
+        for line in (
+            "TOKEN=resolve_cfg(" + q + "let" + s + "s-go-there" + q + ")",
+            "TOKEN=settings[" + q + "let" + s + "s-go-there" + q + "]",
+            "api_key = resolve_cfg(" + q + "let" + s + "s-go-there" + q + ")",
+            "api_key = settings[" + q + "let" + s + "s-go-there" + q + "]",
+        ):
+            assert auto_mode._line_has_secret(line) is False, line
+            assert self._classify_line(line) == [], line
+
+        for line in (
+            "SECRETARY: administrative",
+            "KEYBOARD: mechanicalKeyboard",
+            "TOKENIZED: authentication",
+            "KEYWORD = alphabeticalValue",
+            self._assign("TOKENIZE", self._Q + self._VALUE + self._Q),
+            self._assign("KEYRING", self._S + self._VALUE + self._S),
+        ):
+            assert auto_mode._line_has_secret(line) is False, line
+
+    def test_round90_ind_r3_quoted_scan_linear_cost(self):
+        q = self._Q
+        s = self._S
+        bs = "\\"
+        makers = (
+            lambda n: "TOKEN=" + q + "a" * n + q,
+            lambda n: "TOKEN=" + q + "let" + s + "s " + "a" * n + q,
+            lambda n: "TOKEN=" + q + "don" + bs + q + "t " + "a" * n + q,
+        )
+        for make in makers:
+            small = make(500_000)
+            big = make(1_000_000)
+            t_small = min(self._elapsed_secret(small) for _ in range(2))
+            t_big = min(self._elapsed_secret(big) for _ in range(2))
+            assert t_big < t_small * 4.0 + 0.05, (t_small, t_big)
+            assert t_big < 2.0, t_big
+
+    # --- R90-4: Rust inline test scope from base/head content ---
+
+    def test_round90_ind_r4_inline_test_deletion_without_attribute_line(self):
+        facts = self._rust_facts(
+            self._RUST_PATH,
+            self._RUST_OLD,
+            self._RUST_NEW,
+            self._RUST_ASSERTS,
+        )
+        assert auto_mode._has_rust_test_marker(self._RUST_ASSERTS) is False
+        scope, malformed = auto_mode._rust_test_scope_lines(
+            self._RUST_OLD.splitlines()
+        )
+        assert malformed is False
+        assert 6 in scope and 2 not in scope, scope
+        classes = auto_mode.classify_boundary(facts, _policy())
+        assert "fewer_tests" in classes, classes
+        assert "unclassified" not in classes, classes
+
+    def test_round90_ind_r4_cfg_test_and_inner_attribute_deletions(self):
+        cfg_old = (
+            "pub fn half(x: i32) -> i32 { x / 2 }\n\n"
+            "#[cfg(test)]\n"
+            "mod checks_zeta_suite {\n"
+            "    use super::*;\n"
+            "    #[test]\n"
+            "    fn halving() {\n"
+            "        assert_eq!(half(4), 2);\n"
+            "        assert_eq!(half(8), 4);\n"
+            "    }\n"
+            "}\n"
+        )
+        cfg_new = cfg_old.replace("        assert_eq!(half(8), 4);\n", "")
+        cfg_deleted = ["        assert_eq!(half(8), 4);"]
+        cfg_facts = self._rust_facts(
+            self._RUST_PATH, cfg_old, cfg_new, cfg_deleted
+        )
+        assert auto_mode._has_rust_test_marker(cfg_deleted) is False
+        cfg_classes = auto_mode.classify_boundary(cfg_facts, _policy())
+        assert "fewer_tests" in cfg_classes, cfg_classes
+        assert "unclassified" not in cfg_classes, cfg_classes
+
+        inner_old = (
+            "#![cfg(test)]\n"
+            "fn fixture() -> i32 { 11 }\n"
+            "fn probes() {\n"
+            "    assert_eq!(fixture(), 11);\n"
+            "    assert_eq!(fixture() + 1, 12);\n"
+            "}\n"
+        )
+        inner_new = (
+            "#![cfg(test)]\n"
+            "fn fixture() -> i32 { 11 }\n"
+            "fn probes() {\n"
+            "}\n"
+        )
+        inner_deleted = [
+            "    assert_eq!(fixture(), 11);",
+            "    assert_eq!(fixture() + 1, 12);",
+        ]
+        inner_facts = self._rust_facts(
+            self._RUST_PATH, inner_old, inner_new, inner_deleted
+        )
+        inner_classes = auto_mode.classify_boundary(inner_facts, _policy())
+        assert "fewer_tests" in inner_classes, inner_classes
+        assert "unclassified" not in inner_classes, inner_classes
+
+    def test_round90_ind_r4_production_clean_replacement_and_attribute(self):
+        prod_old = (
+            "pub fn combine(x: i32) -> i32 {\n"
+            "    let step_one = x + 4;\n"
+            "    let step_two = step_one * 5;\n"
+            "    step_two - 2\n"
+            "}\n"
+            "\n"
+            "#[test]\n"
+            "fn checks_zeta() {\n"
+            "    assert_eq!(combine(0), 18);\n"
+            "}\n"
+        )
+        prod_new = prod_old.replace(
+            "    let step_one = x + 4;\n"
+            "    let step_two = step_one * 5;\n"
+            "    step_two - 2\n",
+            "    5 * x + 18\n",
+        )
+        prod_deleted = [
+            "    let step_one = x + 4;",
+            "    let step_two = step_one * 5;",
+            "    step_two - 2",
+        ]
+        prod_added = ["    5 * x + 18"]
+        prod_facts = self._rust_facts(
+            self._RUST_PATH, prod_old, prod_new, prod_deleted, prod_added
+        )
+        assert auto_mode.classify_boundary(prod_facts, _policy()) == []
+
+        repl_old = (
+            "#[test]\n"
+            "fn checks_replacement() {\n"
+            "    assert_eq!(one(), 1);\n"
+            "}\n"
+        )
+        repl_new = (
+            "#[test]\n"
+            "fn checks_replacement() {\n"
+            "    assert_eq!(two(), 2);\n"
+            "}\n"
+        )
+        repl_facts = self._rust_facts(
+            self._RUST_PATH,
+            repl_old,
+            repl_new,
+            ["    assert_eq!(one(), 1);"],
+            ["    assert_eq!(two(), 2);"],
+        )
+        repl_classes = auto_mode.classify_boundary(repl_facts, _policy())
+        assert "fewer_tests" not in repl_classes, repl_classes
+        assert "unclassified" not in repl_classes, repl_classes
+
+        marker_deleted = [
+            "#[test]",
+            "fn checks_zeta() {",
+        ] + list(self._RUST_ASSERTS) + ["}"]
+        marker_facts = self._rust_facts(
+            self._RUST_PATH, self._RUST_OLD, self._RUST_NEW, marker_deleted
+        )
+        marker_classes = auto_mode.classify_boundary(marker_facts, _policy())
+        assert "fewer_tests" in marker_classes, marker_classes
+
+    def test_round90_ind_r4_malformed_and_unavailable_controls(self):
+        path = self._RUST_PATH
+        deleted = list(self._RUST_ASSERTS)
+        for bad in (
+            "fn broken() {\n",
+            "/* open\nfn broken() {}\n",
+            'fn broken() { let s = r#"open\n}\n',
+        ):
+            facts = self._rust_facts(
+                path, bad, self._RUST_NEW, ["fn broken() {"], ["fn x() {}"]
+            )
+            classes = auto_mode.classify_boundary(facts, _policy())
+            assert "unclassified" in classes, bad
+            assert "fewer_tests" not in classes, bad
+
+        bad_new = self._rust_facts(
+            path, self._RUST_OLD, "fn broken() {\n", deleted
+        )
+        classes = auto_mode.classify_boundary(bad_new, _policy())
+        assert "unclassified" in classes
+        assert "fewer_tests" not in classes
+
+        non_str = {
+            path: {
+                "old": 123,
+                "new": "fn x() {}\n",
+                "old_error": None,
+                "new_error": None,
+            }
+        }
+        facts = self._rust_facts(path, self._RUST_OLD, self._RUST_NEW, deleted, contents=non_str)
+        assert "unclassified" in auto_mode.classify_boundary(facts, _policy())
+
+        no_contents = self._rust_facts(
+            path, self._RUST_OLD, self._RUST_NEW, deleted
+        )
+        no_contents.pop("manifest_contents")
+        assert auto_mode.classify_boundary(no_contents, _policy()) == []
+
+        fetch_error = {
+            path: {
+                "old": None,
+                "new": None,
+                "old_error": "manifest blob unreadable",
+                "new_error": None,
+            }
+        }
+        facts = self._rust_facts(path, self._RUST_OLD, self._RUST_NEW, deleted, contents=fetch_error)
+        assert auto_mode.classify_boundary(facts, _policy()) == []
+
+        missing = self._rust_facts(path, self._RUST_OLD, self._RUST_NEW, deleted, contents={})
+        assert auto_mode.classify_boundary(missing, _policy()) == []
+
+        marker_fallback = self._rust_facts(
+            path,
+            self._RUST_OLD,
+            self._RUST_NEW,
+            ["#[test]"] + deleted,
+            contents={},
+        )
+        classes = auto_mode.classify_boundary(marker_fallback, _policy())
+        assert "fewer_tests" in classes, classes
+
+    def test_round90_ind_r4_collect_diff_facts_fetches_non_test_rust(
+        self, monkeypatch, tmp_path
+    ):
+        class _Proc:
+            def __init__(self, returncode=0, stdout=b""):
+                self.returncode = returncode
+                self.stdout = stdout
+                self.stderr = b""
+
+        old_blob = self._RUST_OLD.encode()
+        new_blob = self._RUST_NEW.encode()
+        old_sha = "c" * 40
+        new_sha = "d" * 40
+        raw = (
+            b":100644 100644 "
+            + old_sha.encode()
+            + b" "
+            + new_sha.encode()
+            + b" M\0"
+            + self._RUST_PATH.encode()
+            + b"\0"
+            b":100644 100644 "
+            + old_sha.encode()
+            + b" "
+            + new_sha.encode()
+            + b" M\0"
+            + self._RUST_TEST_PATH.encode()
+            + b"\0"
+        )
+        numstat = (
+            b"3\t0\t"
+            + self._RUST_PATH.encode()
+            + b"\0"
+            b"0\t0\t"
+            + self._RUST_TEST_PATH.encode()
+            + b"\0"
+        )
+        unified = (
+            b"diff --git a/"
+            + self._RUST_PATH.encode()
+            + b" b/"
+            + self._RUST_PATH.encode()
+            + b"\n--- a/"
+            + self._RUST_PATH.encode()
+            + b"\n+++ b/"
+            + self._RUST_PATH.encode()
+            + b"\n@@ -7,3 +7,0 @@\n"
+            b"-    assert_eq!(scale(1), 3);\n"
+            b"-    assert_eq!(scale(2), 6);\n"
+            b"-    assert_eq!(scale(3), 9);\n"
+        )
+        seen = []
+
+        def fake_git(repo, args, **kwargs):
+            seen.append(tuple(args))
+            if args[0] == "cat-file":
+                spec = args[2]
+                if spec == old_sha + ":" + self._RUST_PATH:
+                    return _Proc(stdout=str(len(old_blob)).encode())
+                if spec == new_sha + ":" + self._RUST_PATH:
+                    return _Proc(stdout=str(len(new_blob)).encode())
+                return _Proc(returncode=1)
+            if args[0] == "show":
+                spec = args[1]
+                if spec == old_sha + ":" + self._RUST_PATH:
+                    return _Proc(stdout=old_blob)
+                if spec == new_sha + ":" + self._RUST_PATH:
+                    return _Proc(stdout=new_blob)
+                return _Proc(returncode=1)
+            if "--raw" in args:
+                return _Proc(stdout=raw)
+            if "--numstat" in args:
+                return _Proc(stdout=numstat)
+            return _Proc(stdout=unified)
+
+        monkeypatch.setattr(auto_mode, "_git", fake_git)
+        facts = auto_mode._collect_diff_facts(tmp_path, old_sha, new_sha)
+        assert facts["diff_error"] is None
+        assert self._RUST_PATH in facts["manifest_contents"]
+        entry = facts["manifest_contents"][self._RUST_PATH]
+        assert entry["old"] == self._RUST_OLD
+        assert entry["new"] == self._RUST_NEW
+        assert entry["old_error"] is None
+        assert entry["new_error"] is None
+        assert self._RUST_TEST_PATH not in facts["manifest_contents"]
+        assert ("cat-file", "-s", old_sha + ":" + self._RUST_PATH) in seen
+        assert ("show", new_sha + ":" + self._RUST_PATH) in seen
+        classes = auto_mode.classify_boundary(facts, _policy())
+        assert "fewer_tests" in classes, classes
+        assert "unclassified" not in classes, classes
+
+    # --- R90-5: leading-* comment classification ---
+
+    def test_round90_ind_r5_leading_star_comment_classification(self):
+        for line in (
+            "*cursor = next;",
+            "  *slot = item;",
+            "*count += 1",
+            "**opts = default",
+            "*/ code",
+            "/* lead */ *ptr = value;",
+        ):
+            assert auto_mode._is_effective_line(line) is True, line
+
+        for line in (
+            "*",
+            "  *",
+            "* note",
+            "*\tnote",
+            "  *   note",
+            "*/",
+            "/* lead */",
+            "/* lead */ * note",
+            "# note",
+            "// note",
+            "  // note",
+            "#",
+            "/*",
+        ):
+            assert auto_mode._is_effective_line(line) is False, line
+
+    def test_round90_ind_r5_pointer_replacement_not_fewer_tests(self):
+        path = "tests/test_ring.c"
+        deleted = ["assert(alpha());", "assert(beta());", "assert(gamma());"]
+        pointer_facts = _facts(
+            files=[_file(path)],
+            paths=[path],
+            numstat={path: {"added": 3, "deleted": 3, "binary": False}},
+            added_lines={
+                path: ["  *cursor = next;", "  *slot = item;", "  *count += 1"]
+            },
+            deleted_lines={path: deleted},
+        )
+        assert (
+            "fewer_tests"
+            not in auto_mode.classify_boundary(pointer_facts, _policy())
+        )
+        comment_facts = _facts(
+            files=[_file(path)],
+            paths=[path],
+            numstat={path: {"added": 3, "deleted": 3, "binary": False}},
+            added_lines={path: ["  * note", "  *", "  *   detail"]},
+            deleted_lines={path: deleted},
+        )
+        assert (
+            "fewer_tests"
+            in auto_mode.classify_boundary(comment_facts, _policy())
+        )
+
+    # --- R90-7: Pipfile [[source]] index URL scheme ---
+
+    def test_round90_ind_r7_non_http_pipfile_sources_major(self):
+        base = '[packages]\naiohttp = "==3.9.1"\n'
+        for url in (
+            "git+https://git.example.com/simple",
+            "file:///opt/wheels/simple",
+            "ssh://git@git.example.com/simple",
+            "ftp://ftp.example.com/simple",
+            "./vendor/simple",
+            "../vendor/simple",
+            "http://[::1/simple",
+            "https:///simple",
+        ):
+            old = (
+                '[[source]]\nname = "mirror"\nurl = "'
+                + url
+                + '"\nverify_ssl = true\n\n'
+                + base
+            )
+            new = old + 'tenacity = "==8.2.3"\n'
+            assert self._pair("pipfile", old, new) == (True, False), url
+            classes = self._content("services/worker/Pipfile", old, new)
+            assert "major_updates" in classes, (url, classes)
+            assert "unclassified" not in classes, (url, classes)
+
+        empty_old = (
+            '[[source]]\nname = "mirror"\nurl = ""\nverify_ssl = true\n\n'
+            + base
+        )
+        empty_new = empty_old + 'tenacity = "==8.2.3"\n'
+        assert self._pair("pipfile", empty_old, empty_new) == (False, True)
+        assert "unclassified" in self._content(
+            "services/worker/Pipfile", empty_old, empty_new
+        )
+
+    def test_round90_ind_r7_http_sources_inline_uv_and_helper(self):
+        base = '[packages]\naiohttp = "==3.9.1"\n'
+        for url in (
+            "https://pypi.internal.example/simple",
+            "http://mirror.worker.example:8080/simple",
+            "HTTPS://UPPER.example/simple",
+        ):
+            old = (
+                '[[source]]\nname = "mirror"\nurl = "'
+                + url
+                + '"\nverify_ssl = true\n\n'
+                + base
+            )
+            new = old + 'tenacity = "==8.2.3"\n'
+            assert self._pair("pipfile", old, new) == (False, False), url
+            assert self._content("services/worker/Pipfile", old, new) == [], url
+
+        inline_old = (
+            '[packages]\naiohttp = { version = "==3.9.1", index = "mirror" }\n'
+        )
+        inline_new = inline_old + (
+            'tenacity = { version = "==8.2.3", index = "mirror" }\n'
+        )
+        assert self._pair("pipfile", inline_old, inline_new) == (False, False)
+        assert (
+            self._content("services/worker/Pipfile", inline_old, inline_new)
+            == []
+        )
+
+        uv_old = '[project]\nname = "worker"\ndependencies = ["aiohttp==3.9.1"]\n'
+        uv_new = (
+            '[project]\nname = "worker"\n'
+            'dependencies = ["aiohttp==3.9.1", "tenacity==8.2.3"]\n'
+            '[tool.uv.sources]\ntenacity = { index = "internal" }\n'
+        )
+        assert self._pair("toml", uv_old, uv_new) == (False, False)
+        assert (
+            self._content(
+                "services/worker/pyproject.toml", uv_old, uv_new
+            )
+            == []
+        )
+
+        good = json.dumps(
+            [
+                {
+                    "name": "mirror",
+                    "url": "https://mirror.worker.example/simple",
+                    "verify_ssl": True,
+                }
+            ]
+        )
+        assert auto_mode._is_registry_index_source(good, "pipfile") is True
+        for url in (
+            "git+https://git.example.com/simple",
+            "file:///opt/wheels/simple",
+            "./vendor/simple",
+            "ftp://ftp.example.com/simple",
+            "http://[::1/simple",
+            "https:///simple",
+            "",
+        ):
+            bad = json.dumps([{"name": "mirror", "url": url}])
+            assert (
+                auto_mode._is_registry_index_source(bad, "pipfile") is False
+            ), url
+
+        for bad in (
+            None,
+            123,
+            "not json",
+            json.dumps([]),
+            json.dumps([{"name": "mirror"}]),
+            json.dumps([{"name": "mirror", "url": 123}]),
+            json.dumps([{"name": "", "url": "https://x"}]),
+            json.dumps(
+                [{"name": "mirror", "url": "https://x", "extra": True}]
+            ),
+            json.dumps({"url": "https://x"}),
+        ):
+            assert (
+                auto_mode._is_registry_index_source(bad, "pipfile") is False
+            ), bad
+        assert (
+            auto_mode._is_registry_index_source(
+                json.dumps({"index": "mirror"}), "pipfile"
+            )
+            is True
+        )
+        assert (
+            auto_mode._is_registry_index_source(
+                json.dumps({"index": "mirror"}), "toml"
+            )
+            is True
+        )
+        assert (
+            auto_mode._is_registry_index_source(
+                json.dumps({"index": "mirror", "path": "../x"}), "toml"
+            )
+            is False
+        )
+        assert auto_mode._is_http_index_url("http://[::1/simple") is False
+        assert auto_mode._is_http_index_url(None) is False
+        assert auto_mode._is_http_index_url("https:///simple") is False
+        assert (
+            auto_mode._is_http_index_url("HTTPS://UPPER.example/simple")
+            is True
         )
