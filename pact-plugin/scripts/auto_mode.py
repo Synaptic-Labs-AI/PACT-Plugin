@@ -431,13 +431,18 @@ _DATA_DELETION_PATTERNS = (
 _SECRET_PATTERNS = (
     re.compile(r"-----BEGIN [A-Z ]{0,128}PRIVATE KEY-----"),
     re.compile(
-        r"(?i)(?:api[_-]?key|secret|password|access[_-]?token)\w{0,64}[\"']?\s{0,64}[:=]\s{0,64}"
+        r"(?i)(?:api[_-]?key|secret|password|access[_-]?token|access[_-]?key|private[_-]?key)\w{0,64}[\"']?\s{0,64}[:=]\s{0,64}"
         r"(?:[\"'][^\"']{8,1024}[\"']|"
         r"(?!(?:[A-Za-z_][A-Za-z0-9_]{0,64}\.){0,64}[A-Za-z_][A-Za-z0-9_]{0,64}\s{0,64}[\(\[{])"
         r"(?=[A-Za-z0-9_+/=.!@#$%^&*~?|:\-]{0,1024}[0-9+/=!@#$%^&*~?|:\-])"
         r"[A-Za-z0-9_+/=.!@#$%^&*~?|:\-]{12,1024})"
     ),
     re.compile(r"\b(?:ghp_|gho_|github_pat_)\w{1,256}"),
+    re.compile(
+        r"\b[A-Z][A-Z0-9_]{0,64}[\"']?\s{0,64}[:=]\s{0,64}"
+        r"(?!(?:[A-Za-z_][A-Za-z0-9_]{0,64}\.){0,64}[A-Za-z_][A-Za-z0-9_]{0,64}\s{0,64}[\(\[{])"
+        r"[A-Za-z]{12,1024}(?![A-Za-z0-9_])"
+    ),
 )
 
 
@@ -447,7 +452,10 @@ def _line_has_secret(line: str) -> bool:
         and _SECRET_PATTERNS[0].search(line) is not None
     ):
         return True
-    if (":" in line or "=" in line) and _SECRET_PATTERNS[1].search(line) is not None:
+    if (":" in line or "=" in line) and (
+        _SECRET_PATTERNS[1].search(line) is not None
+        or _SECRET_PATTERNS[3].search(line) is not None
+    ):
         return True
     if any(
         token in line for token in ("ghp_", "gho_", "github_pat_")
@@ -1925,12 +1933,22 @@ def _read_state_unlocked(root: Path) -> dict:
 
 def _write_state_unlocked(root: Path, state: dict) -> None:
     temp_path = root / f".state.json.{os.getpid()}.tmp"
+    fd = None
     try:
-        with open(temp_path, "w", encoding="utf-8") as handle:
+        # Create the temp file at 0600 from the start so the lease token is
+        # never readable under the default umask before chmod.
+        fd = os.open(
+            temp_path,
+            os.O_WRONLY | os.O_CREAT | os.O_TRUNC,
+            0o600,
+        )
+        os.fchmod(fd, 0o600)
+        handle = os.fdopen(fd, "w", encoding="utf-8")
+        fd = None
+        with handle:
             json.dump(state, handle, ensure_ascii=False)
             handle.flush()
             os.fsync(handle.fileno())
-        os.chmod(temp_path, 0o600)
         os.replace(temp_path, root / "state.json")
     except OSError as exc:
         try:
@@ -1938,6 +1956,12 @@ def _write_state_unlocked(root: Path, state: dict) -> None:
         except OSError:
             pass
         raise FactError("state_unwritable", f"cannot write state.json: {exc}")
+    finally:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
 
 
 def _append_ledger_unlocked(root: Path, row: dict) -> None:
@@ -3908,18 +3932,18 @@ def _header_path(line: str, prefix: str):
     return path
 
 
-def parse_diff_lines(diff_text: str):
-    """Parse a unified diff's added/deleted lines structurally.
+def _parse_diff_line_hunks(diff_text: str):
+    """Parse a unified diff into flat lines and per-hunk line groups.
 
-    Splits on "\\n" only and consumes each file's `--- `/`+++ ` header pair
-    only before its first `@@` hunk; each hunk then consumes exactly the
-    old/new line counts its `@@ -a,b +c,d @@` header declares, so an added
-    content line that renders as `+++ ` is content rather than a header.
-    Git-quoted paths are C-unquoted. Malformed hunk accounting raises
-    DiffParseError, which classify_boundary maps to unclassified fail-closed.
+    Returns ``(added, deleted, added_hunks, deleted_hunks)``: the flat
+    path-to-lines maps plus path-to-list-of-hunks so callers whose state must
+    reset at hunk boundaries (Rust raw-string scanning) can scan each hunk
+    separately. See parse_diff_lines for the structural contract.
     """
     added: dict[str, list[str]] = {}
     deleted: dict[str, list[str]] = {}
+    added_hunks: dict[str, list[list[str]]] = {}
+    deleted_hunks: dict[str, list[list[str]]] = {}
     lines = diff_text.split("\n")
     total = len(lines)
     index = 0
@@ -3967,6 +3991,8 @@ def parse_diff_lines(diff_text: str):
                     raise DiffParseError(f"line {index + 1}: both path headers are /dev/null")
                 added.setdefault(current_path, [])
                 deleted.setdefault(current_path, [])
+                added_hunks.setdefault(current_path, [])
+                deleted_hunks.setdefault(current_path, [])
                 seen_new_header = True
                 index += 1
                 continue
@@ -3986,6 +4012,8 @@ def parse_diff_lines(diff_text: str):
                 raise DiffParseError(f"line {index + 1}: malformed hunk header: {line!r}")
             old_remaining = int(match.group(2)) if match.group(2) is not None else 1
             new_remaining = int(match.group(4)) if match.group(4) is not None else 1
+            hunk_added: list[str] = []
+            hunk_deleted: list[str] = []
             index += 1
             while old_remaining > 0 or new_remaining > 0:
                 if index >= total:
@@ -3998,12 +4026,16 @@ def parse_diff_lines(diff_text: str):
                     index += 1
                     continue
                 if hunk_line.startswith("-") and old_remaining > 0:
-                    deleted.setdefault(current_path, []).append(hunk_line[1:])
+                    value = hunk_line[1:]
+                    deleted.setdefault(current_path, []).append(value)
+                    hunk_deleted.append(value)
                     old_remaining -= 1
                     index += 1
                     continue
                 if hunk_line.startswith("+") and new_remaining > 0:
-                    added.setdefault(current_path, []).append(hunk_line[1:])
+                    value = hunk_line[1:]
+                    added.setdefault(current_path, []).append(value)
+                    hunk_added.append(value)
                     new_remaining -= 1
                     index += 1
                     continue
@@ -4016,6 +4048,10 @@ def parse_diff_lines(diff_text: str):
                     f"line {index + 1}: hunk accounting mismatch (expected "
                     f"{old_remaining} old / {new_remaining} new lines): {hunk_line!r}"
                 )
+            if hunk_added:
+                added_hunks.setdefault(current_path, []).append(hunk_added)
+            if hunk_deleted:
+                deleted_hunks.setdefault(current_path, []).append(hunk_deleted)
             continue
         if line.startswith("\\"):
             index += 1
@@ -4029,6 +4065,20 @@ def parse_diff_lines(diff_text: str):
 
     if in_file and seen_old_header and not seen_new_header:
         raise DiffParseError("dangling old path header at end of diff")
+    return added, deleted, added_hunks, deleted_hunks
+
+
+def parse_diff_lines(diff_text: str):
+    """Parse a unified diff's added/deleted lines structurally.
+
+    Splits on "\\n" only and consumes each file's `--- `/`+++ ` header pair
+    only before its first `@@` hunk; each hunk then consumes exactly the
+    old/new line counts its `@@ -a,b +c,d @@` header declares, so an added
+    content line that renders as `+++ ` is content rather than a header.
+    Git-quoted paths are C-unquoted. Malformed hunk accounting raises
+    DiffParseError, which classify_boundary maps to unclassified fail-closed.
+    """
+    added, deleted, _, _ = _parse_diff_line_hunks(diff_text)
     return added, deleted
 
 
@@ -8055,20 +8105,27 @@ def _prune_empty_source_table(value):
 
 def _canonical_source_table_json(value) -> str:
     """Canonical JSON for a manifest source table; stable key order."""
-    return json.dumps(
-        value,
-        sort_keys=True,
-        separators=(",", ":"),
-        ensure_ascii=False,
-        default=str,
-    )
+    try:
+        return json.dumps(
+            value,
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+            default=str,
+        )
+    except (ValueError, RecursionError):
+        return _inline_constraint_fallback_token(value)
 
 
 def _record_source_table(pairs, key: str, raw) -> None:
     """Record a pruned canonical source table; an empty table records nothing."""
     if not isinstance(raw, dict):
         return
-    pruned = _prune_empty_source_table(raw)
+    try:
+        pruned = _prune_empty_source_table(raw)
+    except RecursionError:
+        pairs.source_tables[key] = _inline_constraint_fallback_token(raw)
+        return
     if pruned:
         pairs.source_tables[key] = _canonical_source_table_json(pruned)
 
@@ -12641,6 +12698,8 @@ def _yaml_flow_bracket_outside_quotes(text: str) -> bool:
 
 
 def _yaml_comment_stripped(line: str):
+    if "#" not in line and "'" not in line and '"' not in line:
+        return line, False
     out = []
     quote = None
     scalar_start = True
@@ -12757,6 +12816,8 @@ def _yaml_value_escape_bearing(content: str) -> bool:
     text = content.strip()
     if not text:
         return False
+    if "&" not in text and "*" not in text and "!" not in text:
+        return False
     quote = None
     scalar_start = True
     index = 0
@@ -12852,7 +12913,8 @@ def _yaml_flow_collection_end(text: str, start: int) -> int | None:
     return None
 
 
-def _yaml_flow_merge_key_value_bearing(value: str, depth: int = 1) -> bool:
+def _yaml_flow_merge_key_value_bearing_exact(value: str, depth: int = 1) -> bool:
+    """Reference recursive flow-merge analysis (used for malformed fallback)."""
     if depth > _PNPM_WORKSPACE_MAX_DEPTH:
         return True
     text = value.strip()
@@ -12875,7 +12937,9 @@ def _yaml_flow_merge_key_value_bearing(value: str, depth: int = 1) -> bool:
                 key, raw_value = split
             if _pnpm_flow_map_key_norm(key) == "<<":
                 return True
-            if raw_value and _yaml_flow_merge_key_value_bearing(raw_value, depth + 1):
+            if raw_value and _yaml_flow_merge_key_value_bearing_exact(
+                raw_value, depth + 1
+            ):
                 return True
         return False
     if text.startswith("["):
@@ -12885,9 +12949,312 @@ def _yaml_flow_merge_key_value_bearing(value: str, depth: int = 1) -> bool:
         if items is None:
             return False
         return any(
-            _yaml_flow_merge_key_value_bearing(item, depth + 1) for item in items
+            _yaml_flow_merge_key_value_bearing_exact(item, depth + 1)
+            for item in items
         )
     return False
+
+
+def _trim_span(text: str, start: int, end: int):
+    while start < end and text[start].isspace():
+        start += 1
+    while end > start and text[end - 1].isspace():
+        end -= 1
+    return start, end
+
+
+_FLOW_SPACE_CHARS = "\t\n\v\f\r "
+
+
+def _flow_finalize_root(text, root, root_kind, open_index, close_index, nodes):
+    if (root_kind == "{" and text[close_index] != "}") or (
+        root_kind == "[" and text[close_index] != "]"
+    ):
+        return nodes, "unclean", None
+    if root[3] < close_index or root[2]:
+        root[2].append((root[3], close_index, root[4]))
+    nodes[(open_index, close_index + 1)] = (root_kind, root[2])
+    return nodes, "clean", close_index + 1
+
+
+def _flow_parse_collection_plain(
+    text: str, open_index: int, depth: int, known_end
+):
+    """Quote-free single-pass collection parse (fast path)."""
+    limit = _PNPM_WORKSPACE_MAX_DEPTH - depth
+    nodes = {}
+    root_kind = text[open_index]
+    root = [root_kind, open_index, [], open_index + 1, None]
+    stack = [root]
+    index = open_index + 1
+    length = len(text)
+    stop = known_end - 1 if known_end is not None else None
+    while (stop is None and index < length) or (stop is not None and index < stop):
+        char = text[index]
+        if char == "{" or char == "[":
+            if len(stack) <= limit:
+                stack.append([char, index, [], index + 1, None])
+            else:
+                stack.append(1 if char == "{" else 0)
+            index += 1
+            continue
+        if char == "}" or char == "]":
+            if len(stack) <= 1:
+                if stop is None:
+                    return _flow_finalize_root(
+                        text, root, root_kind, open_index, index, nodes
+                    )
+                return nodes, "unclean", None
+            top = stack.pop()
+            if type(top) is list:
+                opener = top[0]
+                if (opener == "{" and char != "}") or (
+                    opener == "[" and char != "]"
+                ):
+                    return nodes, "unclean", None
+                if top[3] < index or top[2]:
+                    top[2].append((top[3], index, top[4]))
+                nodes[(top[1], index + 1)] = (opener, top[2])
+            elif (top == 1 and char != "}") or (top == 0 and char != "]"):
+                return nodes, "unclean", None
+            index += 1
+            continue
+        if char == ",":
+            top = stack[-1]
+            if type(top) is list:
+                top[2].append((top[3], index, top[4]))
+                top[3] = index + 1
+                top[4] = None
+            index += 1
+            continue
+        if char == ":":
+            top = stack[-1]
+            if type(top) is list and top[0] == "{" and top[4] is None:
+                top[4] = index
+            index += 1
+            continue
+        index += 1
+    if stop is None:
+        return nodes, "unclean", None
+    if len(stack) != 1:
+        return nodes, "unclean", None
+    return _flow_finalize_root(text, root, root_kind, open_index, stop, nodes)
+
+
+def _flow_parse_collection_quoted(
+    text: str, open_index: int, depth: int, known_end
+):
+    """Single-pass collection parse carrying the splitter quote state."""
+    limit = _PNPM_WORKSPACE_MAX_DEPTH - depth
+    nodes = {}
+    root_kind = text[open_index]
+    root = [root_kind, open_index, [], open_index + 1, None]
+    stack = [root]
+    quote = None
+    escaped = False
+    scalar_start = True
+    quote_closed = False
+    index = open_index + 1
+    length = len(text)
+    stop = known_end - 1 if known_end is not None else None
+    bound = stop if stop is not None else length
+    while (stop is None and index < length) or (stop is not None and index < stop):
+        char = text[index]
+        if quote is not None:
+            if quote == "'":
+                if char == "'":
+                    if index + 1 < bound and text[index + 1] == "'":
+                        index += 2
+                        continue
+                    quote = None
+                    quote_closed = True
+            elif escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                quote = None
+                quote_closed = True
+            index += 1
+            continue
+        if quote_closed:
+            if char in _FLOW_SPACE_CHARS or (
+                char > "\x7f" and char.isspace()
+            ):
+                index += 1
+                continue
+            if char not in ",:]}":
+                return nodes, "unclean", None
+            quote_closed = False
+        if char == "{" or char == "[":
+            if len(stack) <= limit:
+                stack.append([char, index, [], index + 1, None])
+            else:
+                stack.append(1 if char == "{" else 0)
+            scalar_start = True
+            index += 1
+            continue
+        if char == "}" or char == "]":
+            if len(stack) <= 1:
+                if stop is None:
+                    return _flow_finalize_root(
+                        text, root, root_kind, open_index, index, nodes
+                    )
+                return nodes, "unclean", None
+            top = stack.pop()
+            if type(top) is list:
+                opener = top[0]
+                if (opener == "{" and char != "}") or (
+                    opener == "[" and char != "]"
+                ):
+                    return nodes, "unclean", None
+                if top[3] < index or top[2]:
+                    top[2].append((top[3], index, top[4]))
+                nodes[(top[1], index + 1)] = (opener, top[2])
+            elif (top == 1 and char != "}") or (top == 0 and char != "]"):
+                return nodes, "unclean", None
+            scalar_start = False
+            index += 1
+            continue
+        if char == ",":
+            top = stack[-1]
+            if type(top) is list:
+                top[2].append((top[3], index, top[4]))
+                top[3] = index + 1
+                top[4] = None
+            scalar_start = True
+            index += 1
+            continue
+        if char == ":":
+            top = stack[-1]
+            if type(top) is list and top[0] == "{" and top[4] is None:
+                top[4] = index
+            scalar_start = True
+            index += 1
+            continue
+        if char in ("'", '"') and scalar_start:
+            quote = char
+            escaped = False
+            scalar_start = False
+            index += 1
+            continue
+        if char not in _FLOW_SPACE_CHARS and not (
+            char > "\x7f" and char.isspace()
+        ):
+            scalar_start = False
+        index += 1
+    if stop is None:
+        return nodes, "unclean", None
+    if quote is not None:
+        return nodes, "unclosed_quote", None
+    if len(stack) != 1:
+        return nodes, "unclean", None
+    return _flow_finalize_root(text, root, root_kind, open_index, stop, nodes)
+
+
+def _flow_parse_collection(
+    text: str, open_index: int, depth: int, known_end=None
+):
+    """Parse one flow collection span in a single pass.
+
+    Builds per-frame item spans and first top-level colon positions for every
+    frame that recursive evaluation can reach (depth + relative_nesting <=
+    the depth cap), so evaluation never rescans nested text. Returns
+    (nodes, status, root_end) where status is "clean", "unclosed_quote" (the
+    root splitter returns None, hence False, without recursion) or "unclean"
+    (the fast parser cannot guarantee parity; caller falls back to the
+    reference recursive implementation).
+    """
+    end = known_end if known_end is not None else len(text)
+    if (
+        text.find("'", open_index, end) == -1
+        and text.find('"', open_index, end) == -1
+    ):
+        return _flow_parse_collection_plain(text, open_index, depth, known_end)
+    return _flow_parse_collection_quoted(text, open_index, depth, known_end)
+
+
+def _flow_eval_value(text: str, start: int, end: int, depth: int, nodes):
+    if depth > _PNPM_WORKSPACE_MAX_DEPTH:
+        return True, True
+    a, b = _trim_span(text, start, end)
+    if a >= b:
+        return False, True
+    opener = text[a]
+    if opener not in ("{", "["):
+        return False, True
+    closer = "}" if opener == "{" else "]"
+    if text[b - 1] != closer:
+        return False, True
+    node = nodes.get((a, b))
+    if node is None:
+        return False, False
+    return _flow_eval_node(text, node, depth, nodes)
+
+
+def _flow_eval_node(text: str, node, depth: int, nodes):
+    kind, items = node
+    if kind == "[":
+        for item_start, item_end, _colon in items:
+            result, clean = _flow_eval_value(
+                text, item_start, item_end, depth + 1, nodes
+            )
+            if not clean:
+                return False, False
+            if result:
+                return True, True
+        return False, True
+    for item_start, item_end, colon in items:
+        a, b = _trim_span(text, item_start, item_end)
+        if a >= b:
+            continue
+        if colon is not None:
+            key = text[a:colon]
+            has_value = colon + 1 < b
+        else:
+            key = text[a:b]
+            has_value = False
+        if _pnpm_flow_map_key_norm(key) == "<<":
+            return True, True
+        if has_value:
+            result, clean = _flow_eval_value(
+                text, colon + 1, b, depth + 1, nodes
+            )
+            if not clean:
+                return False, False
+            if result:
+                return True, True
+    return False, True
+
+
+def _flow_value_bearing(text: str, start: int, end: int, depth: int):
+    """Fast (result, clean) for a value span; clean=False means fall back."""
+    if depth > _PNPM_WORKSPACE_MAX_DEPTH:
+        return True, True
+    a, b = _trim_span(text, start, end)
+    if a >= b:
+        return False, True
+    opener = text[a]
+    if opener not in ("{", "["):
+        return False, True
+    closer = "}" if opener == "{" else "]"
+    if text[b - 1] != closer:
+        return False, True
+    nodes, status, _root_end = _flow_parse_collection(
+        text, a, depth, known_end=b
+    )
+    if status == "unclean":
+        return False, False
+    if status == "unclosed_quote":
+        return False, True
+    return _flow_eval_node(text, nodes[(a, b)], depth, nodes)
+
+
+def _yaml_flow_merge_key_value_bearing(value: str, depth: int = 1) -> bool:
+    result, clean = _flow_value_bearing(value, 0, len(value), depth)
+    if clean:
+        return result
+    return _yaml_flow_merge_key_value_bearing_exact(value, depth)
 
 
 def _yaml_flow_merge_key_bearing(content: str, depth: int = 1) -> bool:
@@ -12897,6 +13264,7 @@ def _yaml_flow_merge_key_bearing(content: str, depth: int = 1) -> bool:
     text = content.strip()
     if not text:
         return False
+    quote_free = "'" not in text and '"' not in text
     quote = None
     scalar_start = True
     index = 0
@@ -12927,16 +13295,38 @@ def _yaml_flow_merge_key_bearing(content: str, depth: int = 1) -> bool:
             index += 1
             continue
         if char in "{[":
+            if quote_free:
+                nodes, status, root_end = _flow_parse_collection(
+                    text, index, depth
+                )
+                if status == "clean":
+                    result, clean = _flow_eval_node(
+                        text, nodes[(index, root_end)], depth, nodes
+                    )
+                    if clean:
+                        if result:
+                            return True
+                        index = root_end
+                        scalar_start = False
+                        continue
             end = _yaml_flow_collection_end(text, index)
             if end is not None:
-                if _yaml_flow_merge_key_value_bearing(
-                    text[index : end + 1], depth
-                ):
+                result, clean = _flow_value_bearing(text, index, end + 1, depth)
+                if not clean:
+                    result = _yaml_flow_merge_key_value_bearing_exact(
+                        text[index : end + 1], depth
+                    )
+                if result:
                     return True
                 index = end + 1
                 scalar_start = False
                 continue
-            return _yaml_flow_merge_key_value_bearing(text[index:], depth)
+            result, clean = _flow_value_bearing(text, index, length, depth)
+            if not clean:
+                result = _yaml_flow_merge_key_value_bearing_exact(
+                    text[index:], depth
+                )
+            return result
         if char.isspace() or char in ":[{,":
             scalar_start = True
         else:
@@ -13568,20 +13958,17 @@ def _inline_constraint_fallback_token(value, depth: int = 0) -> str:
             members += ","
         return f"({members})"
     if isinstance(value, dict):
-        items = sorted(
-            value.items(),
-            key=lambda item: (
-                _inline_constraint_fallback_token(item[0], depth + 1),
-                _inline_constraint_fallback_token(item[1], depth + 1),
-            ),
-        )
-        members = ",".join(
-            _inline_constraint_fallback_token(key, depth + 1)
-            + ":"
-            + _inline_constraint_fallback_token(item, depth + 1)
-            for key, item in items
-        )
-        return "{" + members + "}"
+        # Render each key/value once: sorting and joining from the cached
+        # strings keeps a depth-d nested dict linear instead of exponential.
+        rendered = [
+            (
+                _inline_constraint_fallback_token(key, depth + 1),
+                _inline_constraint_fallback_token(item, depth + 1),
+            )
+            for key, item in value.items()
+        ]
+        rendered.sort()
+        return "{" + ",".join(key + ":" + item for key, item in rendered) + "}"
     try:
         return repr(value)
     except (ValueError, RecursionError):
@@ -14728,6 +15115,8 @@ def classify_boundary(diff_facts: dict, policy: dict) -> list[str]:
     numstat = diff_facts.get("numstat") or {}
     added = diff_facts.get("added_lines") or {}
     deleted = diff_facts.get("deleted_lines") or {}
+    added_hunks = diff_facts.get("added_line_hunks")
+    deleted_hunks = diff_facts.get("deleted_line_hunks")
     non_test_added_lines = [
         line
         for path, lines in added.items()
@@ -14784,10 +15173,30 @@ def classify_boundary(diff_facts: dict, policy: dict) -> list[str]:
         path_added = added.get(path) or []
         path_deleted = deleted.get(path) or []
         if rust_path and not is_test_path:
-            if not (
-                _has_rust_test_marker(path_added)
-                or _has_rust_test_marker(path_deleted)
-            ):
+            hunk_dict = added_hunks if isinstance(added_hunks, dict) else deleted_hunks
+            if isinstance(hunk_dict, dict):
+                # Scan each hunk on its own so an unclosed raw-string opener
+                # in one hunk cannot hide a test marker in a later hunk.
+                rust_groups = [
+                    hunk
+                    for hunk in (
+                        (added_hunks if isinstance(added_hunks, dict) else {}).get(path)
+                        or []
+                    )
+                    + (
+                        (deleted_hunks if isinstance(deleted_hunks, dict) else {}).get(path)
+                        or []
+                    )
+                ]
+                marker_found = any(
+                    _has_rust_test_marker(hunk) for hunk in rust_groups
+                )
+            else:
+                marker_found = (
+                    _has_rust_test_marker(path_added)
+                    or _has_rust_test_marker(path_deleted)
+                )
+            if not marker_found:
                 continue
         if file_status.get(path) == "D":
             matched["fewer_tests"] = True
@@ -15283,6 +15692,8 @@ def _collect_diff_facts(repo: Path, merge_bases, head_sha: str) -> dict:
             "numstat": {},
             "added_lines": {},
             "deleted_lines": {},
+            "added_line_hunks": {},
+            "deleted_line_hunks": {},
             "manifest_contents": {},
             "diff_error": f"criss-cross merge: {len(bases)} merge bases ({', '.join(bases)})",
         }
@@ -15351,6 +15762,8 @@ def _collect_diff_facts(repo: Path, merge_bases, head_sha: str) -> dict:
             "numstat": {},
             "added_lines": {},
             "deleted_lines": {},
+            "added_line_hunks": {},
+            "deleted_line_hunks": {},
             "manifest_contents": {},
             "diff_error": str(exc),
         }
@@ -15365,9 +15778,15 @@ def _collect_diff_facts(repo: Path, merge_bases, head_sha: str) -> dict:
         numstat = {}
         diff_error = diff_error or f"numstat parse error: {exc}"
     try:
-        added_lines, deleted_lines = parse_diff_lines(unified_text)
+        (
+            added_lines,
+            deleted_lines,
+            added_line_hunks,
+            deleted_line_hunks,
+        ) = _parse_diff_line_hunks(unified_text)
     except DiffParseError as exc:
         added_lines, deleted_lines = {}, {}
+        added_line_hunks, deleted_line_hunks = {}, {}
         diff_error = diff_error or f"unified diff parse error: {exc}"
     try:
         files = parse_raw_diff(raw_text)
@@ -15402,6 +15821,8 @@ def _collect_diff_facts(repo: Path, merge_bases, head_sha: str) -> dict:
         "numstat": numstat,
         "added_lines": added_lines,
         "deleted_lines": deleted_lines,
+        "added_line_hunks": added_line_hunks,
+        "deleted_line_hunks": deleted_line_hunks,
         "manifest_contents": manifest_contents,
         "diff_error": diff_error,
     }

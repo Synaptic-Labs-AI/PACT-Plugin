@@ -56421,6 +56421,9 @@ class TestRound85Independent:
             ['let s = r##"a "# b"##;', "#[test]"],
             ['let s = br#"a " b"#;', "#[test]"],
             ['let s = cr#"a " b"#;', "#[test]"],
+            ['let s = r#"a " b"#; #[test]'],
+            ['let s = br#"a " b"#; #[test]'],
+            ['let s = cr##"a "# b"##; #[test]'],
             ['let s = "unterminated', "#[test]"],
             [r"""const C: char = '"'; #[test] fn t() {}"""],
             [r"""const C: char = ']'; #[test] fn t() {}"""],
@@ -56435,6 +56438,8 @@ class TestRound85Independent:
             ['#[doc = r#"a " b"#]'],
             ['let s = r#"#[test]"#;'],
             ['let s = br#"#[test]"#;', "fn t() {}"],
+            ['let s = r#"a " #[test]"#;'],
+            ['let s = br#"a " #[test]"#;', "fn t() {}"],
             [r"""const C: char = '"'; let s = "#[test]";"""],
             [r"""fn f<'static>(x: &'static str) {}"""],
             [r"""#[foo('[', ignore)]"""],
@@ -56771,3 +56776,1023 @@ class TestRound85Independent:
             )
         )
         assert classes65 == ["unclassified"]
+
+
+class TestRound86Remediation:
+    _content_facts = staticmethod(_content_facts)
+
+    def _classify(self, facts):
+        return auto_mode.classify_boundary(facts, _policy())
+
+    def _git(self, repo, *args):
+        proc = subprocess.run(
+            ["git", "-C", str(repo), *args],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=60,
+        )
+        assert proc.returncode == 0, (args, proc.stdout, proc.stderr)
+        return proc.stdout.strip()
+
+    def _isolated_git_env(self, tmp_path, monkeypatch):
+        home = tmp_path / "git-home"
+        home.mkdir(exist_ok=True)
+        config = tmp_path / "gitconfig"
+        config.write_text("", encoding="utf-8")
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+        monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
+        monkeypatch.setenv("GIT_TERMINAL_PROMPT", "0")
+        for key in (
+            "GIT_CONFIG_COUNT",
+            "GIT_CONFIG_KEY_0",
+            "GIT_CONFIG_VALUE_0",
+            "GIT_CONFIG_PARAMETERS",
+        ):
+            monkeypatch.delenv(key, raising=False)
+
+    def _commit_pair(self, tmp_path, monkeypatch, base_files, head_files, name="repo"):
+        self._isolated_git_env(tmp_path, monkeypatch)
+        repo = tmp_path / name
+        repo.mkdir()
+        self._git(repo, "init", "-q")
+        self._git(repo, "config", "user.name", "test")
+        self._git(repo, "config", "user.email", "test@example.com")
+        self._git(repo, "config", "commit.gpgsign", "false")
+        for relpath, content in base_files.items():
+            target = repo / relpath
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content, encoding="utf-8")
+        self._git(repo, "add", *base_files.keys())
+        self._git(repo, "commit", "-q", "-m", "base")
+        base = self._git(repo, "rev-parse", "HEAD")
+        for relpath, content in head_files.items():
+            target = repo / relpath
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content, encoding="utf-8")
+        self._git(repo, "add", *head_files.keys())
+        self._git(repo, "commit", "-q", "-m", "head")
+        head = self._git(repo, "rev-parse", "HEAD")
+        return repo, base, head
+
+    # --- R86-1: linear inline fallback dict rendering ---
+
+    def test_round86_inline_fallback_dict_byte_identical_and_bounded(self):
+        assert (
+            auto_mode._inline_constraint_fallback_token({"b": 1, "a": 2})
+            == "{'a':0x2,'b':0x1}"
+        )
+        assert (
+            auto_mode._inline_constraint_fallback_token({2: "x", 1: "y"})
+            == "{0x1:'y',0x2:'x'}"
+        )
+        nested = {"outer": {"b": [1, 2], "a": "s"}}
+        assert (
+            auto_mode._inline_constraint_fallback_token(nested)
+            == "{'outer':{'a':'s','b':[0x1,0x2]}}"
+        )
+        first = {"b": 1, "a": {"d": 4, "c": 3}}
+        second = {"a": {"c": 3, "d": 4}, "b": 1}
+        assert auto_mode._inline_constraint_fallback_token(
+            first
+        ) == auto_mode._inline_constraint_fallback_token(second)
+        assert auto_mode._inline_constraint_fallback_token(
+            first
+        ) == auto_mode._inline_constraint_fallback_token(first)
+
+        deep = 1
+        for _ in range(65):
+            deep = {"k": deep}
+        deep_token = auto_mode._inline_constraint_fallback_token(deep)
+        assert "<dict:depth>" in deep_token
+        shallow = 1
+        for _ in range(64):
+            shallow = {"k": shallow}
+        assert auto_mode._inline_constraint_fallback_token(shallow) != deep_token
+
+        big = 10 ** 5000
+        assert auto_mode._inline_constraint_fallback_token(
+            big
+        ) != auto_mode._inline_constraint_fallback_token(big + 1)
+        assert auto_mode._inline_constraint_fallback_token(
+            {"v": big}
+        ) != auto_mode._inline_constraint_fallback_token({"v": big + 1})
+
+    def test_round86_inline_fallback_dict_cost_linear(self):
+        def nested(depth):
+            value = 10 ** 5000
+            for _ in range(depth):
+                value = {"a": value}
+            return value
+
+        times = {}
+        for depth in (8, 10, 12, 16, 20):
+            value = nested(depth)
+            start = time.perf_counter()
+            token = auto_mode._inline_constraint_fallback_token(value)
+            times[depth] = time.perf_counter() - start
+            assert token
+        assert times[16] < 0.05, times
+        assert times[20] < 0.1, times
+        assert times[20] < times[10] * 25.0 + 0.02, times
+
+        def pyproject_markers(depth):
+            inner = "0x" + "f" * 5000
+            for _ in range(depth):
+                inner = "{ a = " + inner + " }"
+            return (
+                '[tool.poetry.dependencies]\n'
+                'requests = { version = "^1.0", markers = '
+                + inner
+                + " }\n"
+            )
+
+        old_text = (
+            '[tool.poetry.dependencies]\n'
+            'requests = { version = "^1.0", markers = "python_version >= \'3.8\'" }\n'
+        )
+        new_text = pyproject_markers(20)
+        facts = self._content_facts("pyproject.toml", old_text, new_text)
+        start = time.perf_counter()
+        classes = self._classify(facts)
+        elapsed = time.perf_counter() - start
+        assert isinstance(classes, list)
+        assert "major_updates" in classes
+        assert elapsed < 1.0, elapsed
+        assert self._classify(facts) == classes
+
+    # --- R86-2: hunk-scoped Rust raw-string reset ---
+
+    RUST_HUNKS_BASE = (
+        "fn old() {\n"
+        '    let s = r#"OLD\n'
+        "    stuff\n"
+        '"#;\n'
+        "    let keep = 1;\n"
+        "}\n"
+        "\n"
+        "#[test]\n"
+        "fn real_test() {\n"
+        "    assert!(true);\n"
+        "}\n"
+    )
+    RUST_HUNKS_HEAD = (
+        "fn old() {\n"
+        '    let s = "replacement";\n'
+        '"#;\n'
+        "    let keep = 1;\n"
+        "}\n"
+    )
+
+    def test_round86_diff_hunks_reset_raw_state_across_hunks(
+        self, tmp_path, monkeypatch
+    ):
+        repo, base, head = self._commit_pair(
+            tmp_path,
+            monkeypatch,
+            {"src/lib.rs": self.RUST_HUNKS_BASE},
+            {"src/lib.rs": self.RUST_HUNKS_HEAD},
+            name="repo-raw",
+        )
+        facts = auto_mode._collect_diff_facts(repo, base, head)
+        assert facts["diff_error"] is None
+        deleted = facts["deleted_lines"]["src/lib.rs"]
+        hunks = facts["deleted_line_hunks"]["src/lib.rs"]
+        assert len(hunks) == 2
+        assert [line for hunk in hunks for line in hunk] == deleted
+        assert auto_mode._has_rust_test_marker(deleted) is False
+        assert [auto_mode._has_rust_test_marker(hunk) for hunk in hunks] == [
+            False,
+            True,
+        ]
+        assert auto_mode._has_rust_test_marker(hunks[1]) is True
+        assert self._classify(facts) == ["fewer_tests"]
+
+    def test_round86_diff_hunks_control_and_within_hunk_raw(
+        self, tmp_path, monkeypatch
+    ):
+        control_base = self.RUST_HUNKS_BASE.replace(
+            '    let s = r#"OLD\n', '    let s = "OLD";\n'
+        )
+        repo, base, head = self._commit_pair(
+            tmp_path,
+            monkeypatch,
+            {"src/lib.rs": control_base},
+            {"src/lib.rs": self.RUST_HUNKS_HEAD},
+            name="repo-control",
+        )
+        facts = auto_mode._collect_diff_facts(repo, base, head)
+        assert facts["diff_error"] is None
+        deleted = facts["deleted_lines"]["src/lib.rs"]
+        hunks = facts["deleted_line_hunks"]["src/lib.rs"]
+        assert len(hunks) == 2
+        assert auto_mode._has_rust_test_marker(deleted) is True
+        assert [auto_mode._has_rust_test_marker(hunk) for hunk in hunks] == [
+            False,
+            True,
+        ]
+        assert self._classify(facts) == ["fewer_tests"]
+
+        assert (
+            auto_mode._has_rust_test_marker(
+                ['let s = r#"a', 'b"#;', "#[test]"]
+            )
+            is True
+        )
+        assert (
+            auto_mode._has_rust_test_marker(
+                ['let s = r#"a', "#[test]", 'b"#;']
+            )
+            is False
+        )
+
+        flat_facts = _facts(
+            files=[_file("src/lib.rs")],
+            paths=["src/lib.rs"],
+            numstat={"src/lib.rs": {"added": 0, "deleted": 3, "binary": False}},
+            deleted_lines={"src/lib.rs": ['let s = r#"a', 'b"#;', "#[test]"]},
+        )
+        assert self._classify(flat_facts) == ["fewer_tests"]
+
+        hunk_facts = _facts(
+            files=[_file("src/lib.rs")],
+            paths=["src/lib.rs"],
+            numstat={"src/lib.rs": {"added": 0, "deleted": 3, "binary": False}},
+            deleted_lines={"src/lib.rs": ['let s = r#"a', 'b"#;', "#[test]"]},
+            deleted_line_hunks={
+                "src/lib.rs": [['let s = r#"a', 'b"#;'], ["#[test]"]]
+            },
+        )
+        assert self._classify(hunk_facts) == ["fewer_tests"]
+
+        hidden_facts = _facts(
+            files=[_file("src/lib.rs")],
+            paths=["src/lib.rs"],
+            numstat={"src/lib.rs": {"added": 0, "deleted": 3, "binary": False}},
+            deleted_lines={"src/lib.rs": ['let s = r#"a', "#[test]", 'b"#;']},
+            deleted_line_hunks={
+                "src/lib.rs": [['let s = r#"a', "#[test]", 'b"#;']]
+            },
+        )
+        assert self._classify(hidden_facts) == []
+
+        added_hunk_facts = _facts(
+            files=[_file("src/lib.rs")],
+            paths=["src/lib.rs"],
+            numstat={"src/lib.rs": {"added": 2, "deleted": 5, "binary": False}},
+            added_lines={"src/lib.rs": ['let s = r#"a', "#[test]"]},
+            added_line_hunks={"src/lib.rs": [['let s = r#"a'], ["#[test]"]]},
+            deleted_lines={
+                "src/lib.rs": ["a", "b", "c", "d", "e"],
+            },
+            deleted_line_hunks={"src/lib.rs": [["a", "b", "c", "d", "e"]]},
+        )
+        assert self._classify(added_hunk_facts) == ["fewer_tests"]
+
+    # --- R86-3: Cargo source tables tolerate huge integer literals ---
+
+    def test_round86_cargo_source_table_huge_int_no_raise(self):
+        huge_hex = "0x" + "f" * 5000
+        other_hex = "0x" + "e" * 5000
+        huge_dec = "9" * 5000
+        base = '[package]\nname = "x"\nversion = "0.1.0"\n'
+        patch_body = (
+            f'[patch.crates-io]\nfoo = {{ version = "1.0", x = {huge_hex} }}\n'
+        )
+        replace_body = (
+            f'[replace]\n"foo:1.0.0" = {{ version = "1.0", x = {huge_hex} }}\n'
+        )
+        other_patch_body = (
+            f'[patch.crates-io]\nfoo = {{ version = "1.0", x = {other_hex} }}\n'
+        )
+        patch_dec_body = (
+            f'[patch.crates-io]\nfoo = {{ version = "1.0", x = {huge_dec} }}\n'
+        )
+        replace_dec_body = (
+            f'[replace]\n"foo:1.0.0" = {{ version = "1.0", x = {huge_dec} }}\n'
+        )
+
+        pairs, bad = auto_mode._parse_cargo_content(base + patch_body)
+        assert bad is True
+        token = pairs.source_tables["cargo.patch"]
+        assert token.startswith("{'crates-io':{'foo':{'version':'1.0','x':0x")
+        pairs_again, _ = auto_mode._parse_cargo_content(base + patch_body)
+        assert pairs_again.source_tables["cargo.patch"] == token
+        pairs_other, _ = auto_mode._parse_cargo_content(base + other_patch_body)
+        assert pairs_other.source_tables["cargo.patch"] != token
+
+        replace_pairs, _ = auto_mode._parse_cargo_content(base + replace_body)
+        replace_token = replace_pairs.source_tables["cargo.replace"]
+        assert replace_token.startswith("{'foo:1.0.0':{'version':'1.0','x':0x")
+        replace_again, _ = auto_mode._parse_cargo_content(base + replace_body)
+        assert replace_again.source_tables["cargo.replace"] == replace_token
+
+        for body in (patch_dec_body, replace_dec_body):
+            dec_pairs, dec_bad = auto_mode._parse_cargo_content(base + body)
+            assert dec_bad is True
+            assert getattr(dec_pairs, "source_tables", {}) == {}
+
+        for body in (
+            patch_body,
+            replace_body,
+            patch_dec_body,
+            replace_dec_body,
+        ):
+            facts = self._content_facts("Cargo.toml", base, base + body)
+            classes = self._classify(facts)
+            assert isinstance(classes, list)
+            assert "unclassified" in classes
+            assert self._classify(facts) == classes
+
+        old_pkg = '{"name":"x","version":"1.0.0"}\n'
+        new_pkg = (
+            '{"name":"x","version":"1.0.0","overrides":{"foo":'
+            + huge_dec
+            + "}}\n"
+        )
+        npm_facts = self._content_facts("package.json", old_pkg, new_pkg)
+        assert self._classify(npm_facts) == ["unclassified"]
+
+    def test_round86_cargo_huge_int_cli_no_exit_3(self, tmp_path, monkeypatch):
+        huge_hex = "0x" + "f" * 5000
+        base = '[package]\nname = "x"\nversion = "0.1.0"\n'
+        head = (
+            base
+            + f'\n[patch.crates-io]\nfoo = {{ version = "1.0", x = {huge_hex} }}\n'
+        )
+        repo, base_sha, head_sha = self._commit_pair(
+            tmp_path,
+            monkeypatch,
+            {"Cargo.toml": base},
+            {"Cargo.toml": head},
+            name="repo-cargo",
+        )
+
+        class Ctx:
+            def __init__(self, repo, state_dir, policy_ref):
+                self.repo = repo
+                self._state = Path(state_dir)
+                self.policy_ref = policy_ref
+                self.state_dir_override = None
+
+            def repo_info(self):
+                return {"owner": "o", "repo": "r", "default_branch": "main"}
+
+            def state_root(self):
+                return self._state
+
+            def policy(self):
+                return {"effective": _policy(), "policy_sha": "p" * 40}
+
+        emitted = []
+        monkeypatch.setattr(
+            auto_mode,
+            "Context",
+            lambda repo, state_dir, policy_ref: Ctx(
+                repo, state_dir, policy_ref
+            ),
+        )
+        monkeypatch.setattr(auto_mode, "_emit", lambda payload: emitted.append(payload))
+        monkeypatch.setattr(auto_mode, "_require_lease_readonly", lambda *a, **k: {})
+        monkeypatch.setattr(
+            auto_mode, "_record_rows_with_lease", lambda *a, **k: None
+        )
+        rc = auto_mode.main(
+            [
+                "check",
+                "--repo",
+                str(repo),
+                "--state-dir",
+                str(tmp_path / "state"),
+                "--token",
+                "tok",
+                "--head",
+                head_sha,
+                "--base",
+                base_sha,
+            ]
+        )
+        assert rc != 3
+        assert rc == 1
+        assert emitted
+        assert "boundary:unclassified" in emitted[-1].get("reasons", [])
+
+    # --- R86-4a: linear pnpm flow-merge depth analysis ---
+
+    def test_round86_pnpm_flow_cost_and_boundary(self):
+        for depth, expected_bad in ((50, False), (64, False), (65, True)):
+            text = "unknownSection: " + "[" * depth + "]" * depth + "\n"
+            assert auto_mode._parse_pnpm_workspace_content(text)[1] is expected_bad
+        for depth in (64, 65):
+            text = "unknownSection: " + "{a:" * depth + "1" + "}" * depth + "\n"
+            assert auto_mode._parse_pnpm_workspace_content(text)[1] is True
+
+        colonless = "unknownSection: " + "{" * 1500 + "}" * 1500 + "\n"
+        _, bad = auto_mode._parse_pnpm_workspace_content(colonless)
+        assert bad is False
+
+        for label, text in (
+            ("list", "unknownSection: " + "[" * 524288 + "]" * 524288 + "\n"),
+            ("map", "unknownSection: " + "{a:" * 262144 + "1" + "}" * 262144 + "\n"),
+        ):
+            start = time.perf_counter()
+            assert auto_mode._yaml_flow_merge_key_bearing(text.strip(), 1) is True
+            helper_elapsed = time.perf_counter() - start
+            assert helper_elapsed < 0.5, (label, helper_elapsed)
+            facts = self._content_facts(
+                "pnpm-workspace.yaml",
+                "packages:\n  - packages/*\n",
+                text,
+            )
+            start = time.perf_counter()
+            classes = self._classify(facts)
+            elapsed = time.perf_counter() - start
+            assert classes == ["unclassified"], (label, classes)
+            assert elapsed < 1.5, (label, elapsed)
+
+    # --- R86-5: AWS-style key names and uppercase env-style unquoted values ---
+
+    def test_round86_secret_detector_aws_names_and_uppercase_env(self):
+        aws_line = (
+            'AWS_ACCESS_KEY_ID = "' + "AKIA" + "IOSFODNN7EXAMPLE" + '"'
+        )
+        positives = (
+            "API_KEY=abcdefghijklmnop",
+            "SECRET_KEY=abcdefghijklmnop",
+            aws_line,
+            'access_key = "abcdefghijkl"',
+            'private_key = "abcdefghijkl"',
+            'MY_PRIVATE_KEY_BASE64 = "abcdefghijkl"',
+            "API_KEY: abcdefghijklmnop",
+            "api_key = abcdefgh1234",
+            'api_key = "abcdefgh1234"',
+            '"password": "hunter22"',
+            'pass' 'word: "abcdefghij"',
+            "secret=abcdefgh1234",
+            'access_token: "abcdefghij"',
+            "API_KEY=abcdefgh12345",
+            "api_key = abcdefgh1234",
+            "ghp_" + "a" * 12,
+        )
+        negatives = (
+            "api_key = environment_variable",
+            'token = "abcdefgh1234"',
+            'api_key = "short"',
+            "token = 'abc'",
+            "password = abc",
+            "api_key=abcdefghijklmnop",
+            "token=abcdefghijklmnop",
+            "password = supersecretvalue",
+            "API_KEY=abcdefghijk",
+            "APP_ENV=production",
+            "NODE_ENV=production",
+            "API_KEY = fetchsecretvalue()",
+            "prefix ghp_ is inert",
+            "PRIVATE KEY-----",
+        )
+        for line in positives:
+            assert auto_mode._line_has_secret(line) is True, line
+            assert any(
+                pattern.search(line) is not None
+                for pattern in auto_mode._SECRET_PATTERNS
+            ), line
+        for line in negatives:
+            assert auto_mode._line_has_secret(line) is False, line
+            assert not any(
+                pattern.search(line) is not None
+                for pattern in auto_mode._SECRET_PATTERNS
+            ), line
+
+        assert (
+            auto_mode._line_has_secret("API_KEY" + " " * 64 + "=abcdefghijklmnop")
+            is True
+        )
+        assert (
+            auto_mode._line_has_secret("API_KEY" + " " * 65 + "=abcdefghijklmnop")
+            is False
+        )
+        assert auto_mode._line_has_secret("API_KEY=" + "a" * 12) is True
+        assert auto_mode._line_has_secret("API_KEY=" + "a" * 1024) is True
+        assert auto_mode._line_has_secret("API_KEY=" + "a" * 1025) is False
+
+        facts = _facts(
+            files=[_file("src/settings.py")],
+            paths=["src/settings.py"],
+            numstat={
+                "src/settings.py": {"added": 1, "deleted": 0, "binary": False}
+            },
+            added_lines={"src/settings.py": ["API_KEY=abcdefghijklmnop"]},
+        )
+        assert self._classify(facts) == ["secrets"]
+
+    # --- R86-6: state temp file created 0600 before any write ---
+
+    def test_round86_state_temp_file_created_0600(self, tmp_path, monkeypatch):
+        root = tmp_path / "state"
+        root.mkdir()
+        temp_path = root / f".state.json.{os.getpid()}.tmp"
+        temp_path.write_text("stale", encoding="utf-8")
+        os.chmod(temp_path, 0o644)
+        modes_at_fsync = []
+        modes_at_replace = []
+        real_fsync = os.fsync
+        real_replace = os.replace
+        previous_umask = os.umask(0o022)
+
+        def spy_fsync(fd):
+            modes_at_fsync.append(os.fstat(fd).st_mode & 0o777)
+            return real_fsync(fd)
+
+        def spy_replace(src, dst):
+            modes_at_replace.append(os.stat(src).st_mode & 0o777)
+            return real_replace(src, dst)
+
+        monkeypatch.setattr(os, "fsync", spy_fsync)
+        monkeypatch.setattr(os, "replace", spy_replace)
+        state = {
+            "schema_version": 1,
+            "lease": {"token": "tok", "nested": {"a": [1, 2]}},
+        }
+        try:
+            auto_mode._write_state_unlocked(root, state)
+        finally:
+            os.umask(previous_umask)
+        assert modes_at_fsync == [0o600]
+        assert modes_at_replace == [0o600]
+        assert (
+            json.loads((root / "state.json").read_text(encoding="utf-8")) == state
+        )
+        assert sorted(path.name for path in root.iterdir()) == ["state.json"]
+
+
+class TestRound86Independent:
+    _content_facts = staticmethod(_content_facts)
+    HEAD_SHA = "a1b2c3d4e5" * 4
+    BASE_SHA = "0f1e2d3c4b" * 4
+
+    def _classify(self, facts):
+        return auto_mode.classify_boundary(facts, _policy())
+
+    def _pr(self, number=41, base="main"):
+        return {
+            "number": number,
+            "title": f"PR {number}",
+            "author": "michael-wojcik",
+            "headRefOid": self.HEAD_SHA,
+            "baseRefOid": self.BASE_SHA,
+            "headRefName": "feat-r86",
+            "baseRefName": base,
+        }
+
+    def _parked_ledger(self, item_key, motion, pr_number, *, answered=True):
+        rows = [
+            _job(job_id="j1", item_key=item_key, motion=motion, pr=pr_number),
+            _row("job-end", job_id="j1", outcome="parked"),
+            _row(
+                "park",
+                item_key=item_key,
+                needs="owner",
+                tried="t",
+                recommendation="r",
+            ),
+        ]
+        if answered:
+            rows.append(_row("answer", item_key=item_key, text="proceed"))
+        return rows
+
+    # --- R86-7: non-default-base owned PR stays cap-neutral ---
+
+    def test_round86_ind_non_default_base_owned_pr_stays_cap_neutral(self):
+        cap_one = _policy(motions=["bugs"], open_pr_cap=1)
+        issue = {"number": 9, "title": "Broken", "labels": ["bug"]}
+        pr_number = 41
+        expected_cap = {
+            "open_auto_owned": 1,
+            "unfinished_jobs": 0,
+            "limit": 1,
+            "remaining": 0,
+        }
+        for base in ("release/x", "main"):
+            result = auto_mode.select_next(
+                cap_one,
+                _main_health(),
+                "tip1",
+                [issue],
+                [self._pr(pr_number, base=base)],
+                [],
+                {pr_number: ["src/a.py"]},
+                self._parked_ledger("issue:9", "bugs", pr_number),
+                policy_sha="p" * 40,
+                default_branch="main",
+            )
+            assert result["cap"] == expected_cap, base
+            if base == "main":
+                assert result["action"] == "start", result
+                assert result["item"]["item_key"] == "issue:9"
+                assert result["item"]["pr_number"] == pr_number
+            else:
+                assert result["action"] == "none", result
+                assert result["reason"] == "cap_reached", result
+                assert result["item"] is None, result
+            assert result["skipped"] == [], (base, result)
+
+        create_policy = _policy(motions=["create"], open_pr_cap=1)
+        proposal = "Add gadget"
+        key = auto_mode.create_item_key(proposal)
+        for base in ("release/x", "main"):
+            result = auto_mode.select_next(
+                create_policy,
+                _main_health(),
+                "tip1",
+                [],
+                [self._pr(pr_number, base=base)],
+                [],
+                {pr_number: ["package.json"]},
+                self._parked_ledger(key, "create", pr_number),
+                proposal=proposal,
+                policy_sha="p" * 40,
+                default_branch="main",
+            )
+            assert result["cap"] == expected_cap, base
+            if base == "main":
+                assert result["action"] == "start", result
+                assert result["item"]["item_key"] == key
+                assert result["item"]["pr_number"] == pr_number
+            else:
+                assert result["action"] == "none", result
+                assert result["reason"] == "cap_reached", result
+                assert result["item"] is None, result
+            assert result["skipped"] == [], (base, result)
+
+    # --- R86-9: malformed parity boundary is deliberate ---
+
+    def test_round86_ind_parity_boundary_deliberate(self):
+        # Parity with the prior per-line scanner holds on bracket/word
+        # alphabets; quote/char-literal-bearing inputs deliberately differ.
+        # The first example diverges through character-literal skipping (the
+        # valid char literal '}' is skipped), the second through the per-line
+        # double-quote reset inside attribute text.
+        assert (
+            auto_mode._has_rust_test_marker(["::x#![a['}'[*/)]test]"]) is True
+        )
+        assert (
+            auto_mode._has_rust_test_marker(['[#[" */test)/*', 'test}][}]x'])
+            is True
+        )
+
+    # --- R86-1: linear inline fallback dict rendering ---
+
+    def test_round86_ind_inline_fallback_dict_linear(self):
+        assert (
+            auto_mode._inline_constraint_fallback_token(
+                {"z": True, "a": [3, {"k": 7}]}
+            )
+            == "{'a':[0x3,{'k':0x7}],'z':true}"
+        )
+        assert (
+            auto_mode._inline_constraint_fallback_token({2: {1: 3}, 1: [4, 5]})
+            == "{0x1:[0x4,0x5],0x2:{0x1:0x3}}"
+        )
+        first = {"outer": {"b": [1, 2], "a": "s"}, "flag": False}
+        second = {"flag": False, "outer": {"a": "s", "b": [1, 2]}}
+        assert auto_mode._inline_constraint_fallback_token(
+            first
+        ) == auto_mode._inline_constraint_fallback_token(second)
+        assert auto_mode._inline_constraint_fallback_token(first) == (
+            "{'flag':false,'outer':{'a':'s','b':[0x1,0x2]}}"
+        )
+
+        leaf = int("f" * 5000, 16)
+        other_leaf = int("e" * 5000, 16)
+
+        def nested(depth, value):
+            node = value
+            for _ in range(depth):
+                node = {"k": node}
+            return node
+
+        times = {}
+        tokens = {}
+        for depth in (8, 10, 12, 16):
+            value = nested(depth, leaf)
+            start = time.perf_counter()
+            tokens[depth] = auto_mode._inline_constraint_fallback_token(value)
+            times[depth] = time.perf_counter() - start
+        assert times[16] < 0.05, times
+        assert times[16] < times[8] * 16 + 0.005, times
+        assert tokens[16] == auto_mode._inline_constraint_fallback_token(
+            nested(16, leaf)
+        )
+        assert tokens[16] != auto_mode._inline_constraint_fallback_token(
+            nested(16, other_leaf)
+        )
+
+        depth16 = "0x" + "f" * 5000
+        for _ in range(16):
+            depth16 = "{ a = " + depth16 + " }"
+        depth20 = depth16
+        for _ in range(4):
+            depth20 = "{ a = " + depth20 + " }"
+        old_text = (
+            "[tool.poetry.dependencies]\n"
+            "requests = { version = \"^1.0\", markers = \"python_version >= '3.8'\" }\n"
+        )
+        for depth, inner in ((16, depth16), (20, depth20)):
+            new_text = (
+                "[tool.poetry.dependencies]\n"
+                'requests = { version = "^1.0", markers = '
+                + inner
+                + " }\n"
+            )
+            facts = self._content_facts("pyproject.toml", old_text, new_text)
+            start = time.perf_counter()
+            classes = self._classify(facts)
+            elapsed = time.perf_counter() - start
+            assert isinstance(classes, list), depth
+            assert "major_updates" in classes, (depth, classes)
+            assert elapsed < 0.5, (depth, elapsed)
+            assert self._classify(facts) == classes
+
+    # --- R86-2: hunk-scoped Rust raw-string state ---
+
+    def test_round86_ind_hunk_scoped_rust_state(self):
+        open_raw = ['const S: &str = r#"open']
+        test_lines = ["#[test]", "fn t() {", "}"]
+        deleted_flat = open_raw + test_lines
+        cross_hunk = _facts(
+            files=[_file("src/lib.rs")],
+            paths=["src/lib.rs"],
+            numstat={"src/lib.rs": {"added": 0, "deleted": 4, "binary": False}},
+            deleted_lines={"src/lib.rs": deleted_flat},
+            deleted_line_hunks={"src/lib.rs": [open_raw, test_lines]},
+        )
+        assert auto_mode._has_rust_test_marker(deleted_flat) is False
+        assert [
+            auto_mode._has_rust_test_marker(hunk)
+            for hunk in (open_raw, test_lines)
+        ] == [False, True]
+        assert self._classify(cross_hunk) == ["fewer_tests"]
+
+        closed_hunk = ['const S: &str = "closed";']
+        control = _facts(
+            files=[_file("src/lib.rs")],
+            paths=["src/lib.rs"],
+            numstat={"src/lib.rs": {"added": 0, "deleted": 4, "binary": False}},
+            deleted_lines={"src/lib.rs": closed_hunk + test_lines},
+            deleted_line_hunks={"src/lib.rs": [closed_hunk, test_lines]},
+        )
+        assert self._classify(control) == ["fewer_tests"]
+
+        hidden = _facts(
+            files=[_file("src/lib.rs")],
+            paths=["src/lib.rs"],
+            numstat={"src/lib.rs": {"added": 0, "deleted": 3, "binary": False}},
+            deleted_lines={"src/lib.rs": ['let s = r#"a', "#[test]", 'b"#;']},
+            deleted_line_hunks={
+                "src/lib.rs": [['let s = r#"a', "#[test]", 'b"#;']]
+            },
+        )
+        assert self._classify(hidden) == []
+        assert auto_mode._has_rust_test_marker(
+            ['let s = r#"a', 'b"#;', "#[test]"]
+        ) is True
+
+        added_hunks = _facts(
+            files=[_file("src/lib.rs")],
+            paths=["src/lib.rs"],
+            numstat={"src/lib.rs": {"added": 2, "deleted": 5, "binary": False}},
+            added_lines={"src/lib.rs": ['let s = r#"a', "#[test]"]},
+            added_line_hunks={"src/lib.rs": [['let s = r#"a'], ["#[test]"]]},
+            deleted_lines={"src/lib.rs": ["a", "b", "c", "d", "e"]},
+            deleted_line_hunks={"src/lib.rs": [["a", "b", "c", "d", "e"]]},
+        )
+        assert self._classify(added_hunks) == ["fewer_tests"]
+
+        diff_text = (
+            "diff --git a/src/lib.rs b/src/lib.rs\n"
+            "--- a/src/lib.rs\n"
+            "+++ b/src/lib.rs\n"
+            "@@ -1,2 +1,2 @@\n"
+            '-const S: &str = r#"open\n'
+            "-fn old() {\n"
+            '+const S: &str = r#"new\n'
+            "+fn new() {\n"
+            "@@ -10,2 +10,1 @@\n"
+            "-#[test]\n"
+            "-fn t() {}\n"
+            "+fn plain() {}\n"
+        )
+        added, deleted, added_hunks_parsed, deleted_hunks_parsed = (
+            auto_mode._parse_diff_line_hunks(diff_text)
+        )
+        assert added == {
+            "src/lib.rs": [
+                'const S: &str = r#"new',
+                "fn new() {",
+                "fn plain() {}",
+            ]
+        }
+        assert deleted == {
+            "src/lib.rs": [
+                'const S: &str = r#"open',
+                "fn old() {",
+                "#[test]",
+                "fn t() {}",
+            ]
+        }
+        assert added_hunks_parsed == {
+            "src/lib.rs": [
+                ['const S: &str = r#"new', "fn new() {"],
+                ["fn plain() {}"],
+            ]
+        }
+        assert deleted_hunks_parsed == {
+            "src/lib.rs": [
+                ['const S: &str = r#"open', "fn old() {"],
+                ["#[test]", "fn t() {}"],
+            ]
+        }
+        assert auto_mode.parse_diff_lines(diff_text) == (added, deleted)
+
+    # --- R86-3: Cargo source tables tolerate huge integer literals ---
+
+    def test_round86_ind_cargo_source_table_huge_int(self):
+        huge_hex = "0x" + "a" * 5000
+        other_hex = "0x" + "b" * 5000
+        huge_dec = "8" * 4400
+        base = '[package]\nname = "x"\nversion = "0.1.0"\n'
+        hex_patch = (
+            f'[patch.crates-io]\nfoo = {{ version = "1.0", x = {huge_hex} }}\n'
+        )
+        hex_replace = (
+            f'[replace]\n"foo:1.0.0" = {{ version = "1.0", x = {huge_hex} }}\n'
+        )
+        dec_patch = (
+            f'[patch.crates-io]\nfoo = {{ version = "1.0", x = {huge_dec} }}\n'
+        )
+        dec_replace = (
+            f'[replace]\n"foo:1.0.0" = {{ version = "1.0", x = {huge_dec} }}\n'
+        )
+        for body, expected in (
+            (hex_patch, ["major_updates", "unclassified"]),
+            (hex_replace, ["major_updates", "unclassified"]),
+            (dec_patch, ["unclassified"]),
+            (dec_replace, ["unclassified"]),
+        ):
+            facts = self._content_facts("Cargo.toml", base, base + body)
+            classes = self._classify(facts)
+            assert isinstance(classes, list), body[:40]
+            assert classes == expected, (body[:40], classes)
+            assert self._classify(facts) == classes
+
+        pairs, bad = auto_mode._parse_cargo_content(base + hex_patch)
+        again, _ = auto_mode._parse_cargo_content(base + hex_patch)
+        other, _ = auto_mode._parse_cargo_content(
+            base
+            + f'[patch.crates-io]\nfoo = {{ version = "1.0", x = {other_hex} }}\n'
+        )
+        assert bad is True
+        token = pairs.source_tables["cargo.patch"]
+        assert token == again.source_tables["cargo.patch"]
+        assert token != other.source_tables["cargo.patch"]
+        assert "0x" + "a" * 5000 in token
+
+        old_pkg = '{"name":"x","version":"1.0.0"}\n'
+        huge_pkg = (
+            '{"name":"x","version":"1.0.0","overrides":{"foo":'
+            + huge_dec
+            + "}}\n"
+        )
+        normal_pkg = (
+            '{"name":"x","version":"1.0.0","overrides":{"foo":"1.2.3"}}\n'
+        )
+        assert self._classify(
+            self._content_facts("package.json", old_pkg, huge_pkg)
+        ) == ["unclassified"]
+        assert self._classify(
+            self._content_facts("package.json", old_pkg, normal_pkg)
+        ) == ["major_updates"]
+
+    # --- R86-4a: linear pnpm flow-merge depth analysis ---
+
+    def test_round86_ind_pnpm_flow_cost_and_boundary(self):
+        for depth, expected_bad in ((50, False), (64, False), (65, True)):
+            text = "unknownSection: " + "[" * depth + "]" * depth + "\n"
+            assert (
+                auto_mode._parse_pnpm_workspace_content(text)[1] is expected_bad
+            ), depth
+        for depth in (64, 65):
+            text = "unknownSection: " + "{a:" * depth + "1" + "}" * depth + "\n"
+            assert auto_mode._parse_pnpm_workspace_content(text)[1] is True, depth
+
+        colonless = "unknownSection: " + "{" * 1500 + "}" * 1500 + "\n"
+        assert auto_mode._parse_pnpm_workspace_content(colonless)[1] is False
+
+        for label, text in (
+            ("list", "unknownSection: " + "[" * 524288 + "]" * 524288 + "\n"),
+            (
+                "map",
+                "unknownSection: "
+                + "{a:" * 262144
+                + "1"
+                + "}" * 262144
+                + "\n",
+            ),
+        ):
+            start = time.perf_counter()
+            assert (
+                auto_mode._yaml_flow_merge_key_bearing(text.strip(), 1) is True
+            )
+            helper_elapsed = time.perf_counter() - start
+            assert helper_elapsed < 1.0, (label, helper_elapsed)
+            facts = self._content_facts(
+                "pnpm-workspace.yaml",
+                "packages:\n  - packages/*\n",
+                text,
+            )
+            start = time.perf_counter()
+            classes = self._classify(facts)
+            elapsed = time.perf_counter() - start
+            assert classes == ["unclassified"], (label, classes)
+            assert elapsed < 2.0, (label, elapsed)
+
+    # --- R86-5: AWS-style key names and uppercase env-style unquoted values ---
+
+    def test_round86_ind_secret_env_and_aws_shapes(self):
+        aws_line = (
+            'AWS_ACCESS_KEY_ID = "' + "AKIA" + "IOSFODNN7EXAMPLE" + '"'
+        )
+        positives = (
+            aws_line,
+            'access_key = "Zx9Qw3Er7Ty2"',
+            'private_key = "Zx9Qw3Er7Ty2"',
+            "API_KEY=abcdefghijklmnop",
+            "SECRET_KEY=abcdefghijklmnop",
+            "PRIVATE_KEY=abcdefghijklmnop",
+        )
+        negatives = (
+            "API_KEY=abcdefghij",
+            "api_key = environment_variable",
+            'token = "abcdefgh1234"',
+            "API_KEY=fetchsecretvalue()",
+            "api_key=abcdefghijklmnop",
+        )
+        for line in positives:
+            assert auto_mode._line_has_secret(line) is True, line
+        for line in negatives:
+            assert auto_mode._line_has_secret(line) is False, line
+
+        facts = _facts(
+            files=[_file("src/settings.py")],
+            paths=["src/settings.py"],
+            numstat={
+                "src/settings.py": {"added": 1, "deleted": 0, "binary": False}
+            },
+            added_lines={"src/settings.py": ["API_KEY=abcdefghijklmnop"]},
+        )
+        assert self._classify(facts) == ["secrets"]
+
+    # --- R86-6: state temp file created 0600 before any write ---
+
+    def test_round86_ind_state_temp_file_mode_0600(self, tmp_path, monkeypatch):
+        root = tmp_path / "state"
+        root.mkdir()
+        temp_path = root / f".state.json.{os.getpid()}.tmp"
+        temp_path.write_text("stale", encoding="utf-8")
+        os.chmod(temp_path, 0o644)
+        fsync_modes = []
+        replace_modes = []
+        real_fsync = os.fsync
+        real_replace = os.replace
+
+        def spy_fsync(fd):
+            fsync_modes.append(os.fstat(fd).st_mode & 0o777)
+            return real_fsync(fd)
+
+        def spy_replace(src, dst):
+            replace_modes.append(os.stat(src).st_mode & 0o777)
+            return real_replace(src, dst)
+
+        monkeypatch.setattr(os, "fsync", spy_fsync)
+        monkeypatch.setattr(os, "replace", spy_replace)
+        state = {
+            "schema_version": 1,
+            "lease": {
+                "token": "tok-r86",
+                "run_id": "r1",
+                "holder": "h",
+                "started_at": "2026-01-01T00:00:00Z",
+                "updated_at": "2026-01-01T00:00:00Z",
+                "expires_at": "2099-01-01T00:00:00Z",
+            },
+        }
+        previous_umask = os.umask(0o022)
+        try:
+            auto_mode._write_state_unlocked(root, state)
+        finally:
+            os.umask(previous_umask)
+        assert fsync_modes == [0o600]
+        assert replace_modes == [0o600]
+        assert auto_mode._read_state_unlocked(root) == state
+        assert sorted(path.name for path in root.iterdir()) == ["state.json"]
