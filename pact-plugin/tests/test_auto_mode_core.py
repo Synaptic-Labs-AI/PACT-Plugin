@@ -64770,3 +64770,997 @@ class TestRound92Remediation:
         assert digest["merge_ready"][0]["url"] == (
             "https://gh.example.com/owner/repo/pull/12"
         )
+
+
+class TestRound92Independent:
+    _RUST_PATH = "src/queue/worker.rs"
+    _TEST_RUST_PATH = "tests/queue_it.rs"
+    _PR = 67
+    _ORIGIN_PR = 73
+    _GIT_AT = "2026-12-27T09:00:00Z"
+    _GIT_AT_2 = "2026-12-27T09:05:00Z"
+
+    def _classify(self, facts):
+        return auto_mode.classify_boundary(facts, _policy())
+
+    def _r_facts(
+        self,
+        path,
+        old,
+        new,
+        deleted,
+        added=(),
+        *,
+        dp=None,
+        ap=None,
+        contents=None,
+        status="M",
+    ):
+        facts = _facts(
+            files=[
+                _file(
+                    path,
+                    status=status,
+                    old_mode="000000" if status == "A" else "100644",
+                    new_mode="000000" if status == "D" else "100644",
+                )
+            ],
+            paths=[path],
+            numstat={
+                path: {
+                    "added": len(added),
+                    "deleted": len(deleted),
+                    "binary": False,
+                }
+            },
+            added_lines={path: list(added)},
+            deleted_lines={path: list(deleted)},
+        )
+        if contents is None:
+            contents = {
+                path: {
+                    "old": old,
+                    "new": new,
+                    "old_error": None,
+                    "new_error": None,
+                }
+            }
+        facts["manifest_contents"] = contents
+        if dp is not None:
+            facts["deleted_line_positions"] = {path: list(dp)}
+        if ap is not None:
+            facts["added_line_positions"] = {path: list(ap)}
+        return facts
+
+    def _row_at(self, event, at=None, **fields):
+        row = {"v": 1, "event": event, "at": at or self._GIT_AT}
+        row.update(fields)
+        return row
+
+    def _job_row(self, job_id, item_key, motion, pr):
+        return self._row_at(
+            "job",
+            job_id=job_id,
+            run_id="r92ind",
+            item_key=item_key,
+            motion=motion,
+            title="queue task",
+            opens_pr=True,
+            stage="planned",
+            branch=None,
+            worktree=None,
+            plan_path=None,
+            pr=pr,
+            head_sha=None,
+            base_sha=None,
+        )
+
+    # --- R92-7: content scope runs regardless of marker_found ---
+
+    def test_round92_ind_r7_whole_test_deletion_and_marker_precedence(self):
+        whole_old = (
+            "fn produce() -> i32 {\n"
+            "    7\n"
+            "}\n"
+            "#[test] fn queue_checks() { assert_eq!(produce(), 7); }\n"
+        )
+        prod_added = [
+            f"pub fn enqueue_{i}() -> i32 {{ {i} }}" for i in range(4)
+        ]
+        whole_new = "fn produce() -> i32 {\n    7\n}\n" + "".join(
+            line + "\n" for line in prod_added
+        )
+        classes = self._classify(
+            self._r_facts(
+                self._RUST_PATH,
+                whole_old,
+                whole_new,
+                ["#[test] fn queue_checks() { assert_eq!(produce(), 7); }"],
+                prod_added,
+            )
+        )
+        assert "fewer_tests" in classes, classes
+        assert "unclassified" not in classes, classes
+
+        attr_old = (
+            "fn produce() -> i32 {\n"
+            "    7\n"
+            "}\n"
+            "#[test]\n"
+            "fn queue_checks() {\n"
+            "    assert_eq!(produce(), 7);\n"
+            "}\n"
+        )
+        attr_new = (
+            "fn produce() -> i32 {\n"
+            "    7\n"
+            "}\n"
+            "#[test]\n"
+            "fn queue_checks() {\n"
+            "}\n"
+        )
+        classes = self._classify(
+            self._r_facts(
+                self._RUST_PATH,
+                attr_old,
+                attr_new,
+                ["    assert_eq!(produce(), 7);"],
+            )
+        )
+        assert "fewer_tests" in classes, classes
+
+        prod_add = "pub fn enqueue_one() -> i32 { 1 }"
+        classes = self._classify(
+            self._r_facts(
+                self._RUST_PATH,
+                attr_old,
+                attr_old + prod_add + "\n",
+                [],
+                [prod_add],
+            )
+        )
+        assert classes == [], classes
+
+        prod_del_old = (
+            "fn produce() -> i32 {\n"
+            "    7\n"
+            "    let q = 1;\n"
+            "}\n"
+            "#[test]\n"
+            "fn queue_checks() {\n"
+            "    assert_eq!(produce(), 7);\n"
+            "}\n"
+        )
+        prod_del_new = (
+            "fn produce() -> i32 {\n"
+            "    7\n"
+            "}\n"
+            "#[test]\n"
+            "fn queue_checks() {\n"
+            "    assert_eq!(produce(), 7);\n"
+            "}\n"
+        )
+        assert (
+            self._classify(
+                self._r_facts(
+                    self._RUST_PATH,
+                    prod_del_old,
+                    prod_del_new,
+                    ["    let q = 1;"],
+                    [],
+                )
+            )
+            == []
+        )
+
+        attr_body_old = (
+            "fn produce() {}\n"
+            "#[test]\n"
+            "fn queue_checks() {\n"
+            "    assert_eq!(produce(), 7);\n"
+            "}\n"
+        )
+        attr_body_new = "fn produce() {}\n"
+        classes = self._classify(
+            self._r_facts(
+                self._RUST_PATH,
+                attr_body_old,
+                attr_body_new,
+                [
+                    "#[test]",
+                    "fn queue_checks() {",
+                    "    assert_eq!(produce(), 7);",
+                    "}",
+                ],
+                [],
+            )
+        )
+        assert "fewer_tests" in classes, classes
+        assert "unclassified" not in classes, classes
+
+    def test_round92_ind_r7_preserved_r90_r91_cases(self):
+        scope_old = (
+            "pub fn produce() -> i32 {\n"
+            "    let capacity = 4;\n"
+            "    0\n"
+            "}\n"
+            "#[test]\n"
+            "fn checks() {\n"
+            "    let capacity = 4;\n"
+            "    assert_eq!(produce(), 4);\n"
+            "}\n"
+        )
+        escape_new = scope_old.replace(
+            "    assert_eq!(produce(), 4);\n", ""
+        ) + (
+            "pub fn enqueue_more() -> i32 {\n"
+            "    let capacity = 4;\n"
+            "    0\n"
+            "}\n"
+        )
+        classes = self._classify(
+            self._r_facts(
+                self._RUST_PATH,
+                scope_old,
+                escape_new,
+                ["    assert_eq!(produce(), 4);"],
+                ["    let capacity = 4;"],
+            )
+        )
+        assert "fewer_tests" in classes, classes
+
+        reverse_new = scope_old.replace("    let capacity = 4;\n", "", 1)
+        assert (
+            self._classify(
+                self._r_facts(
+                    self._RUST_PATH,
+                    scope_old,
+                    reverse_new,
+                    ["    let capacity = 4;"],
+                    [],
+                )
+            )
+            == []
+        )
+
+        block_old = (
+            "pub fn produce() -> i32 {\n"
+            "    let capacity = 4;\n"
+            "    0\n"
+            "}\n"
+            "#[test]\n"
+            "fn checks() {\n"
+            "    /*\n"
+            "    let capacity = 4;\n"
+            "    */\n"
+            "    assert_eq!(produce(), 4);\n"
+            "}\n"
+        )
+        block_new = block_old.replace(
+            "    assert_eq!(produce(), 4);\n", ""
+        ) + (
+            "pub fn enqueue_more() -> i32 {\n"
+            "    let capacity = 4;\n"
+            "    0\n"
+            "}\n"
+        )
+        classes = self._classify(
+            self._r_facts(
+                self._RUST_PATH,
+                block_old,
+                block_new,
+                ["    assert_eq!(produce(), 4);"],
+                ["    let capacity = 4;"],
+            )
+        )
+        assert "fewer_tests" in classes, classes
+
+        attr_only_old = (
+            "#[test]\n"
+            "fn attr_probe() {\n"
+            "    assert!(true);\n"
+            "}\n"
+        )
+        attr_only_new = (
+            "fn attr_probe() {\n"
+            "    assert!(true);\n"
+            "}\n"
+        )
+        assert "fewer_tests" in self._classify(
+            self._r_facts(
+                self._RUST_PATH, attr_only_old, attr_only_new, ["#[test]"]
+            )
+        )
+        one_old = (
+            "fn helper() {}\n"
+            "#[test] fn one_line() { assert!(true); }\n"
+        )
+        one_new = "fn helper() {}\n"
+        assert "fewer_tests" in self._classify(
+            self._r_facts(
+                self._RUST_PATH,
+                one_old,
+                one_new,
+                ["#[test] fn one_line() { assert!(true); }"],
+            )
+        )
+        assert "fewer_tests" in self._classify(
+            self._r_facts(
+                self._TEST_RUST_PATH,
+                attr_only_old,
+                attr_only_new,
+                ["#[test]"],
+            )
+        )
+
+        malformed_old = "fn broken() {\n"
+        classes = self._classify(
+            self._r_facts(
+                self._RUST_PATH,
+                malformed_old,
+                malformed_old,
+                ["fn broken() {"],
+                ["fn x() {}"],
+            )
+        )
+        assert "unclassified" in classes, classes
+
+        attr_old_scope = (
+            "fn produce() -> i32 {\n    7\n}\n"
+            "#[test]\nfn queue_checks() {\n"
+            "    assert_eq!(produce(), 7);\n}\n"
+        )
+        attr_new_scope = (
+            "fn produce() -> i32 {\n    7\n}\n"
+            "#[test]\nfn queue_checks() {\n}\n"
+        )
+        no_map = self._r_facts(
+            self._RUST_PATH,
+            attr_old_scope,
+            attr_new_scope,
+            ["    assert_eq!(produce(), 7);"],
+        )
+        no_map.pop("manifest_contents")
+        assert self._classify(no_map) == []
+
+        marker_map = self._r_facts(
+            self._RUST_PATH,
+            attr_old_scope,
+            attr_new_scope,
+            ["#[test]", "    assert_eq!(produce(), 7);"],
+            contents={},
+        )
+        classes = self._classify(marker_map)
+        assert "fewer_tests" in classes, classes
+
+        for key in ("old_error", "new_error"):
+            contents = {
+                self._RUST_PATH: {
+                    "old": attr_old_scope,
+                    "new": attr_new_scope,
+                    "old_error": None,
+                    "new_error": None,
+                }
+            }
+            contents[self._RUST_PATH][key] = "manifest blob unreadable"
+            classes = self._classify(
+                self._r_facts(
+                    self._RUST_PATH,
+                    attr_old_scope,
+                    attr_new_scope,
+                    ["    assert_eq!(produce(), 7);"],
+                    contents=contents,
+                )
+            )
+            assert "unclassified" in classes, (key, classes)
+
+        no_content_error = {
+            self._RUST_PATH: {
+                "old": None,
+                "new": "fn produce() -> i32 {\n    7\n}\n"
+                "#[test]\nfn queue_checks() {\n}\n",
+                "old_error": "manifest blob unreadable",
+                "new_error": None,
+            }
+        }
+        classes = self._classify(
+            self._r_facts(
+                self._RUST_PATH,
+                None,
+                no_content_error[self._RUST_PATH]["new"],
+                ["#[test]", "    assert_eq!(produce(), 7);"],
+                contents=no_content_error,
+            )
+        )
+        assert "fewer_tests" in classes, classes
+        assert "unclassified" not in classes, classes
+        classes = self._classify(
+            self._r_facts(
+                self._RUST_PATH,
+                None,
+                no_content_error[self._RUST_PATH]["new"],
+                ["    assert_eq!(produce(), 7);"],
+                contents=no_content_error,
+            )
+        )
+        assert "unclassified" in classes, classes
+
+    # --- R92-8: CRLF and odd line separators ---
+
+    def test_round92_ind_r8_crlf_and_separator_parity(self):
+        crlf_old = (
+            "fn produce() -> i32 {\r\n"
+            "    7\r\n"
+            "}\r\n"
+            "#[test]\r\n"
+            "fn queue_checks() {\r\n"
+            "    assert_eq!(produce(), 7);\r\n"
+            "    assert_eq!(produce(), 7);\r\n"
+            "}\r\n"
+        )
+        crlf_new = (
+            "fn produce() -> i32 {\r\n"
+            "    7\r\n"
+            "}\r\n"
+            "#[test]\r\n"
+            "fn queue_checks() {\r\n"
+            "}\r\n"
+        )
+        deleted_crlf = [
+            "    assert_eq!(produce(), 7);\r",
+            "    assert_eq!(produce(), 7);\r",
+        ]
+        classes = self._classify(
+            self._r_facts(
+                self._RUST_PATH, crlf_old, crlf_new, deleted_crlf
+            )
+        )
+        assert "fewer_tests" in classes, classes
+        classes = self._classify(
+            self._r_facts(
+                self._RUST_PATH,
+                crlf_old,
+                crlf_new,
+                deleted_crlf,
+                dp=[5, 6],
+            )
+        )
+        assert "fewer_tests" in classes, classes
+
+        lf_old = crlf_old.replace("\r\n", "\n")
+        lf_new = crlf_new.replace("\r\n", "\n")
+        assert "fewer_tests" in self._classify(
+            self._r_facts(
+                self._RUST_PATH,
+                lf_old,
+                lf_new,
+                ["    assert_eq!(produce(), 7);"] * 2,
+            )
+        )
+
+        crlf_lines = crlf_old.split("\n")
+        assert auto_mode._rust_validate_line_positions(
+            crlf_lines, deleted_crlf, [5, 6]
+        ) == [5, 6]
+        assert (
+            auto_mode._rust_validate_line_positions(
+                crlf_old.splitlines(), deleted_crlf, [5, 6]
+            )
+            is None
+        )
+
+        prod_old = (
+            "fn produce() -> i32 {\r\n"
+            "    7\r\n"
+            "}\r\n"
+            "#[test]\r\n"
+            "fn queue_checks() {\r\n"
+            "    assert_eq!(produce(), 7);\r\n"
+            "}\r\n"
+        )
+        prod_new = prod_old.replace("    7\r\n", "    8\r\n", 1)
+        assert (
+            self._classify(
+                self._r_facts(
+                    self._RUST_PATH, prod_old, prod_new, ["    7\r"]
+                )
+            )
+            == []
+        )
+
+        for sep in ("\f", "\u2028"):
+            sep_old = (
+                "fn produce() {}\n"
+                "#[test]\n"
+                "fn queue_checks() {\n"
+                f"    assert_eq!(produce(), 7);{sep}\n"
+                "}\n"
+            )
+            sep_new = (
+                "fn produce() {}\n"
+                "#[test]\n"
+                "fn queue_checks() {\n"
+                "}\n"
+            )
+            classes = self._classify(
+                self._r_facts(
+                    self._RUST_PATH,
+                    sep_old,
+                    sep_new,
+                    [f"    assert_eq!(produce(), 7);{sep}"],
+                )
+            )
+            assert "fewer_tests" in classes, (sep, classes)
+
+    def test_round92_ind_r8_e2e_collect_diff_facts_crlf(
+        self, tmp_path, monkeypatch
+    ):
+        home = tmp_path / "r92ind-git-home"
+        home.mkdir()
+        config = tmp_path / "r92ind-gitconfig"
+        config.write_text("", encoding="utf-8")
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+        monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
+        monkeypatch.setenv("GIT_TERMINAL_PROMPT", "0")
+        for key in (
+            "GIT_CONFIG_COUNT",
+            "GIT_CONFIG_KEY_0",
+            "GIT_CONFIG_VALUE_0",
+            "GIT_CONFIG_PARAMETERS",
+        ):
+            monkeypatch.delenv(key, raising=False)
+        repo = tmp_path / "queue-crlf"
+        repo.mkdir()
+
+        def git(*args):
+            proc = subprocess.run(
+                ["git", "-C", str(repo), *args],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=60,
+            )
+            assert proc.returncode == 0, (args, proc.stdout, proc.stderr)
+            return proc.stdout.strip()
+
+        git("init", "-q")
+        git("config", "user.name", "test")
+        git("config", "user.email", "test@example.com")
+        git("config", "commit.gpgsign", "false")
+        git("config", "core.autocrlf", "false")
+        old = (
+            "fn produce() -> i32 {\r\n"
+            "    7\r\n"
+            "}\r\n"
+            "#[test]\r\n"
+            "fn queue_checks() {\r\n"
+            "    assert_eq!(produce(), 7);\r\n"
+            "    assert_eq!(produce(), 7);\r\n"
+            "}\r\n"
+        ).encode("utf-8")
+        new = (
+            "fn produce() -> i32 {\r\n"
+            "    7\r\n"
+            "}\r\n"
+            "#[test]\r\n"
+            "fn queue_checks() {\r\n"
+            "}\r\n"
+        ).encode("utf-8")
+        target = repo / self._RUST_PATH
+        target.parent.mkdir(parents=True)
+        target.write_bytes(old)
+        git("add", self._RUST_PATH)
+        git("commit", "-q", "-m", "base")
+        base = git("rev-parse", "HEAD")
+        target.write_bytes(new)
+        git("add", self._RUST_PATH)
+        git("commit", "-q", "-m", "head")
+        head = git("rev-parse", "HEAD")
+
+        blob = subprocess.run(
+            ["git", "-C", str(repo), "show", f"{head}:{self._RUST_PATH}"],
+            capture_output=True,
+            check=True,
+            timeout=60,
+        ).stdout
+        assert b"\r\n" in blob, blob[:40]
+
+        facts = auto_mode._collect_diff_facts(repo, base, head)
+        assert facts["deleted_line_positions"][self._RUST_PATH] == [5, 6]
+        assert facts["deleted_lines"][self._RUST_PATH] == [
+            "    assert_eq!(produce(), 7);\r",
+            "    assert_eq!(produce(), 7);\r",
+        ]
+        classes = self._classify(facts)
+        assert "fewer_tests" in classes, classes
+        assert "unclassified" not in classes, classes
+
+    # --- R92-9: shared retryable PR set ---
+
+    def _r9_run(
+        self,
+        monkeypatch,
+        ledger,
+        *,
+        prs,
+        files,
+        motions=("stack",),
+        limit=10,
+        alerts=(),
+        security_source="issues",
+    ):
+        class Ctx:
+            repo = Path(".")
+
+            def repo_info(self):
+                return {
+                    "owner": "acme",
+                    "repo": "queue",
+                    "default_branch": "main",
+                    "slug": "acme/queue",
+                    "host": "github.com",
+                }
+
+        calls = []
+        monkeypatch.setattr(
+            auto_mode, "_gh_base_tip", lambda *a, **k: "c" * 40
+        )
+        monkeypatch.setattr(auto_mode, "_fetch_check_runs", lambda *a, **k: [])
+        monkeypatch.setattr(auto_mode, "_fetch_open_issues", lambda *a, **k: [])
+        monkeypatch.setattr(
+            auto_mode, "_fetch_alerts", lambda *a, **k: list(alerts)
+        )
+        monkeypatch.setattr(
+            auto_mode, "_fetch_open_prs", lambda *a, **k: list(prs)
+        )
+        monkeypatch.setattr(
+            auto_mode,
+            "_fetch_pr_files",
+            lambda *a, **k: calls.append(a[3]) or list(files),
+        )
+        effective = _policy(
+            motions=list(motions),
+            open_pr_cap=limit,
+            security_source=security_source,
+        )
+        policy = {"effective": effective, "policy_sha": "e" * 40}
+        observation = auto_mode.build_observation(Ctx(), policy, ledger)
+        health = auto_mode.evaluate_main_health(
+            effective,
+            policy["policy_sha"],
+            "c" * 40,
+            observation["check_runs"],
+            ledger,
+        )
+        selection = auto_mode.select_next(
+            effective,
+            health,
+            "c" * 40,
+            observation["open_issues"],
+            observation["open_prs"],
+            observation["alerts"],
+            observation["pr_files"],
+            ledger,
+            policy_sha=policy["policy_sha"],
+            default_branch="main",
+            pr_states=observation.get("pr_states"),
+        )
+        return observation, selection, calls
+
+    def test_round92_ind_r9_shared_retryable_pr_set(self, monkeypatch):
+        pr = {
+            "number": self._PR,
+            "title": "Queue dependency bump",
+            "author": "michael-wojcik",
+            "headRefOid": "d" * 40,
+            "baseRefName": "main",
+        }
+        base_ledger = [
+            self._job_row("jq", "issue:57", "bugs", self._PR),
+            self._row_at("job-end", job_id="jq", outcome="parked"),
+            self._row_at(
+                "park",
+                item_key="issue:57",
+                needs="owner",
+                tried="t",
+                recommendation="r",
+            ),
+        ]
+        answered = base_ledger + [
+            self._row_at(
+                "answer",
+                at=self._GIT_AT_2,
+                item_key="issue:57",
+                text="retry",
+            )
+        ]
+
+        observation, selection, calls = self._r9_run(
+            monkeypatch,
+            answered,
+            prs=[pr],
+            files=["apps/queue/go.mod"],
+        )
+        assert calls == [self._PR]
+        assert observation["pr_files"] == {
+            self._PR: ["apps/queue/go.mod"]
+        }
+        assert selection["action"] == "start", selection
+        assert selection["item"]["item_key"] == f"pr:{self._PR}"
+        assert selection["item"]["motion"] == "stack"
+
+        observation, selection, calls = self._r9_run(
+            monkeypatch,
+            answered,
+            prs=[pr],
+            files=["apps/queue/go.mod"],
+            limit=1,
+        )
+        assert observation["pr_files"] == {
+            self._PR: ["apps/queue/go.mod"]
+        }
+        assert selection["action"] == "start", selection
+        assert selection["item"]["item_key"] == f"pr:{self._PR}"
+        assert selection["item"]["motion"] == "stack"
+
+        observation, selection, calls = self._r9_run(
+            monkeypatch, base_ledger, prs=[pr], files=["apps/queue/go.mod"]
+        )
+        assert calls == []
+        assert observation["pr_files"] == {}
+        assert selection["action"] == "none", selection
+
+        observation, selection, calls = self._r9_run(
+            monkeypatch, answered, prs=[], files=["apps/queue/go.mod"]
+        )
+        assert calls == []
+        assert observation["pr_files"] == {}
+        assert selection["action"] == "none", selection
+
+        observation, selection, calls = self._r9_run(
+            monkeypatch, answered, prs=[pr], files=[]
+        )
+        assert calls == [self._PR]
+        assert observation["pr_files"] == {self._PR: []}
+        assert selection["action"] == "none", selection
+
+    def test_round92_ind_r9_eligible_origin_not_refetched(self, monkeypatch):
+        alert = {"source": "dependabot", "number": 9}
+        alert_key = "security:alert:dependabot:9"
+        pr = {
+            "number": self._ORIGIN_PR,
+            "title": "Queue security bump",
+            "author": "michael-wojcik",
+            "headRefOid": "f" * 40,
+            "baseRefName": "main",
+        }
+        ledger = [
+            self._job_row("jo", alert_key, "security", self._ORIGIN_PR),
+            self._row_at("job-end", job_id="jo", outcome="parked"),
+            self._row_at(
+                "park",
+                item_key=alert_key,
+                needs="owner",
+                tried="t",
+                recommendation="r",
+            ),
+            self._row_at(
+                "answer",
+                at=self._GIT_AT_2,
+                item_key=alert_key,
+                text="retry",
+            ),
+        ]
+        observation, selection, calls = self._r9_run(
+            monkeypatch,
+            ledger,
+            prs=[pr],
+            files=["apps/queue/go.mod"],
+            motions=("security", "stack"),
+            alerts=[alert],
+            security_source="alerts",
+        )
+        assert calls == []
+        assert self._ORIGIN_PR not in observation["pr_files"]
+        assert selection["action"] == "start", selection
+        assert selection["item"]["item_key"] == alert_key
+        assert selection["item"]["motion"] == "security"
+
+    # --- R92-11: nested remote paths and gh digest host ---
+
+    def test_round92_ind_r11_nested_remote_paths_and_state_roots(
+        self, tmp_path, monkeypatch
+    ):
+        nested = (
+            "https://forge.example.net/SquadAlpha/UnitTwo/QueueApp.git"
+        )
+        assert auto_mode._parse_remote_url(nested) == (
+            "forge.example.net",
+            "SquadAlpha/UnitTwo",
+            "QueueApp",
+        )
+        assert auto_mode._parse_remote_url(
+            "git@forge.example.net:SquadAlpha/UnitTwo/QueueApp.git"
+        ) == ("forge.example.net", "SquadAlpha/UnitTwo", "QueueApp")
+        assert auto_mode._parse_remote_url(
+            "ssh://git@forge.example.net/squadalpha/unittwo/queueapp"
+        ) == ("forge.example.net", "squadalpha/unittwo", "queueapp")
+        assert auto_mode._parse_remote_url(
+            "git://forge.example.net/squadalpha/unittwo/queueapp.git"
+        ) == ("forge.example.net", "squadalpha/unittwo", "queueapp")
+        assert auto_mode._parse_remote_url(
+            "https://forge.example.net/SquadAlpha/QueueApp"
+        ) == ("forge.example.net", "SquadAlpha", "QueueApp")
+        assert auto_mode._parse_remote_url(
+            "git@forge.example.net:SquadAlpha/QueueApp.git"
+        ) == ("forge.example.net", "SquadAlpha", "QueueApp")
+        assert auto_mode._parse_remote_url(
+            "ssh://git@forge.example.net/SquadAlpha/QueueApp"
+        ) == ("forge.example.net", "SquadAlpha", "QueueApp")
+        assert auto_mode._parse_remote_url(
+            "git://forge.example.net/SquadAlpha/QueueApp.git"
+        ) == ("forge.example.net", "SquadAlpha", "QueueApp")
+        assert auto_mode._parse_remote_url(
+            "ssh://git@forge.example.net:2222/SquadAlpha/QueueApp"
+        ) == ("forge.example.net", "SquadAlpha", "QueueApp")
+
+        state_dir = tmp_path / "r92ind-state"
+        monkeypatch.setattr(
+            auto_mode, "get_auto_mode_dir", lambda: state_dir
+        )
+
+        class Ctx:
+            repo = tmp_path
+            state_dir_override = None
+
+            def repo_info(self):
+                raise AssertionError("origin identity must win")
+
+        cases = [
+            (
+                "https://forge.example.net/SquadAlpha/UnitTwo/QueueApp.git",
+                state_dir
+                / "forge.example.net"
+                / "squadalpha"
+                / "unittwo"
+                / "queueapp",
+            ),
+            (
+                "https://forge.example.net/SquadBeta/UnitTwo/QueueApp.git",
+                state_dir
+                / "forge.example.net"
+                / "squadbeta"
+                / "unittwo"
+                / "queueapp",
+            ),
+            (
+                "https://forge.example.net/SquadAlpha/QueueApp.git",
+                state_dir
+                / "forge.example.net"
+                / "squadalpha"
+                / "queueapp",
+            ),
+        ]
+        roots = []
+        for url, expected in cases:
+            monkeypatch.setattr(
+                auto_mode, "_remote_url", lambda repo, u=url: u
+            )
+            assert auto_mode._remote_state_root_for(Ctx()) == expected
+            assert auto_mode._default_state_root_for(Ctx()) == expected
+            roots.append(expected)
+        assert len(set(roots)) == len(roots)
+        assert roots[0] != roots[1]
+
+        monkeypatch.setattr(
+            auto_mode,
+            "_remote_url",
+            lambda repo: "https://forge.example.net/SquadAlpha/../QueueApp.git",
+        )
+
+        class OfflineCtx(Ctx):
+            def repo_info(self):
+                raise auto_mode.FactError("gh_unreadable", "offline")
+
+        assert auto_mode._remote_state_root_for(OfflineCtx()) is None
+        with pytest.raises(auto_mode.FactError) as excinfo:
+            auto_mode._default_state_root_for(OfflineCtx())
+        assert "invalid repository key segment" in excinfo.value.detail
+
+    def test_round92_ind_r11_origin_alias_digest_gh_host(
+        self, tmp_path, monkeypatch
+    ):
+        calls = []
+        gh_data = {
+            "nameWithOwner": "SquadAlpha/QueueApp",
+            "defaultBranchRef": {"name": "main"},
+            "url": "https://forge-mirror.example.net/SquadAlpha/QueueApp",
+        }
+
+        def fake_gh(repo, args, code=None, timeout=None):
+            calls.append(list(args))
+            return dict(gh_data)
+
+        monkeypatch.setattr(auto_mode, "_gh_json", fake_gh)
+        monkeypatch.setattr(
+            auto_mode,
+            "_remote_url",
+            lambda repo: "git@forge-alias.example.net:SquadAlpha/QueueApp.git",
+        )
+        info = auto_mode._gh_repo_info(tmp_path)
+        assert info["host"] == "forge-mirror.example.net", info
+        assert calls == [
+            ["repo", "view", "--json", "nameWithOwner,defaultBranchRef,url"]
+        ]
+
+        gh_data.pop("url")
+        info = auto_mode._gh_repo_info(tmp_path)
+        assert info["host"] == "forge-alias.example.net", info
+        gh_data["url"] = "not a valid url"
+        info = auto_mode._gh_repo_info(tmp_path)
+        assert info["host"] == "forge-alias.example.net", info
+        gh_data["url"] = "git://forge-mirror.example.net/SquadAlpha/QueueApp"
+        info = auto_mode._gh_repo_info(tmp_path)
+        assert info["host"] == "forge-alias.example.net", info
+        gh_data["url"] = "https://forge-mirror.example.net/SquadAlpha/QueueApp"
+
+        head = "4" * 40
+        tip = "5" * 40
+        policy_sha = "6" * 40
+        pr = {
+            "number": self._PR,
+            "title": "Queue bump",
+            "author": "michael-wojcik",
+            "headRefOid": head,
+            "baseRefName": "main",
+        }
+        ledger = [
+            self._row_at(
+                "gate",
+                pr=self._PR,
+                decision="allow",
+                head_sha=head,
+                base_sha=tip,
+                policy_sha=policy_sha,
+            )
+        ]
+        monkeypatch.setattr(auto_mode, "_gh_base_tip", lambda *a, **k: tip)
+        monkeypatch.setattr(auto_mode, "_fetch_check_runs", lambda *a, **k: [])
+        monkeypatch.setattr(auto_mode, "_fetch_open_issues", lambda *a, **k: [])
+        monkeypatch.setattr(auto_mode, "_fetch_open_prs", lambda *a, **k: [pr])
+        monkeypatch.setattr(auto_mode, "read_ledger", lambda root: ledger)
+        effective = _policy(motions=["bugs"], security_source="issues")
+
+        class Ctx:
+            repo = tmp_path
+            state_dir_override = None
+
+            def repo_info(self):
+                return auto_mode._gh_repo_info(tmp_path)
+
+            def state_root(self):
+                return tmp_path / "r92ind-state"
+
+            def policy(self):
+                return {
+                    "effective": effective,
+                    "policy_sha": policy_sha,
+                    "policy_tip": tip,
+                    "source": "live",
+                }
+
+        digest, rc = auto_mode.cmd_digest(Ctx(), None)
+        assert rc == 0
+        assert digest["merge_ready"][0]["url"] == (
+            "https://forge-mirror.example.net/SquadAlpha/QueueApp"
+            f"/pull/{self._PR}"
+        )
+
+        gh_data.pop("url")
+        digest, rc = auto_mode.cmd_digest(Ctx(), None)
+        assert rc == 0
+        assert digest["merge_ready"][0]["url"] == (
+            "https://forge-alias.example.net/SquadAlpha/QueueApp"
+            f"/pull/{self._PR}"
+        )
