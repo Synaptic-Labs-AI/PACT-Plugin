@@ -9,8 +9,8 @@ Summary: Reader-side HANDOFF reconciliation for the pact-handoff-harvest
          old_format_destination), the journal selection and arc grouping
          (latest_by_ts_then_journal_order, positioned, store_epochs, arc_of,
          current_arc, group_events, undivided_contents), the total task
-         accessors (task_metadata, disk_handoff), the realign-source filter
-         (safe_from_teams), and the processed-ledger tokens (ledger_token,
+         accessors (task_metadata, disk_handoff), the filter for the
+         session's other names (safe_from_teams), and the processed-ledger tokens (ledger_token,
          unit_token, parse_ledger_tokens).
 Used by: skills/pact-handoff-harvest/SKILL.md (every `python3 -c` route
          imports from this module, including the re-exported emit-side names
@@ -324,14 +324,14 @@ OLD_FORMAT_UNMATCHED = "unmatched"  # no named store carries the content
 
 # Route labels `old_format_destination` returns. EXPORTED so a caller cannot
 # drift a bare literal into an else bucket: a typo there would silently route
-# a realigned team's work unit into THIS team.
+# another team's work unit into THIS team.
 OLD_FORMAT_DEST_MIXED = "mixed"
 OLD_FORMAT_DEST_FROM = "from"
 OLD_FORMAT_DEST_THIS = "this"
 
 # Route labels `partition_destination` returns for a team-carrying event.
 # EXPORTED for the same cause as the OLD_FORMAT_DEST_* set: a bare literal
-# drifted into an else bucket silently misroutes a realigned team's work
+# drifted into an else bucket silently misroutes another team's work
 # unit into THIS team.
 PARTITION_THIS = "this"
 PARTITION_FROM = "from"
@@ -366,9 +366,9 @@ def old_format_destination(outcome: OldFormatOutcome, this_team: str) -> str:
         UNMATCHED). UNMATCHED carries `outcome.report`, the unavailable-check
         line the caller MUST emit; OWNED_BY(this_team) carries none.
 
-    A caller that routes every non-MIXED outcome to this team misroutes a
-    realigned earlier team's HANDOFF, which is the population the old-format
-    rule exists to protect. Pure; never raises.
+    A caller that routes every non-MIXED outcome to this team misroutes the
+    HANDOFF of another of the session's teams, which is the population the
+    old-format rule exists to protect. Pure; never raises.
     """
     if outcome.state == OLD_FORMAT_MIXED:
         return OLD_FORMAT_DEST_MIXED
@@ -387,7 +387,8 @@ def partition_destination(
       - PARTITION_OLD_FORMAT — the event carries NO team (absent or empty):
         the OLD-FORMAT rule decides it.
       - PARTITION_THIS — the event names THIS team.
-      - PARTITION_FROM — the event names a team the journal realigned FROM.
+      - PARTITION_FROM — the event names another of the session's names,
+        listed in `from_teams`.
       - PARTITION_FOREIGN — it names neither; do not process it.
 
     Callers handle an underivable `this_team` BEFORE partitioning — every
@@ -427,7 +428,7 @@ def mixed_old_format_event(
     that field existed), so its `(agent, task_subject)` identity alone cannot
     prove it belongs to this team. `candidate_tasks` are the PARSED task files
     of the stores whose names the harvest holds — this team's store and each
-    `team_realigned` `from` store — as `{"team": <store name>, "task": <dict>}`.
+    other store it lists — as `{"team": <store name>, "task": <dict>}`.
     `task_id` is the id being resolved; it names the task in EVERY report, so
     the caller never has to compose one.
 
@@ -446,7 +447,7 @@ def mixed_old_format_event(
         no named store carries the content, or the only content-carrying
         candidate could not have its identity compared (see the owner
         exception below). Keep the identity match as this team's, and report
-        the unavailable check — a store no realignment event names is out of
+        the unavailable check — a store the harvest cannot name is out of
         reach, and guessing is worse than reporting the bound. The report
         travels ON THE OUTCOME because this state is the COMMON path, and a
         caller that had to invent the line would be free to choose silently
@@ -842,7 +843,8 @@ def disk_handoff(task: object) -> dict:
 def safe_from_teams(
     realign_events: list, this_team: object
 ) -> tuple[list[str], list[str]]:
-    """(teams, reports) from `team_realigned` events.
+    """(teams, reports) for the session's other names, each given as the
+    `from` of one dict.
 
     Keeps each `from` that is a str passing is_safe_path_component and does
     not name `this_team`, once, in first-seen order. NAMES ARE COMPARED BY
@@ -902,7 +904,7 @@ _LEDGER_TOKEN_RE = re.compile(
 def ledger_token(
     task_id: object, content_key: object, from_team: object = None
 ) -> str | None:
-    """'{id}#{key}' for this team's unit, '{from}/{id}#{key}' for a realigned
+    """'{id}#{key}' for this team's unit, '{from}/{id}#{key}' for another
     team's unit, or None when a part is not safe to record.
 
     The id (a str, or an int) and `from_team` must pass
