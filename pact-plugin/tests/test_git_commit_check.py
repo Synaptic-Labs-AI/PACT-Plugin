@@ -37,6 +37,13 @@ Tests cover:
     option read only right after the wrapper, the fallback of one command
     without an arm, an echo redirected to a file, and an unset variable
     for `cd` (TestWhatTheLaneAdded)
+14. what the next review found in that reader: a program word and a
+    subcommand the command does not show, a string handed to a shell with
+    escaped spaces or held in a variable, strings nested eight deep, a
+    command read inside a substitution, a here-document a shell reads, a
+    file an echo wrote, where an echo's words run, a string a child shell
+    expands and a backquote after an option's value
+    (TestWhatTheNextLaneFound)
 """
 import io
 import json
@@ -338,6 +345,27 @@ def _isolated_git_env(tmp_path, monkeypatch):
     monkeypatch.delenv("GIT_CONFIG_GLOBAL", raising=False)
     monkeypatch.delenv("GIT_CONFIG_SYSTEM", raising=False)
     return fake_home
+
+
+# The committer each real repository `_git_init` makes names in its own
+# configuration. With the home directory isolated, git would look for one in
+# the machine's: it finds none on a hosted runner and refuses to commit.
+_COMMITTER = (("user.name", "t"), ("user.email", "t@example.invalid"))
+
+
+def _git_init(path):
+    """A real repository in `path` whose own configuration names its
+    committer, so that a commit made in it needs nothing from the machine:
+    not the commit a helper makes, not one an arm makes, not one made by a
+    shell the arm starts (`bash -c "git commit ..."`). Every helper that
+    makes a repository an arm may commit in starts it here. Returns
+    `path`."""
+    subprocess.run(["git", "init", "-q", "."], cwd=path, check=True, capture_output=True,
+                   timeout=30)
+    for name, value in _COMMITTER:
+        subprocess.run(["git", "config", name, value], cwd=path, check=True,
+                       capture_output=True, timeout=30)
+    return path
 
 
 @pytest.fixture
@@ -2126,8 +2154,7 @@ class TestWhereTheCommitRuns:
             pytest.skip("git not available on PATH")
         _isolated_git_env(path.parent, monkeypatch)
         path.mkdir()
-        subprocess.run(["git", "init", "-q", "."], cwd=path, check=True,
-                       capture_output=True, timeout=30)
+        _git_init(path)
         (path / ".gitignore").write_text(".env\n", encoding="utf-8")
         (path / "k.py").write_text(_UNSCANNED_KEY if key else "k = 1\n", encoding="utf-8")
         subprocess.run(["git", "add", "-A"], cwd=path, check=True,
@@ -2717,8 +2744,7 @@ class TestWhatTheCommandShows:
     def _repo_with_a_staged_file(path, key=True):
         """A real repository with one staged file: a key, or a plain line."""
         path.mkdir()
-        subprocess.run(["git", "init", "-q", "."], cwd=path, check=True,
-                       capture_output=True, timeout=30)
+        _git_init(path)
         (path / ".gitignore").write_text(".env\n", encoding="utf-8")
         (path / "k.py").write_text(_UNSCANNED_KEY if key else "k = 1\n", encoding="utf-8")
         subprocess.run(["git", "add", "-A"], cwd=path, check=True, capture_output=True,
@@ -2732,15 +2758,13 @@ class TestWhatTheCommandShows:
         that line is staged first: the index and the work tree then hold two
         different copies of `k.py`."""
         path.mkdir()
-        identity = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"]
-        subprocess.run(["git", "init", "-q", "."], cwd=path, check=True,
-                       capture_output=True, timeout=30)
+        _git_init(path)
         (path / ".gitignore").write_text(".env\n", encoding="utf-8")
         (path / "k.py").write_text("k = 1\n", encoding="utf-8")
         (path / "other.py").write_text("o = 1\n", encoding="utf-8")
         subprocess.run(["git", "add", "-A"], cwd=path, check=True, capture_output=True,
                        timeout=30)
-        subprocess.run(["git", *identity, "commit", "-q", "-m", "init"], cwd=path,
+        subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=path,
                        check=True, capture_output=True, timeout=30)
         if staged is not None:
             (path / "k.py").write_text(staged, encoding="utf-8")
@@ -3271,13 +3295,12 @@ class TestWhatBugbotFound:
         in HEAD since before. With `tracked_env`, a `.env` that is tracked
         although the ignore file lists it."""
         path.mkdir()
-        identity = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+        _git_init(path)
 
         def git(*args):
             subprocess.run(["git", *args], cwd=path, check=True, capture_output=True,
                            timeout=30)
 
-        git("init", "-q", ".")
         (path / ".gitignore").write_text(".env\n", encoding="utf-8")
         git("add", ".gitignore")
         if tracked_env:
@@ -3287,7 +3310,7 @@ class TestWhatBugbotFound:
             (path / name).parent.mkdir(parents=True, exist_ok=True)
             (path / name).write_text(text, encoding="utf-8")
         git("add", "-A")
-        git(*identity, "commit", "-q", "-m", "init")
+        git("commit", "-q", "-m", "init")
         return path
 
     @staticmethod
@@ -3884,10 +3907,12 @@ class TestWhatBugbotFound:
         "git -C `pwd` commit -m x",
         "git --git-dir `pwd`/.git commit -m x",
         "git -C $(pwd)/sub commit -m x",
+        "git -C $(pwd)/ commit -m x",
         "git -C x`pwd` commit -m x",
+        "git -C `pwd`/ commit -m x",
         "timeout 5 git -C `pwd` commit -m x",
-    ], ids=["substitution", "backquotes", "git-dir", "glued-suffix", "glued-prefix",
-            "wrapped"])
+    ], ids=["substitution", "backquotes", "git-dir", "glued-suffix", "glued-slash",
+            "glued-prefix", "backquotes-then-slash", "wrapped"])
     def test_e1_a_command_substitution_in_a_placing_option_leaves_the_commit_unplaced(
             self, tmp_path, monkeypatch, capsys, shape):
         """E1 (the lead's extension; the test lane's `git -C $(pwd) commit`
@@ -3904,6 +3929,7 @@ class TestWhatBugbotFound:
 
         assert code == 2, err
         assert "COMMIT CHECK INCOMPLETE: a commit command in this line could not be read" in err, err
+        assert "stands for a directory the command does not show" in err, err
         assert "Potential OpenAI API key" not in err, err
 
     @pytest.mark.parametrize("shape, expected", [
@@ -3996,6 +4022,7 @@ class TestWhatBugbotFound:
 
         assert code == 2, err
         assert "COMMIT CHECK INCOMPLETE" in err and "Potential OpenAI API key" not in err, err
+        assert "stands for a directory the command does not show" in err, err
 
     @pytest.mark.parametrize("shape", [
         '"git" commit -m x', 'G="git commit"; $G -m x', "$(echo git) commit -m x",
@@ -4365,3 +4392,869 @@ class TestWhatTheLaneAdded:
 
         assert found == code, err
         assert (self._key in err) == (code == 2), err
+
+
+class TestWhatTheNextLaneFound:
+    """What the next review found in the reader, with its arms. A program
+    word the command does not show, and a subcommand a command substitution
+    stands for, are read or leave the commit unplaced. A string handed to a
+    shell is read however it was written, with its spaces escaped or held in
+    a variable the line or the hook's environment shows. Strings are read
+    nested eight deep, and past that a commit is left unplaced. What a
+    command read inside a command substitution stays read. A here-document a
+    shell reads as commands is read too, and `<<` inside `${ }` is no
+    here-document. A file an echo wrote is read only when a later command
+    hands it to a shell. An echo's words run where the command that takes
+    its output runs, not in a directory a wrapper names for the echo. A
+    string in single quotes is read with the variables the shell that reads
+    it has, and a backquote after an option's value is the subcommand, or
+    part of the value. Each arm's docstring says what it shows. A shape with
+    a wrapper word is read in-process or by the hook only: nothing runs the
+    wrapper, and `sudo` is never run."""
+
+    # git on PATH and a home directory of the test's own, as the classes before.
+    _isolated = staticmethod(TestWhatTheCommandShows._isolated)
+    _two_repositories = staticmethod(TestWhatBugbotFound._two_repositories)
+    _run = staticmethod(TestWhereTheCommitRuns._run)
+    _key = "SACROSANCT VIOLATION: Potential OpenAI API key in k.py"
+    _unreadable = "COMMIT CHECK INCOMPLETE: a commit command in this line could not be read"
+
+    def _key_in_the_session(self, tmp_path, monkeypatch):
+        """The session's checkout, with a key staged in it."""
+        self._isolated(tmp_path, monkeypatch)
+        here = TestWhatTheCommandShows._repo_with_a_staged_file(tmp_path / "here")
+        monkeypatch.chdir(here)
+        return here
+
+    def _nothing_elsewhere(self, tmp_path, monkeypatch):
+        """The session's checkout, a repository with a plain file staged and
+        no key; a repository `../key` with a key staged; and a repository
+        `../clean` with a plain file."""
+        self._isolated(tmp_path, monkeypatch)
+        staged = TestWhatTheCommandShows._repo_with_a_staged_file
+        key = staged(tmp_path / "key")
+        clean = staged(tmp_path / "clean", key=False)
+        here = staged(tmp_path / "here", key=False)
+        monkeypatch.chdir(here)
+        return here, key, clean
+
+    def _left_alone(self, command, capsys):
+        """`main()` on `command` with the staged-file list patched out: the
+        exit code, stderr, and whether the list was asked for."""
+        with patch("git_commit_check.get_staged_files") as listed:
+            code, err = self._run(command, capsys)
+        return code, err, listed.call_count
+
+    @staticmethod
+    def _nested(command, times):
+        """`command` inside `times` shells, each `bash -c` and a quoted
+        string: the first in single quotes, the rest in double quotes with
+        the quotes inside them escaped. It doubles in size per level."""
+        text = command
+        for _ in range(times - 1):
+            text = 'bash -c "' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
+        return "bash -c '" + text + "'"
+
+    # ---- a program word the command does not show
+
+    @pytest.mark.parametrize("shape, word", [
+        ('GIT=$(command -v git); "$GIT" commit -m x', "`$GIT`"),
+        ('GIT=$(command -v git)\n"$GIT" commit -m x', "`$GIT`"),
+        ('"$(command -v git)" commit -m x', "`$(command -v git)`"),
+        ("$(which git) commit -m x", "`$(...)`"),
+        ('"${GIT}" commit -m x', "`${GIT}`"),
+        ('$GIT commit -m x', "`$GIT`"),
+        ('timeout 5 "$GIT" commit -m x', "`$GIT`"),
+        ('sudo -u user "$GIT" commit -m x', "`$GIT`"),
+    ], ids=["assigned-then-quoted", "assigned-the-line-before", "quoted-substitution",
+            "substitution", "braced", "bare", "behind-timeout", "behind-sudo"])
+    def test_a_program_word_the_command_does_not_show_blocks_and_names_it(
+            self, tmp_path, monkeypatch, capsys, shape, word):
+        """A key is staged in the checkout. The program that would run
+        `commit` is a variable the command computes or sets nowhere, or a
+        command substitution: it may be git, so the commit is left unplaced,
+        and the block names the word. Before, no commit was read: the hook
+        exited 0 and asked nothing, while bash committed the key."""
+        self._key_in_the_session(tmp_path, monkeypatch)
+        monkeypatch.delenv("GIT", raising=False)
+
+        code, err = self._run(shape, capsys)
+
+        assert code == 2, err
+        assert self._unreadable in err and word in err, err
+        assert self._key not in err, err
+
+    def test_a_program_word_that_is_not_shown_blocks_a_commit_in_another_repository(
+            self, tmp_path, monkeypatch, capsys):
+        """`$G -C <dir> commit`: the program word is set nowhere and the
+        commit is placed in another directory. It is left unplaced all the
+        same, naming the word; the key staged there is not claimed. Before,
+        the hook exited 0."""
+        here, key, clean = self._nothing_elsewhere(tmp_path, monkeypatch)
+        monkeypatch.delenv("G", raising=False)
+
+        code, err = self._run("$G -C ../key commit", capsys)
+
+        assert code == 2, err
+        assert self._unreadable in err and "`$G`" in err, err
+        assert self._key not in err, err
+
+    @pytest.mark.parametrize("shape", [
+        '"$EDITOR" file.txt', "$PY -m pytest", "$MAKE build",
+        'G="git -C /other"; "$G" commit -m x', "$(which git) status", "$(ls)",
+    ], ids=["editor", "python", "make", "several-words-as-one", "status", "listing"])
+    def test_a_program_word_that_shows_no_commit_is_left_alone(
+            self, tmp_path, monkeypatch, capsys, shape):
+        """A key is staged in the checkout. The program word is not shown,
+        and what follows it is not `commit` read as a subcommand: the line
+        commits nothing, git is asked for nothing, and the hook exits 0.
+        `"$G"` with several words in it is one word to the shell, the name
+        of a program that does not exist."""
+        self._key_in_the_session(tmp_path, monkeypatch)
+        for name in ("EDITOR", "PY", "MAKE", "G"):
+            monkeypatch.delenv(name, raising=False)
+
+        code, err, asked = self._left_alone(shape, capsys)
+
+        assert (code, asked) == (0, 0), err
+
+    @pytest.mark.parametrize("shape, where", [
+        ('GIT=git; "$GIT" commit -m x', "here"), ("G=git; $G commit -m x", "here"),
+        ('BIN=/usr/bin; $BIN/git commit -m x', "here"),
+    ], ids=["quoted", "bare", "with-a-directory"])
+    def test_a_program_word_a_variable_shows_is_the_program(
+            self, tmp_path, monkeypatch, capsys, shape, where):
+        """The variable's value is on the line: the program word is what it
+        names, and the commit is read where it runs. The key staged in the
+        checkout is named. Before, a quoted variable was no program word and
+        the hook exited 0."""
+        self._key_in_the_session(tmp_path, monkeypatch)
+
+        code, err = self._run(shape, capsys)
+
+        assert code == 2, err
+        assert self._key in err, err
+
+    def test_a_program_word_the_hook_environment_shows_is_the_program(
+            self, tmp_path, monkeypatch, capsys):
+        """The hook's environment holds the variable: `"$GIT"` is the
+        program, with the options after it, and the commit is read in the
+        repository they name."""
+        here, key, clean = self._nothing_elsewhere(tmp_path, monkeypatch)
+        monkeypatch.setenv("GIT", shutil.which("git"))
+
+        code, err = self._run('"$GIT" -C ../key commit -m x', capsys)
+
+        assert code == 2, err
+        assert self._key in err, err
+
+    # ---- a substitution where the subcommand stands
+
+    @pytest.mark.parametrize("shape", [
+        "git $(echo commit) -m x", 'git "$(echo commit)" -m x', "git `echo commit` -m x",
+        'git "`echo commit`" -m x',
+    ], ids=["substitution", "quoted", "backquotes", "backquotes-quoted"])
+    def test_a_subcommand_a_literal_echo_prints_is_read(
+            self, tmp_path, monkeypatch, capsys, shape):
+        """What a literal `echo` prints in a command substitution is known:
+        `commit` stands there, and the commit is read in the checkout, where
+        the key is staged. Before, the subcommand lay past the substitution:
+        no commit was read and the hook exited 0, while bash committed."""
+        self._key_in_the_session(tmp_path, monkeypatch)
+
+        code, err = self._run(shape, capsys)
+
+        assert code == 2, err
+        assert self._key in err, err
+
+    @pytest.mark.parametrize("shape", [
+        'git $(cat sub.txt) -m x', 'git "$(cat sub.txt)" -m x', "git `cat sub.txt` -m x",
+    ], ids=["substitution", "quoted", "backquotes"])
+    def test_a_subcommand_a_substitution_computes_blocks_and_names_it(
+            self, tmp_path, monkeypatch, capsys, shape):
+        """The subcommand is read from a file when the command runs: it may
+        be `commit`, so the git command is left unplaced and the block names
+        the subcommand. Before, the hook exited 0 and asked nothing, while
+        the file held `commit` and bash committed the key."""
+        here = self._key_in_the_session(tmp_path, monkeypatch)
+        (here / "sub.txt").write_text("commit\n", encoding="utf-8")
+
+        code, err = self._run(shape, capsys)
+
+        assert code == 2, err
+        assert self._unreadable in err, err
+        assert "the subcommand of this `git` is computed when the command runs" in err, err
+        assert self._key not in err, err
+
+    def test_a_substitution_glued_to_a_placing_option_leaves_the_commit_unplaced(
+            self, tmp_path, monkeypatch, capsys):
+        """`git --git-dir=$(pwd)/.git commit -m x`: the substitution is
+        glued to the option, and the commit came after it. The option's
+        value is not shown, so the commit is left unplaced, naming it.
+        Before, the option word was replaced by the substitution and the
+        commit was never read: the hook exited 0, while bash committed."""
+        self._key_in_the_session(tmp_path, monkeypatch)
+
+        code, err = self._run("git --git-dir=$(pwd)/.git commit -m x", capsys)
+
+        assert code == 2, err
+        assert self._unreadable in err and "`--git-dir=$(...)`" in err, err
+        assert self._key not in err, err
+
+    @pytest.mark.parametrize("shape", [
+        "git $(echo status)", 'git "$(echo log)" -1', "git '$(cat sub.txt)' -m x", "git \"a b\" -m x",
+    ], ids=["status", "log", "quoted-text", "two-words"])
+    def test_a_substitution_that_is_no_subcommand_is_no_incomplete_check(
+            self, tmp_path, monkeypatch, capsys, shape):
+        """A key is staged in the checkout. What the substitution prints is
+        not `commit`, or the word is text in single quotes and no
+        substitution: no commit is read, git is asked for nothing, and the
+        hook exits 0."""
+        self._key_in_the_session(tmp_path, monkeypatch)
+
+        code, err, asked = self._left_alone(shape, capsys)
+
+        assert (code, asked) == (0, 0), err
+
+    # ---- a string handed to a shell in anything but a quoted literal
+
+    @pytest.mark.parametrize("shape", [
+        r"sh -c git\ -C\ ../key\ commit\ -m\ y", r"eval git\ -C\ ../key\ commit\ -m\ y",
+        r"sh <<< git\ -C\ ../key\ commit\ -m\ y",
+    ], ids=["sh-c", "eval", "here-string"])
+    def test_a_string_written_with_escaped_spaces_is_read_as_commands(
+            self, tmp_path, monkeypatch, capsys, shape):
+        """The string is one word with its spaces escaped. The shell reads
+        it as commands, so the reader does: the commit is read in the
+        repository the string names, and the key staged there is named.
+        Before, only a quoted string was read: the hook exited 0, while bash
+        committed the key."""
+        here, key, clean = self._nothing_elsewhere(tmp_path, monkeypatch)
+
+        code, err = self._run(shape, capsys)
+
+        assert code == 2, err
+        assert self._key in err, err
+
+    def test_the_reader_reads_a_string_with_escaped_spaces_where_its_cd_places_it(self):
+        """The reader's own answers for a string written with its spaces
+        escaped: the options and the `cd` inside it place the commit."""
+        import git_commit_check
+
+        assert git_commit_check._commits_in(r"sh -c git\ -C\ /o\ commit\ -m\ y") == [
+            (["-C", "/o"], {})]
+        assert git_commit_check._commits_in(r"eval cd\ /o\ \&\&\ git\ commit") == [
+            (["-C", "/o"], {})]
+        assert git_commit_check._commits_in(r"sh <<< git\ commit") == [([], {})]
+
+    @pytest.mark.parametrize("shape", [
+        "CMD='cd ../key && git commit -m x'; eval \"$CMD\"",
+        "CMD='cd ../key && git commit -m x'; sh -c \"$CMD\"",
+        "CMD='cd ../key && git commit -m x'; bash -c \"$CMD\"",
+        "CMD='cd ../key && git commit -m x'; sh <<< \"$CMD\"",
+        "CMD='cd ../key && git commit -m x'\nsh -c \"$CMD\"",
+        "CMD='cd ../key && git commit -m x'; eval $CMD",
+    ], ids=["eval", "sh-c", "bash-c", "here-string", "assigned-the-line-before", "unquoted"])
+    def test_a_string_a_variable_holds_is_read_where_its_cd_places_it(
+            self, tmp_path, monkeypatch, capsys, shape):
+        """The line assigns the string to a variable, and a shell or `eval`
+        reads the variable. Its `cd` places the commit in another
+        repository, and the key staged there is named. Before, the commit
+        was asked of the session's directory only: the hook exited 0, while
+        bash committed the key."""
+        here, key, clean = self._nothing_elsewhere(tmp_path, monkeypatch)
+        monkeypatch.delenv("CMD", raising=False)
+
+        code, err = self._run(shape, capsys)
+
+        assert code == 2, err
+        assert self._key in err, err
+
+    def test_a_string_the_hook_environment_holds_is_read_too(
+            self, tmp_path, monkeypatch, capsys):
+        """The hook's environment holds the variable a shell reads: its
+        value is the string, and the commit it spells is read where that
+        string places it."""
+        here, key, clean = self._nothing_elsewhere(tmp_path, monkeypatch)
+        monkeypatch.setenv("CMD", "cd ../key && git commit -m x")
+
+        code, err = self._run('sh -c "$CMD"', capsys)
+
+        assert code == 2, err
+        assert self._key in err, err
+
+    @pytest.mark.parametrize("shape", [
+        'sh -c "$NOT_SET_ANYWHERE"', 'eval "$NOT_SET_ANYWHERE"',
+        "CMD='cd ../key && git commit -m x' sh -c \"$CMD\"", "CMD='cd ../key && git commit -m x'; sh -c $CMD",
+    ], ids=["sh-c", "eval", "prefix-assignment", "unquoted"])
+    def test_a_string_expanded_to_nothing_or_run_in_this_shell_is_not_read_there(
+            self, tmp_path, monkeypatch, capsys, shape):
+        """Nothing is staged in the checkout and the key is in another
+        repository. A variable set nowhere is empty, and a variable assigned
+        before a command is not yet set where that command's own words are
+        expanded: the shell hands the string on empty, and nothing runs in
+        the other repository. Unquoted, the variable is split into words of
+        this line, so `&&` is no operator and the commit, if any, is this
+        line's. The hook exits 0: the key in the other repository is not
+        claimed."""
+        here, key, clean = self._nothing_elsewhere(tmp_path, monkeypatch)
+        monkeypatch.delenv("NOT_SET_ANYWHERE", raising=False)
+        monkeypatch.delenv("CMD", raising=False)
+
+        code, err = self._run(shape, capsys)
+
+        assert code == 0, err
+
+    def test_a_variable_given_to_a_command_that_is_no_shell_is_text_not_commands(
+            self, tmp_path, monkeypatch, capsys):
+        """`grep "$X"` is handed the variable's text, not commands: a value
+        that spells a commit with its options is not read as one. The key
+        staged in the other repository is not claimed."""
+        here, key, clean = self._nothing_elsewhere(tmp_path, monkeypatch)
+        (here / "notes.txt").write_text("nothing\n", encoding="utf-8")
+
+        code, err, asked = self._left_alone("X='git -C ../key commit'; grep \"$X\" notes.txt", capsys)
+
+        assert (code, asked) == (0, 0), err
+
+    def test_an_echo_of_a_variable_commits_nothing(self, tmp_path, monkeypatch, capsys):
+        """A key is staged in the checkout. `echo "$X"` prints the value of
+        a variable that spells a commit: nothing runs, git is asked for
+        nothing, and the hook exits 0. Before, the assignment's value was
+        taken for a commit and the key was named."""
+        self._key_in_the_session(tmp_path, monkeypatch)
+
+        code, err, asked = self._left_alone('X="git commit"; echo "$X"', capsys)
+
+        assert (code, asked) == (0, 0), err
+
+    # ---- strings nested one inside another
+
+    @pytest.mark.parametrize("times", [1, 2, 3, 8], ids=lambda times: f"{times}-deep")
+    def test_a_string_nested_to_the_eighth_is_read(self, times):
+        """The reader's own answer: a string nested eight deep at most is
+        read, and the `cd` inside it places the commit."""
+        import git_commit_check
+
+        assert git_commit_check._commits_in(self._nested("cd /o && git commit -m x", times)) == [
+            (["-C", "/o"], {})]
+
+    @pytest.mark.parametrize("times", [9, 12], ids=lambda times: f"{times}-deep")
+    def test_past_the_eighth_a_commit_is_left_unplaced(self, times):
+        """The reader's own answer: past the eighth string nothing is read.
+        A commit the string spells is left unplaced, never taken in the
+        session's directory."""
+        import git_commit_check
+
+        answer = git_commit_check._commits_in(self._nested("cd /o && git commit -m x", times),
+                                              selection=True)
+
+        assert len(answer) == 1 and answer[0][0] is None, answer
+        assert "a string nested deeper than the reader reads" in answer[0][1], answer
+
+    def test_past_the_eighth_a_string_that_spells_no_commit_is_nothing(self):
+        """The reader's own answer: a string past the eighth that spells no
+        commit leaves nothing to ask."""
+        import git_commit_check
+
+        assert git_commit_check._commits_in(self._nested("ls -l", 12)) == []
+
+    @pytest.mark.parametrize("times", [3, 8], ids=lambda times: f"{times}-deep")
+    def test_a_commit_in_a_string_nested_to_the_eighth_is_scanned_where_it_runs(
+            self, tmp_path, monkeypatch, capsys, times):
+        """A shell inside a shell inside a shell commits in another
+        repository: the key staged there is named. Before, only two strings
+        were read and the commit was asked of the session's directory: the
+        hook exited 0."""
+        here, key, clean = self._nothing_elsewhere(tmp_path, monkeypatch)
+        command = self._nested("cd ../key && git commit -m x", times)
+
+        code, err = self._run(command, capsys)
+
+        assert code == 2, err
+        assert self._key in err, err
+
+    @pytest.mark.parametrize("times", [9], ids=lambda times: f"{times}-deep")
+    def test_a_commit_in_a_string_past_the_eighth_blocks_as_an_incomplete_check(
+            self, tmp_path, monkeypatch, capsys, times):
+        """Nine shells deep, the string is not read. The commit it spells is
+        not taken in the session's directory either: the hook exits 2 as an
+        incomplete check, names the depth, and claims no key."""
+        here, key, clean = self._nothing_elsewhere(tmp_path, monkeypatch)
+        command = self._nested("cd ../key && git commit -m x", times)
+
+        code, err = self._run(command, capsys)
+
+        assert code == 2, err
+        assert self._unreadable in err and "nested deeper than the reader reads" in err, err
+        assert self._key not in err, err
+
+    # ---- what a command read inside a substitution
+
+    @pytest.mark.parametrize("shape", [
+        "x=$(git log --grep 'git commit' -1); echo $x",
+        "x=`git log --grep 'git commit' -1`; echo $x",
+        "echo $(git log --grep git commit)",
+    ], ids=["substitution", "backquotes", "echoed"])
+    def test_what_a_command_read_inside_a_substitution_stays_read(
+            self, tmp_path, monkeypatch, capsys, shape):
+        """A key is staged in the checkout. The only `git commit` on the
+        line is an argument of a git command, or the output of an echo,
+        inside a command substitution: nothing commits. git is asked for
+        nothing and the hook exits 0. Before, the read mark was dropped with
+        the substitution's scope, the older rule took the line, and the key
+        was named."""
+        self._key_in_the_session(tmp_path, monkeypatch)
+
+        code, err, asked = self._left_alone(shape, capsys)
+
+        assert (code, asked) == (0, 0), err
+
+    def test_a_commit_after_a_command_read_inside_a_substitution_is_still_read(
+            self, tmp_path, monkeypatch, capsys):
+        """The git command inside the substitution is read, and the commit
+        after it is read as well: the key staged in the checkout is
+        named."""
+        self._key_in_the_session(tmp_path, monkeypatch)
+
+        code, err = self._run("x=$(git log --grep 'git commit' -1); git commit -m x", capsys)
+
+        assert code == 2, err
+        assert self._key in err, err
+
+    # ---- what a commit that stages every change scans
+
+    def test_a_commit_that_stages_every_change_also_scans_what_is_staged(
+            self, tmp_path, monkeypatch, capsys):
+        """`git commit -a -m x` with a key staged and unchanged in the work
+        tree, beside a tracked file changed and not staged. git adds only
+        the changed file to the index; the key is committed from the index
+        as it was staged. It is scanned there, and it blocks the commit."""
+        self._isolated(tmp_path, monkeypatch)
+        repo = TestWhatTheCommandShows._repo_with_a_committed_file(
+            tmp_path / "repo", work_tree=_UNSCANNED_KEY, staged=_UNSCANNED_KEY)
+        (repo / "other.py").write_text("o = 2\n", encoding="utf-8")
+        unstaged = subprocess.run(["git", "diff", "--name-only"], cwd=repo, check=True,
+                                  capture_output=True, text=True, timeout=30).stdout.split()
+        monkeypatch.chdir(repo)
+
+        code, err = self._run("git commit -a -m x", capsys)
+
+        assert unstaged == ["other.py"], unstaged
+        assert code == 2, err
+        assert self._key in err, err
+
+    # ---- every cd taken, an echo's directory, and the tilde
+
+    def test_every_cd_is_read_as_taken(self):
+        """The reader's own answer: `cd <dir> || cd <other>; git commit` is
+        asked of both directories, the first one the shell may not reach."""
+        import git_commit_check
+
+        assert git_commit_check._commits_in("cd /missing || cd /x; git commit -m x") == [
+            (["-C", "/missing", "-C", "/x"], {})]
+
+    def test_a_cd_into_a_directory_that_is_not_there_blocks_and_names_it(
+            self, tmp_path, monkeypatch, capsys):
+        """A key is staged in the checkout. The first directory is not
+        there: git refuses it, and the commit is blocked as an incomplete
+        check that names the directory, although the shell would have gone
+        on to the second."""
+        self._key_in_the_session(tmp_path, monkeypatch)
+
+        code, err = self._run("cd /missing || cd /x; git commit -m x", capsys)
+
+        assert code == 2, err
+        assert "COMMIT CHECK INCOMPLETE" in err and "'/missing'" in err, err
+        assert self._key not in err, err
+
+    def test_an_echo_runs_where_the_command_taking_its_output_runs(self):
+        """The reader's own answers. An echo behind a wrapper whose option
+        names a directory only prints there; piped into a shell, its words
+        run where that shell runs: in the directory of the line's `cd`, not
+        in the wrapper's. Before, the wrapper's directory placed the commit,
+        and an echo that printed in that directory was read as a commit
+        there."""
+        import git_commit_check
+
+        assert git_commit_check._commits_in("env -C /x echo git commit") == []
+        assert git_commit_check._commits_in('env -C /x echo "git commit -m y" | sh') == [([], {})]
+        assert git_commit_check._commits_in('cd /o; env -C /x echo "git commit -m y" | sh') == [
+            (["-C", "/o"], {})]
+
+    def test_an_echo_behind_a_wrapper_with_a_directory_prints_only(
+            self, tmp_path, monkeypatch, capsys):
+        """A key is staged in another repository. `env -C <dir> echo git
+        commit` prints in that repository and commits nothing: git is asked
+        for nothing and the hook exits 0. Before, the echo was read as a
+        commit in that repository and the key was named."""
+        here, key, clean = self._nothing_elsewhere(tmp_path, monkeypatch)
+
+        code, err, asked = self._left_alone("env -C ../key echo git commit", capsys)
+
+        assert (code, asked) == (0, 0), err
+
+    def test_an_echo_piped_to_a_shell_is_read_where_the_shell_runs(
+            self, tmp_path, monkeypatch, capsys):
+        """A key is staged in the checkout. The echo behind the wrapper
+        prints in another directory; the shell it is piped into runs in the
+        checkout, and commits the key there. It is named. Before, the commit
+        was asked of the wrapper's directory only and the hook exited 0."""
+        self._key_in_the_session(tmp_path, monkeypatch)
+        TestWhatTheCommandShows._repo_with_a_staged_file(tmp_path / "clean", key=False)
+
+        code, err = self._run('env -C ../clean echo "git commit -m y" | sh', capsys)
+
+        assert code == 2, err
+        assert self._key in err, err
+
+    def test_a_bare_tilde_is_expanded_and_a_quoted_one_stays(self, tmp_path):
+        """The reader's own answers: a tilde at the start of an unquoted
+        word is the home directory; in quotes it is a character."""
+        import git_commit_check
+
+        home = tmp_path / "home"
+        home.mkdir()
+        with patch.dict(os.environ, {"HOME": str(home)}):
+            assert git_commit_check._commits_in("cd ~/x && git commit -m x") == [
+                (["-C", str(home / "x")], {})]
+            assert git_commit_check._commits_in('cd "~" && git commit -m x') == [(["-C", "~"], {})]
+
+    # ---- a here-document a shell reads as commands
+
+    @pytest.mark.parametrize("opener", [
+        "bash <<'EOF'", "sh -s <<EOF", "sh <<EOF", "bash -x <<EOF", "zsh <<'EOF'",
+        "sudo -u user bash <<'EOF'", "timeout 5 bash <<'EOF'", "env FOO=1 bash <<'EOF'",
+        "source /dev/stdin <<EOF", "cat <<EOF | sh", "cat <<EOF | grep x | bash",
+        "bash < <(cat <<EOF)", "bash <<-EOF",
+    ], ids=["bash", "sh-s", "sh", "bash-x", "zsh", "sudo-bash", "timeout-bash", "env-bash",
+            "source-stdin", "cat-into-sh", "cat-through-grep", "process-substitution", "tabs"])
+    def test_a_here_document_a_shell_reads_is_read_as_commands(
+            self, tmp_path, monkeypatch, capsys, opener):
+        """A key is staged in the checkout. The here-document's body holds
+        `git commit -m x`, and a shell reads it, behind a wrapper, through a
+        pipe, or through a process substitution. The commit is read in the
+        checkout and the key is named. Before, the body was skipped as text
+        for a command: the hook exited 0, while bash committed the key."""
+        self._key_in_the_session(tmp_path, monkeypatch)
+        body = "\n\tgit commit -m x\n\tEOF" if opener.endswith("<<-EOF") else "\ngit commit -m x\nEOF"
+
+        code, err = self._run(opener + body, capsys)
+
+        assert code == 2, err
+        assert self._key in err, err
+
+    @pytest.mark.parametrize("shape", [
+        "v=${x<<EOF}\ngit commit -m msg\nEOF",
+        "cat <<EOF > s.sh\ngit commit -m x\nEOF\nbash s.sh",
+        "bash <<'EOF'\ncat <<X\nfoo\nX\ngit commit -m x\nEOF",
+        "bash <<'EOF'\necho git commit -m y | sh\nEOF",
+        "cat <<EOF | sh\ngit commit -m x\nEOF\ngit commit -m y",
+        "bash <<'EOF'\ngit commit -m x",
+        "sort <<EOF > s.sh\ngit commit -m x\nEOF\nbash s.sh",
+    ], ids=["shift-inside-parameter", "through-a-file", "nested-document", "echo-piped-inside",
+            "two-commits", "never-ends", "written-by-another-command"])
+    def test_the_body_of_a_here_document_is_read_as_the_shell_reads_it(
+            self, tmp_path, monkeypatch, capsys, shape):
+        """A key is staged in the checkout. A `<<` inside `${ }` is no
+        here-document, so the commit on the next line is a command of the
+        line. A body written into a file is read as that file's text, when a
+        shell runs the file, whatever command wrote it there. Inside a body,
+        another here-document is data for its command, and an echo piped
+        into a shell is read. The key is named for each."""
+        self._key_in_the_session(tmp_path, monkeypatch)
+
+        code, err = self._run(shape, capsys)
+
+        assert code == 2, err
+        assert self._key in err, err
+
+    @pytest.mark.parametrize("opener", ["cd {key}; bash <<'EOF'", "env -C {key} bash <<'EOF'"],
+                             ids=["cd", "wrapper-directory"])
+    def test_a_body_is_read_where_the_command_that_reads_it_runs(
+            self, tmp_path, monkeypatch, capsys, opener):
+        """The key is staged in another repository, the one the line's `cd`
+        or the wrapper's option names for the shell that reads the body.
+        The commit in the body is asked there and the key is named."""
+        here, key, clean = self._nothing_elsewhere(tmp_path, monkeypatch)
+
+        code, err = self._run(opener.format(key=key) + "\ngit commit -m x\nEOF", capsys)
+
+        assert code == 2, err
+        assert self._key in err, err
+
+    def test_a_cd_inside_a_body_ends_with_the_body(self, tmp_path, monkeypatch, capsys):
+        """A key is staged in another repository and in the checkout. The
+        body's `cd` places the commit inside the body, and nothing after it:
+        the commit after the body is asked of the checkout. Each commit is
+        asked of its own repository."""
+        import git_commit_check
+
+        self._key_in_the_session(tmp_path, monkeypatch)
+        TestWhatTheCommandShows._repo_with_a_staged_file(tmp_path / "other")
+        command = "bash <<'EOF'\ncd ../other\ngit commit -m x\nEOF\ngit commit -m y"
+
+        with patch("git_commit_check._ask", wraps=git_commit_check._ask) as asked:
+            code, err = self._run(command, capsys)
+
+        leads = [call.args[1][0] for call in asked.call_args_list]
+        assert code == 2, err
+        assert ["-C", "../other"] in leads and [] in leads, leads
+
+    def test_a_name_the_shell_that_reads_a_body_would_not_see_is_empty(
+            self, tmp_path, monkeypatch, capsys):
+        """A key is staged in the checkout. A variable assigned on the line
+        without `export` is empty for the shell that reads the body:
+        `cd "$REPO"` keeps the directory, and the commit in the body is
+        asked of the checkout. The key is named."""
+        self._key_in_the_session(tmp_path, monkeypatch)
+        clean = TestWhatTheCommandShows._repo_with_a_staged_file(tmp_path / "clean", key=False)
+        monkeypatch.delenv("REPO", raising=False)
+
+        code, err = self._run(f'REPO={clean}; bash <<\'EOF\'\ncd "$REPO"\ngit commit -m x\nEOF',
+                              capsys)
+
+        assert code == 2, err
+        assert self._key in err, err
+
+    def test_a_name_exported_on_the_line_is_the_shell_that_reads_a_bodys(
+            self, tmp_path, monkeypatch, capsys):
+        """The same with `export`: the shell changes into the directory the
+        variable names, and commits there, where nothing is staged. The key
+        in the checkout is not named."""
+        self._key_in_the_session(tmp_path, monkeypatch)
+        clean = TestWhatTheCommandShows._repo_with_a_staged_file(tmp_path / "clean", key=False)
+        monkeypatch.delenv("REPO", raising=False)
+
+        code, err = self._run(f'export REPO={clean}; bash <<\'EOF\'\ncd "$REPO"\ngit commit -m x\nEOF',
+                              capsys)
+
+        assert code == 0, err
+        assert self._key not in err, err
+
+    def test_an_assignment_before_the_shell_that_reads_a_body_is_its_environment(
+            self, tmp_path, monkeypatch, capsys):
+        """`GIT_DIR=<other>/.git bash <<EOF`: the assignment stands before
+        the shell, so it is in its environment, and the commit in the body
+        is asked of the other repository. The key staged there is named."""
+        here, key, clean = self._nothing_elsewhere(tmp_path, monkeypatch)
+
+        code, err = self._run("GIT_DIR=../key/.git bash <<'EOF'\ngit commit -m x\nEOF", capsys)
+
+        assert code == 2, err
+        assert self._key in err, err
+
+    @pytest.mark.parametrize("shape", [
+        "cat <<EOF\ngit commit -m x\nEOF", "python3 <<EOF\ngit commit -m x\nEOF",
+        "cat <<EOF | grep -c git\ngit commit -m x\nEOF", "eval <<EOF\ngit commit -m x\nEOF",
+        "printf 'cat\\n' > s.sh\nbash s.sh <<EOF\ngit commit -m x\nEOF",
+        "bash -c cat <<EOF\ngit commit -m x\nEOF",
+        "bash -c <<EOF\ngit commit -m x\nEOF",
+        "cat <<EOF\nIt's done\nEOF",
+        "cat <<EOF > notes.txt\ngit commit -m x\nEOF\nls notes.txt",
+    ], ids=["cat", "python", "cat-into-grep", "eval", "bash-with-a-script", "bash-c",
+            "bash-c-with-no-string", "apostrophe", "written-and-not-run"])
+    def test_a_body_no_shell_reads_is_not_read(self, tmp_path, monkeypatch, capsys, shape):
+        """A key is staged in the checkout. The body is data for `cat`,
+        `python3` or `grep`; `eval` takes its arguments and reads none of its
+        input, so its body is data too; a shell with a script or a string
+        runs that and reads none, and `-c` without a string runs nothing;
+        a body written to a file no shell runs stays a file. Nothing commits:
+        git is asked for nothing and the hook exits 0."""
+        self._key_in_the_session(tmp_path, monkeypatch)
+
+        code, err, asked = self._left_alone(shape, capsys)
+
+        assert (code, asked) == (0, 0), err
+
+    @pytest.mark.parametrize("body", [
+        "git log --grep 'git commit' -1", "echo git commit -m x", "git status",
+    ], ids=["git-log", "echo", "status"])
+    def test_what_a_shell_reads_in_a_body_stays_read(self, tmp_path, monkeypatch, capsys, body):
+        """A key is staged in the checkout. A shell reads the body, and the
+        only `git commit` in it is an argument of a git command, or the
+        output of an echo: both commit nothing. They are read as what they
+        are, git is asked for nothing and the hook exits 0. What the body's
+        scope read stays read when it closes, or the older rule would take
+        the line."""
+        self._key_in_the_session(tmp_path, monkeypatch)
+
+        code, err, asked = self._left_alone(f"bash <<'EOF'\n{body}\nEOF", capsys)
+
+        assert (code, asked) == (0, 0), err
+
+    def test_a_commit_after_a_body_is_read_in_the_directory_of_the_line(
+            self, tmp_path, monkeypatch, capsys):
+        """A key is staged in the checkout. The body's `cd` names a
+        directory that is not there and ends with the body; the commit after
+        the body is asked of the checkout and the key is named."""
+        self._key_in_the_session(tmp_path, monkeypatch)
+
+        code, err = self._run("bash <<'EOF'\ncd /elsewhere\nEOF\ngit commit -m x", capsys)
+
+        assert code == 2, err
+        assert self._key in err, err
+
+    # ---- a file an echo wrote
+
+    @pytest.mark.parametrize("shape", [
+        "echo 'git commit' > notes.txt; grep -c git notes.txt", "echo 'git commit' > s.sh; cat s.sh",
+        "echo 'git commit' > s.sh; python3 s.sh", "echo 'git commit' > s.sh; ./s.sh",
+        "echo git commit > notes.txt; ls", "echo git commit > notes.txt && ls",
+        "echo 'git commit' > s.sh; cat s.sh; bash other.sh",
+    ], ids=["grep", "cat", "python", "run", "then-ls", "and-ls", "named-then-another-script"])
+    def test_a_file_an_echo_wrote_is_left_alone_unless_a_shell_gets_it(
+            self, tmp_path, monkeypatch, capsys, shape):
+        """A key is staged in the checkout. A command after the echo names
+        the file it wrote and is no shell: nothing of the file runs, git is
+        asked for nothing and the hook exits 0. A script run as a file, or
+        by another program, is not seen. A file a command only named is not
+        left waiting for a shell that then runs another script. Before, each
+        was read as commands and the key was named."""
+        self._key_in_the_session(tmp_path, monkeypatch)
+
+        code, err, asked = self._left_alone(shape, capsys)
+
+        assert (code, asked) == (0, 0), err
+
+    @pytest.mark.parametrize("shape", [
+        "echo 'git commit' > s.sh; cat s.sh | sh", "echo 'git commit' > s.sh; sh < s.sh",
+        "echo 'git commit' > s.sh; source s.sh", "echo 'git commit' > s.sh; zsh s.sh",
+        "echo 'git commit' > s.sh; exec bash s.sh", "echo 'git commit' > s.sh; cat s.sh | grep x | sh",
+        "echo 'git commit' > s.sh; . s.sh",
+    ], ids=["cat-into-sh", "sh-reads-it", "source", "zsh", "exec-bash", "through-grep", "dot"])
+    def test_a_file_an_echo_wrote_is_read_when_a_shell_gets_it(
+            self, tmp_path, monkeypatch, capsys, shape):
+        """A key is staged in the checkout. A shell runs the file the echo
+        wrote: as its input through a pipe or a redirection, or by name.
+        The commit it spells is read, and the key is named."""
+        self._key_in_the_session(tmp_path, monkeypatch)
+
+        code, err = self._run(shape, capsys)
+
+        assert code == 2, err
+        assert self._key in err, err
+
+    def test_a_file_an_echo_wrote_is_read_where_the_shell_gets_it(self):
+        """The reader's own answers: the shell that runs the file is where
+        the commit is read, the directory of the line's `cd` included; a
+        command that only names the file leaves it alone."""
+        import git_commit_check
+
+        assert git_commit_check._commits_in("echo git commit > s.sh; cat s.sh") == []
+        assert git_commit_check._commits_in("echo git commit > s.sh; grep x s.sh | wc -l") == []
+        assert git_commit_check._commits_in("echo git commit > s.sh; cat s.sh | grep x | sh") == [
+            ([], {})]
+        assert git_commit_check._commits_in("cd /o; echo git commit > s.sh; sh < s.sh") == [
+            (["-C", "/o"], {})]
+
+    # ---- a string a child shell expands, and a backquote after an option's value
+
+    def test_a_string_a_child_shell_expands_is_read_from_the_command_assignment(self):
+        """The reader's own answers. The string stands in single quotes, so
+        the shell that reads it expands the variable, from the assignment
+        written before its command, or one the line exported. An assignment
+        the line made without exporting it is not seen by that shell: the
+        variable is empty, and nothing is read."""
+        import git_commit_check
+
+        held = "git -C /o commit -m x"
+        assert git_commit_check._commits_in("CMD='git commit -m x' sh -c '$CMD'") == [
+            ([], {"CMD": "git commit -m x"})]
+        assert git_commit_check._commits_in(f"CMD='{held}' sh -c '$CMD'") == [
+            (["-C", "/o"], {"CMD": held})]
+        assert git_commit_check._commits_in(f"export CMD='{held}'; sh -c '$CMD'") == [
+            (["-C", "/o"], {"CMD": held})]
+        assert git_commit_check._commits_in(f"CMD='{held}'; sh -c '$CMD'") == []
+
+    @pytest.mark.parametrize("shape, asked", [
+        ("CMD='git -C ../key commit -m x' sh -c '$CMD'", ["-C", "../key"]),
+        ("export CMD='git -C ../key commit -m x'; sh -c '$CMD'", ["-C", "../key"]),
+    ], ids=["assignment-before-the-command", "exported"])
+    def test_a_string_a_child_shell_expands_is_asked_of_the_repository_its_value_names(
+            self, tmp_path, monkeypatch, capsys, shape, asked):
+        """The hook's own checkout has nothing staged; a key is staged in
+        another repository. The shell that reads the single-quoted string
+        expands the variable and commits there. The commit is asked of that
+        repository, and the key blocks it."""
+        here, key, clean = self._nothing_elsewhere(tmp_path, monkeypatch)
+        monkeypatch.delenv("CMD", raising=False)
+
+        import git_commit_check
+        with patch("git_commit_check._ask", wraps=git_commit_check._ask) as calls:
+            code, err = self._run(shape, capsys)
+
+        assert code == 2, err
+        assert self._key in err, err
+        assert asked in [call.args[1][0] for call in calls.call_args_list], err
+
+    @pytest.mark.parametrize("shape", [
+        "CMD='git -C ../key commit -m x'; sh -c '$CMD'",
+        "CMD='git -C ../key commit -m x' sh -c '$NOPE'",
+    ], ids=["not-exported", "variable-set-nowhere"])
+    def test_a_string_a_child_shell_cannot_expand_commits_nothing(
+            self, tmp_path, monkeypatch, capsys, shape):
+        """The key is staged in the checkout and in another repository. The
+        variable was assigned on the line without `export`, or is set
+        nowhere: the shell that reads the string sees nothing in it, and
+        nothing runs. git is asked for nothing and the hook exits 0."""
+        self._key_in_the_session(tmp_path, monkeypatch)
+        TestWhatTheCommandShows._repo_with_a_staged_file(tmp_path / "key")
+        for name in ("CMD", "NOPE"):
+            monkeypatch.delenv(name, raising=False)
+
+        code, err, calls = self._left_alone(shape, capsys)
+
+        assert (code, calls) == (0, 0), err
+
+    def test_a_backquote_after_an_options_value_is_the_subcommand_or_part_of_the_value(self):
+        """The reader's own answers. A backquote leaves no mark on the word
+        before it. After the option value of a git command it stands where
+        the subcommand stands when none follows it: a literal `echo` there is
+        the words it prints, and any other substitution is left unread. When
+        a subcommand follows it, its output is part of that option's value,
+        which the command then does not show."""
+        import git_commit_check
+
+        assert git_commit_check._commits_in("git -C /o `echo commit` -m x") == [(["-C", "/o"], {})]
+        assert git_commit_check._commits_in("git -C /o `echo commit`") == [(["-C", "/o"], {})]
+        assert git_commit_check._commits_in("git -C /o `echo status`") == []
+        for shape in ("git -C /o`pwd` commit -m x", "git -C /o `pwd` commit -m x",
+                      "git -C /o`echo p` commit -m x", "git -C /o `echo p` commit -m x",
+                      "git -C /o `cat sub.txt` -m x", "git -C /o `cat sub.txt`"):
+            answer = git_commit_check._commits_in(shape, selection=True)
+            assert len(answer) == 1 and answer[0][0] is None, (shape, answer)
+
+    @pytest.mark.parametrize("shape, verdict", [
+        ("git -C ../key `echo commit` -m x", "key"),
+        ("git -C ../key `cat sub.txt` -m x", "subcommand"),
+        ("git -C ../ke`echo y` commit -m x", "directory"),
+    ], ids=["literal-echo", "substitution", "glued-to-the-value"])
+    def test_a_backquote_after_an_options_value_is_read_or_blocks(
+            self, tmp_path, monkeypatch, capsys, shape, verdict):
+        """The hook's own checkout has nothing staged; a key is staged in
+        another repository. A literal `echo` prints the subcommand after the
+        option that names that repository: the commit is read there and the
+        key blocks it. Any other substitution there may print it: the commit
+        is left unplaced, the hook exits 2 as an incomplete check naming the
+        subcommand, and git is launched not once. A backquote glued to the
+        value, with the subcommand after it, leaves the directory unshown:
+        the block names it. Before, the first two were read as nothing: the
+        hook exited 0, while bash committed the key."""
+        here, key, clean = self._nothing_elsewhere(tmp_path, monkeypatch)
+        (here / "sub.txt").write_text("commit\n", encoding="utf-8")
+
+        if verdict == "key":
+            code, err = self._run(shape, capsys)
+            assert code == 2, err
+            assert self._key in err, err
+            return
+        code, err, calls = self._left_alone(shape, capsys)
+
+        assert code == 2, err
+        assert self._unreadable in err and self._key not in err, err
+        assert calls == 0, err
+        named = ("the subcommand of this `git` is computed when the command runs"
+                 if verdict == "subcommand"
+                 else "stands for a directory the command does not show")
+        assert named in err, err

@@ -42,6 +42,19 @@ Summary: The session hooks, each run as its own process with a `git` on PATH
          unplaced with git launched not once; an echo written to a file,
          left alone with git launched not once; and a commit after
          `unset V; cd "$V"`, asked of the checkout with the key named.
+         What the next review found in that reader, each with the real
+         hook: a here-document a shell reads, asked of the checkout; a
+         program word and a subcommand the command does not show, blocked
+         before git is launched; a string a shell is handed with escaped
+         spaces or held in a variable, and one nested to the eighth, asked
+         of the other repository, and one nested past it blocked before
+         git is launched; a git command read inside a substitution, left
+         alone; a file an echo wrote, left alone when no shell gets it; an
+         echo behind a wrapper with a directory left alone, and one piped
+         into a shell asked of the checkout; a backquote after an option's
+         value, asked of the other repository when a literal echo prints
+         the subcommand there, and blocked before git is launched when any
+         other substitution stands there.
 Used by: pytest. Real hook scripts and real repositories; the fake git is
          tests/fixtures/fake_git.py, the frames tests/fixtures/role_frames.py.
          No resolver is patched. About 54 s of real waits: eight waits of
@@ -59,7 +72,7 @@ Used by: pytest. Real hook scripts and real repositories; the fake git is
 Counter-test, measured by a source-only revert of the note (both production
 files, git_helpers.py and project_scope.py, restored from the base commit,
 these tests left in place):
-  this file alone (75 tests): 30 failed, 43 passed, 2 errors. Red: the five
+  this file alone (103 tests): 30 failed, 71 passed, 2 errors. Red: the five
     blocked or launch-count arms, which each wait more than once (the blocked
     start, the nested worktree blocked only there, the include FIFO, the
     listing that stalls alone, the first prompt); the thirteen arms of the
@@ -74,11 +87,12 @@ these tests left in place):
     error through to the hook.
     The errors are the two cache arms, for the hooks.json cache and for the
     note, whose fills read what the pre-fix helper does not keep. Green: the
-    healthy and fast-refusal arms and the thirty-seven other commit-check
-    arms, twelve of them the Bugbot and lane shapes; the check is not one of
-    the reverted files.
-  with tests/test_git_unanswered_note.py in one session (134 tests):
-    30 failed, 43 passed, 120 errors.
+    healthy and fast-refusal arms and the sixty-five other commit-check
+    arms, thirty-seven of them the Bugbot, lane and earlier shapes and
+    twenty-eight the shapes of the next review; the check is not one of the
+    reverted files.
+  with tests/test_git_unanswered_note.py in one session (162 tests):
+    30 failed, 71 passed, 120 errors.
 """
 
 from __future__ import annotations
@@ -1403,3 +1417,285 @@ def test_a_hook_script_run_in_this_process_is_a_hook_process(tmp_path):
     namespace = runpy.run_path(str(probe), run_name="__main__")
     assert namespace["guard"] is True
     assert Path(namespace["main"]) == probe
+
+
+# ---- the commit check on what the next review found in its reader, each
+# ---- with the real hook as its own process. A shape with a wrapper word is
+# ---- read by the hook only: nothing runs the wrapper.
+
+def _nested(command: str, times: int) -> str:
+    """`command` inside `times` shells, each `bash -c` and a quoted string:
+    one level in single quotes, the rest in double quotes with the quotes
+    inside them escaped."""
+    text = command
+    for _ in range(times - 1):
+        text = 'bash -c "' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
+    return "bash -c '" + text + "'"
+
+
+_KEY_NAMED = "SACROSANCT VIOLATION: Potential OpenAI API key in k.py"
+
+
+def _other_world(tmp_path):
+    """The hook's own checkout with nothing staged, a key staged in another
+    repository, and the real git behind the logging one. Returns the world,
+    the labels of both repositories, and the other repository's path."""
+    world = fake_git.world(tmp_path)
+    other = _other_repo_with_a_staged_file(world.root, "other")
+    fake_git.fake_git(world.bin, world.log, "real")
+    return world, fake_git.names(main=world.project, other=other), str(other)
+
+
+@pytest.mark.parametrize("shape", [
+    "bash <<'EOF'\ngit commit -m x\nEOF",
+    "cat <<EOF | sh\ngit commit -m x\nEOF",
+    "sudo -u user bash <<'EOF'\ngit commit -m x\nEOF",
+    "v=${x<<EOF}\ngit commit -m msg\nEOF",
+], ids=["bash", "cat-into-sh", "sudo-bash", "shift-inside-parameter"])
+def test_a_here_document_a_shell_reads_is_asked_of_the_checkout(tmp_path, shape):
+    """A key is staged in the checkout. A here-document whose body holds
+    ``git commit -m x`` is read by a shell, behind a wrapper or through a
+    pipe, or the ``<<`` is inside ``${ }`` and is no here-document: the
+    commit is asked of the checkout and the key is named. Before, the body
+    was skipped as text for a command: nothing was asked and the hook exited
+    0, while bash committed the key."""
+    world = fake_git.world(tmp_path)
+    _key_staged_in_the_checkout(world)
+    fake_git.fake_git(world.bin, world.log, "real")
+
+    checked = _check(world, shape)
+
+    assert checked.out == {}, checked.proc.stderr
+    assert checked.proc.returncode == 2, (checked.proc.returncode, checked.proc.stderr)
+    assert _KEY_NAMED in checked.proc.stderr
+    assert fake_git.launches(world.log, world.labels) == _asked_in("main")
+
+
+@pytest.mark.parametrize("shape, word", [
+    ('GIT=$(command -v git); "$GIT" commit -m x', "`$GIT`"),
+    ('"$(command -v git)" commit -m x', "`$(command -v git)`"),
+    ("$(which git) commit -m x", "`$(...)`"),
+    ('$GIT commit -m x', "`$GIT`"),
+    ('timeout 5 "$GIT" commit -m x', "`$GIT`"),
+], ids=["assigned-then-quoted", "quoted-substitution", "substitution", "bare", "behind-timeout"])
+def test_a_program_word_the_command_does_not_show_blocks_before_git_is_asked(tmp_path, shape, word):
+    """A key is staged in the checkout. The program that would run ``commit``
+    is a variable the command computes or sets nowhere, or a command
+    substitution: it may be git, so the commit is not placed, the hook exits
+    2 as an incomplete check naming the word, and git is launched not once.
+    Before, no commit was read: the hook exited 0 and bash committed the
+    key."""
+    world = fake_git.world(tmp_path)
+    _key_staged_in_the_checkout(world)
+    fake_git.fake_git(world.bin, world.log, "real")
+
+    checked = _check(world, shape)
+
+    assert checked.out == {}, checked.proc.stderr
+    assert checked.proc.returncode == 2, (checked.proc.returncode, checked.proc.stderr)
+    assert "COMMIT CHECK INCOMPLETE" in checked.proc.stderr
+    assert word in checked.proc.stderr, checked.proc.stderr
+    assert _KEY_NAMED not in checked.proc.stderr
+    assert fake_git.launches(world.log, world.labels) == []
+
+
+@pytest.mark.parametrize("shape", [
+    "git $(echo commit) -m x", 'git "$(echo commit)" -m x', "git `echo commit` -m x",
+], ids=["substitution", "quoted", "backquotes"])
+def test_a_subcommand_a_literal_echo_prints_is_asked_of_the_checkout(tmp_path, shape):
+    """A key is staged in the checkout. A command substitution stands where
+    the subcommand stands and is a literal ``echo`` of ``commit``: the commit
+    is read, asked of the checkout, and the key is named. Before, the
+    subcommand lay past the substitution: nothing was asked and the hook
+    exited 0, while bash committed the key."""
+    world = fake_git.world(tmp_path)
+    _key_staged_in_the_checkout(world)
+    fake_git.fake_git(world.bin, world.log, "real")
+
+    checked = _check(world, shape)
+
+    assert checked.out == {}, checked.proc.stderr
+    assert checked.proc.returncode == 2, (checked.proc.returncode, checked.proc.stderr)
+    assert _KEY_NAMED in checked.proc.stderr
+    assert fake_git.launches(world.log, world.labels) == _asked_in("main")
+
+
+def test_a_subcommand_a_substitution_computes_blocks_before_git_is_asked(tmp_path):
+    """A key is staged in the checkout. ``git $(cat sub.txt) -m x``: the
+    subcommand is read from a file when the command runs, so the commit is
+    not placed. The hook exits 2 as an incomplete check naming the
+    subcommand, and git is launched not once. Before, the hook exited 0."""
+    world = fake_git.world(tmp_path)
+    _key_staged_in_the_checkout(world)
+    fake_git.fake_git(world.bin, world.log, "real")
+
+    checked = _check(world, "git $(cat sub.txt) -m x")
+
+    assert checked.out == {}, checked.proc.stderr
+    assert checked.proc.returncode == 2, (checked.proc.returncode, checked.proc.stderr)
+    assert ("the subcommand of this `git` is computed when the command runs"
+            in checked.proc.stderr), checked.proc.stderr
+    assert _KEY_NAMED not in checked.proc.stderr
+    assert fake_git.launches(world.log, world.labels) == []
+
+
+@pytest.mark.parametrize("shape", [
+    r"sh -c git\ -C\ {other}\ commit\ -m\ y",
+    r"sh <<< git\ -C\ {other}\ commit\ -m\ y",
+    "CMD='cd {other} && git commit -m x'; sh -c \"$CMD\"",
+    "CMD='cd {other} && git commit -m x'; eval \"$CMD\"",
+], ids=["sh-c-escaped", "here-string", "sh-c-variable", "eval-variable"])
+def test_a_string_handed_to_a_shell_however_it_is_written_is_asked_of_the_other_repository(
+        tmp_path, shape):
+    """The hook's own checkout has nothing staged; a key is staged in another
+    repository. The string a shell or ``eval`` reads is written with its
+    spaces escaped, or held in a variable the line assigns. Before, neither
+    was read as commands: the hook exited 0, while bash committed the key.
+    Now every question is asked where the string places the commit, and the
+    key blocks it."""
+    world, labels, other = _other_world(tmp_path)
+
+    checked = _check(world, shape.format(other=other))
+
+    assert checked.out == {}, checked.proc.stderr
+    assert checked.proc.returncode == 2, (checked.proc.returncode, checked.proc.stderr)
+    assert _KEY_NAMED in checked.proc.stderr
+    assert fake_git.launches(world.log, labels) == _asked_in("other")
+
+
+@pytest.mark.parametrize("times", [3, 8], ids=lambda times: f"{times}-deep")
+def test_a_commit_in_a_string_nested_to_the_eighth_is_asked_of_the_other_repository(
+        tmp_path, times):
+    """The hook's own checkout has nothing staged; a key is staged in another
+    repository. A shell inside a shell, three deep, commits there. Before,
+    only two strings were read and the commit was asked of the checkout
+    alone: the hook exited 0. Now every question is asked where the commit
+    runs, and the key blocks it."""
+    world, labels, other = _other_world(tmp_path)
+
+    checked = _check(world, _nested(f"cd {other} && git commit -m x", times))
+
+    assert checked.out == {}, checked.proc.stderr
+    assert checked.proc.returncode == 2, (checked.proc.returncode, checked.proc.stderr)
+    assert _KEY_NAMED in checked.proc.stderr
+    assert fake_git.launches(world.log, labels) == _asked_in("other")
+
+
+def test_a_commit_in_a_string_past_the_eighth_blocks_before_git_is_asked(tmp_path):
+    """The hook's own checkout has nothing staged; a key is staged in another
+    repository. Nine shells deep, the string is not read, and the commit it
+    spells is not taken in the checkout either: the hook exits 2 as an
+    incomplete check naming the depth, and git is launched not once."""
+    world, labels, other = _other_world(tmp_path)
+
+    checked = _check(world, _nested(f"cd {other} && git commit -m x", 9))
+
+    assert checked.out == {}, checked.proc.stderr
+    assert checked.proc.returncode == 2, (checked.proc.returncode, checked.proc.stderr)
+    assert "COMMIT CHECK INCOMPLETE" in checked.proc.stderr
+    assert "nested deeper than the reader reads" in checked.proc.stderr
+    assert fake_git.launches(world.log, labels) == []
+
+
+def test_what_a_command_read_inside_a_substitution_stays_read(tmp_path):
+    """A key is staged in the checkout. The only ``git commit`` on the line
+    is an argument of a git command inside a command substitution: nothing
+    commits, git is launched not once and the line is left to the shell.
+    Before, the read mark was dropped with the substitution and the older
+    rule took the line: the checkout was asked and the key was named."""
+    world = fake_git.world(tmp_path)
+    _key_staged_in_the_checkout(world)
+    fake_git.fake_git(world.bin, world.log, "real")
+
+    checked = _check(world, "x=$(git log --grep 'git commit' -1); echo $x")
+
+    assert checked.out == {"suppressOutput": True}, checked.proc.stderr
+    assert checked.proc.returncode == 0, (checked.proc.returncode, checked.proc.stderr)
+    assert fake_git.launches(world.log, world.labels) == []
+
+
+@pytest.mark.parametrize("shape", [
+    "echo 'git commit' > notes.txt; grep -c git notes.txt",
+    "echo 'git commit' > s.sh; cat s.sh",
+    "echo 'git commit' > s.sh; ./s.sh",
+], ids=["grep", "cat", "run-as-a-file"])
+def test_a_file_an_echo_wrote_is_left_alone_when_no_shell_gets_it(tmp_path, shape):
+    """A key is staged in the checkout. A command after the echo names the
+    file it wrote and is no shell, or runs it as a file: nothing of the file
+    is read as commands. Before, it was: the checkout was asked and the key
+    was named."""
+    world = fake_git.world(tmp_path)
+    _key_staged_in_the_checkout(world)
+    fake_git.fake_git(world.bin, world.log, "real")
+
+    checked = _check(world, shape)
+
+    assert checked.out == {"suppressOutput": True}, checked.proc.stderr
+    assert checked.proc.returncode == 0, (checked.proc.returncode, checked.proc.stderr)
+    assert fake_git.launches(world.log, world.labels) == []
+
+
+def test_an_echo_behind_a_wrapper_with_a_directory_prints_only(tmp_path):
+    """A key is staged in the checkout. ``env -C <dir> echo git commit``
+    prints in a directory that is not there and commits nothing. Before, the
+    echo was read as a commit in that directory: the hook exited 2. Now git
+    is launched not once and the line is left to the shell."""
+    world = fake_git.world(tmp_path)
+    _key_staged_in_the_checkout(world)
+    fake_git.fake_git(world.bin, world.log, "real")
+
+    checked = _check(world, "env -C /pact-no-such-directory echo git commit")
+
+    assert checked.out == {"suppressOutput": True}, checked.proc.stderr
+    assert checked.proc.returncode == 0, (checked.proc.returncode, checked.proc.stderr)
+    assert fake_git.launches(world.log, world.labels) == []
+
+
+def test_an_echo_piped_to_a_shell_is_asked_of_the_checkout_not_of_the_wrappers_directory(
+        tmp_path):
+    """A key is staged in the checkout. The echo behind the wrapper prints in
+    a directory that is not there; the shell it is piped into runs in the
+    checkout and commits the key there. Before, the commit was asked of the
+    wrapper's directory alone: git refused it, and the key was not named.
+    Now the checkout is asked and the key is named."""
+    world = fake_git.world(tmp_path)
+    _key_staged_in_the_checkout(world)
+    fake_git.fake_git(world.bin, world.log, "real")
+
+    checked = _check(world, 'env -C /pact-no-such-directory echo "git commit -m y" | sh')
+
+    assert checked.out == {}, checked.proc.stderr
+    assert checked.proc.returncode == 2, (checked.proc.returncode, checked.proc.stderr)
+    assert _KEY_NAMED in checked.proc.stderr
+    assert fake_git.launches(world.log, world.labels) == _asked_in("main")
+
+
+@pytest.mark.parametrize("shape, verdict", [
+    ("git -C {other} `echo commit` -m x", "key"),
+    ("git -C {other} `cat sub.txt` -m x", "subcommand"),
+], ids=["literal-echo", "substitution"])
+def test_a_backquote_after_an_options_value_is_asked_of_the_repository_or_blocks(
+        tmp_path, shape, verdict):
+    """The hook's own checkout has nothing staged; a key is staged in another
+    repository. A backquote stands after the option value that names that
+    repository, and no subcommand follows it. A literal ``echo`` there prints
+    ``commit``: the commit is read in that repository and the key is named.
+    Any other substitution there may print it: the hook exits 2 as an
+    incomplete check naming the subcommand, and git is launched not once.
+    Before, the subcommand was lost with the backquote: nothing was asked
+    and the hook exited 0, while bash committed the key."""
+    world, labels, other = _other_world(tmp_path)
+    (world.project / "sub.txt").write_text("commit\n", encoding="utf-8")
+
+    checked = _check(world, shape.format(other=other))
+
+    assert checked.out == {}, checked.proc.stderr
+    assert checked.proc.returncode == 2, (checked.proc.returncode, checked.proc.stderr)
+    if verdict == "key":
+        assert _KEY_NAMED in checked.proc.stderr
+        assert fake_git.launches(world.log, labels) == _asked_in("other")
+    else:
+        assert "the subcommand of this `git` is computed when the command runs" \
+            in checked.proc.stderr, checked.proc.stderr
+        assert _KEY_NAMED not in checked.proc.stderr
+        assert fake_git.launches(world.log, labels) == []

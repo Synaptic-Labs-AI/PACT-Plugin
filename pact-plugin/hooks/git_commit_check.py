@@ -14,31 +14,74 @@ Output: Exit code 2 to block, 0 to allow; errors to stderr
 
 The commands taken for a commit: a `git` whose subcommand is `commit`, with
 any options before it, after `cd` words, wrappers and variable assignments,
-its name whole or the value of a variable the line assigns; the `git commit`
+its name whole or the value of a variable the line shows; the `git commit`
 among the words of any other command, in a string it hands to a shell too;
 and any other command the rule `git`, whitespace, `commit` inside it takes
 for one, `echo` and `printf` aside. A wrapper's directory option (`env -C`,
 `env --chdir`, `sudo -D`, `sudo --chdir`) is read wherever it stands among
-the wrapper's words, and through nested wrappers. What an echo or a printf
-prints is read as commands when something takes its output: a pipe, into a
-shell or any other command; a process substitution; or a file that a later
-command names again. Each commit is scanned in the repository it runs in
-(`_commits_in`) and in what it writes from the work tree: every tracked file
-it finds changed with `-a`, the paths it names otherwise, a brace in a path
-expanded as the shell expands it. What the reader does not read is not
-passed in silence:
+the wrapper's words, and through nested wrappers. Each commit is scanned in
+the repository it runs in (`_commits_in`) and in what it writes from the
+work tree: every tracked file it finds changed with `-a`, `-p` or
+`--interactive`, the paths it names otherwise, a brace in a path expanded as
+the shell expands it.
+
+What the command shows and the reader cannot read blocks as an incomplete
+check that names it:
 - a directory or an option value the command does not show (a variable that
   is set nowhere, a command substitution, `cd -`, `popd`, a `pushd` without
-  a directory) blocks as an incomplete check that names it, and so does an
-  environment name that places the commit (`_PLACING_VARIABLES`) set to a
-  value the command does not show, and a wrapper's directory option set to
-  one;
-- a commit a script or a program makes, the body of a here-document whose
-  end line is there, a command name or a subcommand that a command
-  substitution computes from anything but `echo` of literal words, and a
-  command name built when the command runs, are not seen;
+  a directory); an environment name that places the commit
+  (`_PLACING_VARIABLES`) set to such a value; a wrapper's directory option
+  set to one;
+- the program that would run `commit` as its subcommand when the command
+  does not show that word (a variable that is set nowhere, a command
+  substitution); the subcommand of a `git` that a command substitution
+  stands for, unless it is `echo` of literal words. A backquote after an
+  option's value stands for the subcommand when none follows it, and is
+  part of that value when one does;
+- a string nested more than eight deep (`_DEPTH`) that spells a commit.
+
+What is read, and how:
+- a string handed to a shell is read however it is written: quoted, with
+  its spaces escaped, or held in a variable that an assignment earlier on
+  the line or the hook's environment shows; `eval` reads its arguments as
+  one line. A variable in double quotes is read as commands for a command
+  that reads the strings it is given (`_READERS`) only: any other command
+  was handed its text. A string in single quotes keeps its variables for
+  the shell that reads it, which has the assignments before its command
+  and the exported ones, and not one assigned and not exported;
+- a here-document is read as commands when a shell reads it: the shell that
+  opens it, past its options and wrappers; a later command of its pipeline;
+  or the command a redirection hands it to. A body another command reads is
+  skipped to its end line; one whose line writes it into a file is read as
+  that file's text, when a shell runs the file. `<<` is a here-document only
+  outside quotes, outside `$(( ... ))` arithmetic and outside `${ }`;
+- what an echo or a printf prints is read as commands when a pipe or a
+  process substitution takes its output, or when a later command hands the
+  file it wrote to a shell (`_handed_to_shell`); an echo's words run where
+  the command that takes its output runs, not in the directory a wrapper's
+  option names for the echo;
+- every `cd` is read as taken: `cd <dir> || cd <other>; git commit` is asked
+  of both directories.
+
+What is not seen, and is not blocked:
+- a commit a script or a program makes; a file an echo wrote that a later
+  tool call runs, or that a command which is not a shell runs (`./s.sh`,
+  `python3 s.sh`);
+- a variable's value shown nowhere when no commit word is on the line; a
+  program word the command does not show when what follows it does not read
+  as `commit`; the text glued to the end of what a command substitution
+  prints (`git $(echo com)mit`), which is read as whole words;
+- the body of a here-document that `eval` opens: `eval` takes its arguments
+  and reads none of its input;
+- a commit that runs in a directory other than the line's own (`ssh` to
+  another machine, a container, `find -execdir`), and words that only spell
+  `git commit` (`cat "git commit.txt"`), are taken in the line's directory:
+  the first can be missed, the second can block a command that commits
+  nothing.
+
+Other rules of the reader:
 - a here-document that never ends has no body to skip: its lines are read as
-  commands, and a `<<` in `$(( ... ))` arithmetic is no here-document;
+  commands;
 - a name the line unsets is empty from there on: `cd "$V"` keeps the
   directory, as in the shell;
 - a long option of a wrapper that `_WRAPPER_VALUE` and `_WRAPPER_FLAG` do
@@ -47,11 +90,9 @@ passed in silence:
   that has a quoted part, or one whose brace makes more words than
   `_BRACE_LIMIT`, is read as naming every changed file, as the reader
   cannot expand it;
-- a commit that runs in a directory other than the line's own (`ssh` to
-  another machine, a container, `find -execdir`), and words that only spell
-  `git commit` (`cat "git commit.txt"`), are taken in the line's directory:
-  the first can be missed, the second can block a command that commits
-  nothing;
+- a line the reader cannot read as written (a quote left open, a backslash
+  ending it, an apostrophe in the body of a here-document a shell reads) is
+  read from its text: its last `cd` places the commit;
 - an error outside the reader, caught by `main()`, exits 0 and the commit
   is allowed, the plugin's fail-open posture; a failure to load this module
   denies the commit.
@@ -249,11 +290,40 @@ _UNRESOLVED = ("word", "$(...)", False, False, False, False)
 _MEMORY = "the directory is the shell's own memory (`cd -`, `popd`, a `pushd` without one)"
 _SUBSTITUTION = ("the directory is computed when the command runs, by the command "
                  "substitution the `cd` names")
+# The most strings read one inside another. Past it a string that spells a
+# commit is not read: the commit it spells is left unplaced.
+_DEPTH = 8
+# The shells that read what they are given on their standard input as command
+# lines when no script and no string is named, and the words that read a file
+# or a string they name as commands.
+_SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh"})
+_READERS = _SHELLS | frozenset({".", "source", "eval", "exec"})
+# The operators that end a pipeline segment.
+_SEGMENTS = frozenset({";", "\n", "&", "&&", "||", "|", "(", ")", "{", "}"})
+# The redirections that write a command's output into a file.
+_OUTPUTS = frozenset({">", ">>", "&>", "&>>"})
+# A word written with a space escaped in it, which the shell reads as one word.
+_SPACE = re.compile(r"\s")
+# A commit spelled with its options, for a string the reader does not read.
+_SPELLS_COMMIT = re.compile(r"\bgit\b(?=[^;&|]*\bcommit\b)")
+# What a command does not show: the program that would run a commit, and a
+# git subcommand a command substitution stands for.
+_PROGRAM = ("`{}` names the program that would run `commit`, and the command does not "
+            "show it: a variable that is set nowhere, or a value computed when the "
+            "command runs")
+_SUBCOMMAND = ("the subcommand of this `git` is computed when the command runs, by the "
+               "command substitution that stands where it would")
+_TOO_DEEP = "a string nested deeper than the reader reads spells a commit"
 
 
 class _Unknown(str):
     """A directory a `cd` names that the command does not show. Its text says
     what the command left out, for the block."""
+
+
+class _Unread(str):
+    """Why a commit the line shows could not be read, for a reason other than
+    its repository: its text is the whole reason, for the block."""
 
 
 def _not_shown(word):
@@ -284,16 +354,22 @@ def _shell_tokens(command):
     shell may expand. An
     operator is ("op", text): a separator, a bracket, a backtick or a
     redirection. The file a redirection names is a word like any other; the
-    reader skips it. The body of a here-document is not read when its end
-    line is there; a `<<` inside `$(( ... ))` arithmetic is not one. Raises
-    ValueError when a quote is left open or a backslash ends the command:
-    the shell does not run it as written."""
+    reader skips it. `<<` is a here-document only outside quotes, outside
+    `$(( ... ))` arithmetic and outside `${ }`. The body of a here-document
+    that a shell reads as commands is read as tokens too, between a
+    `body-in` and a `body-out` operator; one whose line writes it into a file
+    is that file's text, between a `body-file` and a `body-file-end`
+    operator; any other body is not read when its end line is there; one
+    that never ends has no body to skip, so its lines are read as commands.
+    Raises ValueError when a quote is left open or a backslash ends the
+    command: the shell does not run it as written."""
     tokens = []
     word = []
     single = bare = started = quoted = loose = False
     quote = ""
-    # The line that ends each here-document's body, and whether tabs may
-    # precede it, in the order their bodies come.
+    # The line that ends each here-document's body, whether tabs may precede
+    # it, and where its `<<` stood among the tokens, in the order the bodies
+    # come.
     here_documents = []
     word_end = " \t\r\n<>&|;(){}"
 
@@ -314,30 +390,54 @@ def _shell_tokens(command):
         flush()
         tokens.append(("op", operator))
 
-    def skip_bodies(position):
+    def read_bodies(position):
         """`position` is after the newline that ends the line which opened the
-        here-documents. Returns the position after their bodies. A body is
-        skipped only when its end line is there: without one, nothing says
-        where the text stops being commands, so its lines are read as
-        commands."""
+        here-documents. Returns the position after their bodies. A body a
+        shell reads as commands is read as tokens, in a scope of its own; one
+        whose line writes it into a file is kept as that file's text; any
+        other is skipped to its end line. A body is skipped only when its end
+        line is there: without one, nothing says where the text stops being
+        commands, so its lines are read as commands."""
         while here_documents and position < len(command):
-            end_line, tabs = here_documents.pop(0)
-            found = position
+            end_line, tabs, at = here_documents.pop(0)
+            found = begins = position
+            ended = False
             while found < len(command):
+                begins = found
                 end = command.find("\n", found)
                 end = len(command) if end < 0 else end
                 line = command[found:end]
                 found = min(end + 1, len(command))
                 if (line.lstrip("\t") if tabs else line) == end_line:
-                    position = found
+                    ended = True
                     break
-            else:
+            fed = _fed_to_a_shell(tokens, at)
+            target = None
+            if not ended:
                 here_documents.clear()
+                if not fed:
+                    break  # its lines are read as commands
+            elif not fed:
+                target = _written_to_file(tokens, at)
+            body = command[position:begins if ended else len(command)]
+            position = found
+            if fed:
+                tokens.append(("op", "body-in"))
+                tokens.extend(_shell_tokens(body if body.endswith("\n") else body + "\n"))
+                tokens.append(("op", "body-out"))
+            elif target is not None:
+                tokens.append(("op", "body-file"))
+                tokens.append(target)
+                tokens.append(("word", body, False, False, True, False))
+                tokens.append(("op", "body-file-end"))
         return position
 
     # The brackets still open inside each `$(( ... ))` or `(( ... ))`, so that
     # a `<<` in the arithmetic is not read as a here-document.
     arithmetic = []
+    # The parameter expansions `${ ... }` still open, so that a `<` or a `>`
+    # in one is not read as a redirection.
+    parameters = 0
     closing = False
     position = 0
     while position < len(command):
@@ -379,7 +479,7 @@ def _shell_tokens(command):
             position += 1
         elif char == "\n":
             emit("\n")
-            position = skip_bodies(position + 1) - 1
+            position = read_bodies(position + 1) - 1
         elif char == "(" and arithmetic:
             arithmetic[-1] += 1
             emit(char)
@@ -397,6 +497,8 @@ def _shell_tokens(command):
             closing = True
         # Every look past the command is a `startswith`: a slice past its end
         # is empty, and an empty text is "in" every string.
+        elif parameters and char in "<>":
+            pass  # the text of a parameter expansion, not a redirection
         elif not arithmetic and (
                 char in "<>" or (char == "&" and command.startswith(("<", ">"), position + 1))):
             # A redirection: a file descriptor written before it is dropped,
@@ -417,7 +519,7 @@ def _shell_tokens(command):
                 operator = "<<-"
             if operator in ("<<", "<<-"):
                 # A here-document: the delimiter is not a word, and the body
-                # is skipped once the line has ended.
+                # is read, kept or skipped once the line has ended.
                 while command.startswith((" ", "\t"), position):
                     position += 1
                 mark = command[position:position + 1]
@@ -429,7 +531,7 @@ def _shell_tokens(command):
                         command[position] != quoted_mark if quoted_mark
                         else command[position] not in word_end):
                     position += 1
-                here_documents.append((command[begins:position], operator == "<<-"))
+                here_documents.append((command[begins:position], operator == "<<-", len(tokens)))
                 if quoted_mark and position < len(command):
                     position += 1
                 # The line's end, or the space, is read next like any other:
@@ -444,7 +546,11 @@ def _shell_tokens(command):
                 position -= 1
         elif arithmetic and char in "<>":
             pass  # a shift or a comparison, not a redirection
+        elif char == "}" and parameters:
+            parameters -= 1
+            add(char)
         elif char in "{}" and not _brace_alone(command, position):
+            parameters += char == "{" and command[position - 1:position] == "$"
             add(char)
         elif char in ";|&(){} `":
             emit(char)
@@ -455,6 +561,80 @@ def _shell_tokens(command):
         raise ValueError("a quote is left open")
     flush()
     return tokens
+
+
+def _segment(tokens, at):
+    """The ends of the pipeline segment that holds the token at `at`: back to
+    the operator before it, and on to the operator after it."""
+    start = at
+    while start and not (tokens[start - 1][0] == "op" and tokens[start - 1][1] in _SEGMENTS):
+        start -= 1
+    end = at
+    while end < len(tokens) and not (tokens[end][0] == "op" and tokens[end][1] in _SEGMENTS):
+        end += 1
+    return start, end
+
+
+def _command_word(words):
+    """The name of the command a pipeline segment's words run, past
+    assignments, the words that open a compound command and wrappers, and
+    the words after it. (None, []) when the words end before the command."""
+    words = [token for token in words if token[0] == "word"]
+    index = 0
+    while index < len(words) and (_is_assignment(words[index]) or words[index][1] in _KEYWORDS):
+        index += 1
+    while index < len(words) and os.path.basename(words[index][1]) in _RUNNERS:
+        index, _, _ = _wrapper_words(os.path.basename(words[index][1]), index + 1, words, {}, {})
+    if index == len(words):
+        return None, []
+    return os.path.basename(words[index][1]), [token[1] for token in words[index + 1:]]
+
+
+def _reads_commands(name, arguments):
+    """Whether the command `name` reads what stands on its standard input as
+    command lines: a shell given options only, never `-c` or a script, or
+    `source` of the standard input. `eval` takes its arguments and reads
+    none."""
+    if name in _SHELLS:
+        return all(argument.startswith("-") for argument in arguments) and "-c" not in arguments
+    return name in (".", "source") and "/dev/stdin" in arguments
+
+
+def _fed_to_a_shell(tokens, at):
+    """Whether the here-document whose `<<` stood at the token `at` is read as
+    commands: the command of its pipeline segment reads its input as
+    commands; a later segment of the pipeline does; or the segment stands in
+    a bracket that a redirection names, and the command taking that
+    redirection does."""
+    begin, end = _segment(tokens, at)
+    name, arguments = _command_word(tokens[begin:end])
+    if name is not None and _reads_commands(name, arguments):
+        return True
+    while end < len(tokens) and tokens[end][0] == "op" and tokens[end][1] == "|":
+        begin, end = _segment(tokens, end + 1)
+        name, arguments = _command_word(tokens[begin:end])
+        if name is not None and _reads_commands(name, arguments):
+            return True
+    begin, end = _segment(tokens, at)
+    if begin >= 2 and tokens[begin - 1] == ("op", "(") and tokens[begin - 2] == ("op", "<"):
+        owner = begin - 2
+        while owner and not (tokens[owner - 1][0] == "op" and tokens[owner - 1][1] in _SEGMENTS):
+            owner -= 1
+        name, arguments = _command_word(tokens[owner:begin - 2])
+        return name is not None and _reads_commands(name, arguments)
+    return False
+
+
+def _written_to_file(tokens, at):
+    """The word naming the file that the command of the here-document's
+    pipeline segment writes its output into: the body is then read as that
+    file's text, when a shell runs the file. None when it writes to none."""
+    begin, end = _segment(tokens, at)
+    for index in range(begin, end - 1):
+        if tokens[index][0] == "op" and tokens[index][1] in _OUTPUTS \
+                and tokens[index + 1][0] == "word" and not tokens[index + 1][1].startswith("&"):
+            return tokens[index + 1]
+    return None
 
 
 def _expand(word, names):
@@ -703,15 +883,37 @@ def _unplaced(chain, environment):
     return unknown
 
 
+def _is_substitution(token):
+    """Whether a word is one command substitution and nothing else, in
+    parentheses or in backquotes, that the command does not show the output
+    of (so not one in single quotes, which is text)."""
+    text = token[1]
+    return not token[2] and (text.startswith("$(") and text.endswith(")")
+                             or len(text) > 2 and text.startswith("`") and text.endswith("`"))
+
+
+def _commit_subcommand(rest, names):
+    """Where `commit` reads as the subcommand of the words after a program
+    word: the index of that word, or None when the words end first, or name
+    another."""
+    _, index, _ = _options(rest, names)
+    return index if index < len(rest) and rest[index][1] == "commit" else None
+
+
 def _commit(rest, chain, environment, names):
     """What the check must know about a `git` command word whose other words
     are `rest`, when its subcommand is `commit`: where it runs and with what
     variables, and what it reads. The lead is None for a commit whose
-    repository the command does not show; the second word then says what.
-    `[_PENDING]` when these words end before the subcommand."""
+    repository the command does not show, or whose subcommand a command
+    substitution stands for; the second word then says what. `[_PENDING]`
+    when these words end before the subcommand."""
     lead, index, shown = _options(rest, names)
     if index >= len(rest):
         return [_PENDING]
+    if _is_substitution(rest[index]):
+        # The output of the substitution stands where the subcommand stands,
+        # and it is computed when the command runs.
+        return [(None, _Unread(_SUBCOMMAND), _reads(rest[index + 1:], names))]
     if rest[index][1] != "commit":
         return []
     reads = _reads(rest[index + 1:], names)
@@ -753,16 +955,34 @@ def _fallback(chain, lead, shown, environment):
     return _lead(chain, lead), environment, (False, [], False)
 
 
+def _unshown_program(word, rest, names, found):
+    """Whether the program word `word`, which the command does not show (a
+    variable that is set nowhere, or a command substitution), would run
+    `commit` as its subcommand. It may be git: the commit is then left
+    unplaced, named for the block, and added to `found`. A program word the
+    line shows, whatever it names, and any other subcommand are left alone:
+    `"$EDITOR" file` and `$PY -m pytest` commit nothing."""
+    if not _placed(_expanded(word[1], word[2], word[3], names), word[2]):
+        return False
+    where = _commit_subcommand(rest, names)
+    if where is None:
+        return False
+    found.append((None, _Unread(_PROGRAM.format(word[1])), _reads(rest[where + 1:], names)))
+    return True
+
+
 def _resolve(words, chain, environment, names, handed, found, depth):
     """The commit a command the reader does not know may run: each `git`
-    command word among its words, with the options before `commit`, and the
-    commit in each string it hands to a shell, read as commands (twice nested
-    at most). A wrapped git's own words are expanded with `names`, the
+    command word among its words, with the options before `commit`; the
+    commit its program word would run when the command does not show that
+    word; and the commit in each string it hands to a shell, read as commands
+    (`_read_string`). A wrapped git's own words are expanded with `names`, the
     variables of the shell that reads them; the strings with `handed`, the
     variables the shell that reads them starts with. Answers whether it
-    found a commit, and whether a `git` command word ends the words before
-    its subcommand."""
-    resolved = pending = False
+    found a commit or left one unplaced, and whether a `git` command word
+    ends the words before its subcommand."""
+    resolved = pending = reader = False
+    command = True  # the first word that is no wrapper is the command word
     names_here, directories, index = dict(names), [], 0
     while index < len(words):
         token = words[index]
@@ -777,9 +997,14 @@ def _resolve(words, chain, environment, names, handed, found, depth):
             if directory is not None:
                 directories.append(directory)
             continue
+        if command:
+            # The command word: whether it reads the strings it is given as
+            # commands decides what a variable in double quotes is.
+            command, reader = False, name in _READERS and not _placed(token[1], token[2])
+            resolved = _unshown_program(token, words[index + 1:], names_here, found) or resolved
         if name == "git":
             here = [*chain, *(_directory_of(word, names_here) for word in directories)]
-            invocations = _commit(words[index + 1:], here, environment, names_here)
+            invocations = _commit(_git_words(words[index + 1:]), here, environment, names_here)
             if invocations == [_PENDING]:
                 pending = True
             else:
@@ -787,17 +1012,35 @@ def _resolve(words, chain, environment, names, handed, found, depth):
                 resolved = resolved or bool(invocations)
         index += 1
     for token in words:
-        if token[4] and depth < 2:
-            try:
-                inner = _commits_in(token[1], depth + 1, handed, environment, True)
-            except ValueError:
-                continue
-            for lead, variables, reads in inner:
-                # The string runs where its command stands: the chain around it leads.
-                found.append((_lead(chain, lead), {**environment, **variables}, reads)
-                             if lead is not None else (None, variables, reads))
-            resolved = resolved or bool(inner)
+        text = _string_of(token, names_here, reader)
+        if text is not None:
+            resolved = _read_string(text, chain, environment, handed, environment, found,
+                                    depth) or resolved
     return resolved, pending
+
+
+def _read_string(text, chain, environment, names, exported, found, depth):
+    """The commits of a string a shell reads as commands (`text`), read as a
+    line nested one deeper than `depth`, where the command that hands it on
+    stands. `names` and `exported` are what the shell that reads it starts
+    with. Answers whether a commit was found or left unplaced. False when the
+    string could not be read, and when it lies past the depth the reader
+    reads (`_DEPTH`) and spells no commit: one that lies past it and spells
+    a commit is left unplaced, never scanned where the line runs."""
+    if depth >= _DEPTH:
+        if _SPELLS_COMMIT.search(text):
+            found.append((None, _Unread(_TOO_DEEP), (False, [], False)))
+            return True
+        return False
+    try:
+        inner = _commits_in(text, depth + 1, names, exported, True)
+    except ValueError:
+        return False
+    for lead, variables, reads in inner:
+        # The string runs where its command stands: the chain around it leads.
+        found.append((_lead(chain, lead), {**environment, **variables}, reads)
+                     if lead is not None else (None, variables, reads))
+    return bool(inner)
 
 
 def _wrapper_words(wrapper, position, words, variables, names):
@@ -894,27 +1137,36 @@ def _directory_of(word, names):
     return _Unknown(_not_shown(directory)) if _placed(directory, word[2]) else directory
 
 
-def _stored_named(word, rest, redirected, stored):
-    """The words an echo or a printf wrote to a file that the command `word
-    rest` names again, among its words or the files its redirections name,
-    out of `stored`. A file a later command reads, runs or changes may be
-    given to a shell after all, so what was written to it is read as
-    commands. Each is taken out of `stored` as it is answered."""
-    if not stored:
-        return []
-    scripts = []
-    for token in (word, *rest, *redirected):
-        printed = stored.pop(os.path.basename(token[1]), None)
-        if printed is not None:
-            scripts.append(printed)
-    return scripts
+def _handed_to_shell(name, rest, redirected, piped, scope):
+    """The files an echo or a printf wrote, or a here-document wrote, that the
+    command `name rest` hands to a shell, out of what the scope stores. A
+    shell, `source`, `.` or `eval` takes every stored file its words name or
+    its redirections read (`sh < s.sh`), and every stored file the command
+    piped into it named (`cat s.sh | sh`). Any other command leaves those
+    where they are when a pipe takes its output, and takes none when none
+    does: a command that only names the file leaves it alone. Each is taken
+    out as it is answered, as the words an echo printed, or as the text of a
+    here-document."""
+    named = [os.path.basename(token[1]) for token in (*rest, *redirected)]
+    stored = scope["written"]
+    if name in _READERS:
+        taken = [stored.pop(name) for name in dict.fromkeys([*scope["piped"], *named])
+                 if name in stored]
+        scope["piped"] = []
+        return taken
+    # A pipe carries the output on: what the segment before left waiting goes
+    # with it, with the stored files this segment names.
+    scope["piped"] = ([*scope["piped"], *(name for name in named if name in stored
+                                         and name not in scope["piped"])] if piped else [])
+    return []
 
 
-def _read(words, scope, found, executed, depth, written=(), redirected=()):
+def _read(words, scope, found, executed, depth, written=(), redirected=(), piped=False):
     """One command between two separators: what it sets in its scope, and the
     commit it may run, added to `found`. `executed` says whether what an
     echo or a printf prints is taken as commands; `written` and `redirected`
-    are the files the redirections before it write to and read from. Returns whether it was a `cd`, which changes the
+    are the files the redirections before it write to and read from; `piped`
+    says whether a pipe takes its output. Returns whether it was a `cd`, which changes the
     directory of the commands after it, and whether a `git` command word ends
     these words before its subcommand."""
     position, variables = 0, {}
@@ -941,18 +1193,29 @@ def _read(words, scope, found, executed, depth, written=(), redirected=()):
             break
     if position == len(words):
         return False, False
-    name = os.path.basename(words[position][1])
+    program = _expanded(*words[position][1:4], names)
+    # The program word as the shell hands it on: a variable in it is
+    # expanded; one that stays unread is kept as written, to be named.
+    name = os.path.basename(program if not _placed(program, words[position][2])
+                            else words[position][1])
     rest = words[position + 1:]
     chain = [*scope["directories"], *(_directory_of(word, names) for word in directories)]
-    text = " ".join(token[1] for token in words[position:])
-    if name in ("echo", "printf") and not executed and not directories:
+    environment = {**scope["exported"], **variables}
+    # What a here-document that this command reads keeps for its body.
+    scope["body"] = (chain, environment, name in (".", "source"))
+    if name in ("echo", "printf"):
+        # What an echo prints runs where the command that takes its output
+        # runs, not in the directory a wrapper's option names for the echo.
+        chain = list(scope["directories"])
+    text = " ".join(_argument(token, names) for token in words[position:])
+    if name in ("echo", "printf") and not executed:
         # Printed to the caller, or written to a file no later command gives
-        # to a shell: its words run nowhere.
+        # to a shell: its words run nowhere. What it prints is what the
+        # older rule reads, a variable in double quotes expanded.
         for target in written:
             scope["written"][os.path.basename(target[1])] = list(words)
         scope["printed"] = scope["printed"] or bool(_LEGACY_COMMIT.search(text))
         return False, False
-    environment = {**scope["exported"], **variables}
     # What a wrapper's options took as their values may be a string it hands on.
     _resolve(values, chain, environment, names, environment, found, depth)
     pending = False
@@ -960,11 +1223,13 @@ def _read(words, scope, found, executed, depth, written=(), redirected=()):
         # A git command was read: `commit` among its words is its argument
         # then, not a commit the older rule found.
         scope["read"] = True
-        invocations = _commit(rest, chain, environment, names)
+        invocations = _commit(_git_words(rest), chain, environment, names)
         if invocations == [_PENDING]:
             pending = True
         else:
             found.extend(invocations)
+    elif _unshown_program(words[position], rest, names, found):
+        pass  # the program that would run `commit` is not shown: the block names it
     elif name in ("cd", "pushd", "popd") and not directories:
         arguments = [token for token in rest if token[1] not in _CD_OPTIONS]
         if name == "popd" or (name == "pushd" and not arguments) or any(
@@ -996,12 +1261,21 @@ def _read(words, scope, found, executed, depth, written=(), redirected=()):
         # A wrapper's own words are expanded by this shell, as a direct
         # git's are, with every variable the line assigned; a string it hands
         # to a shell is expanded by that shell, which sees the exported
-        # variables and the command's own assignments only. `eval` reads its
-        # string in this shell.
-        for script in _stored_named(words[position], rest, redirected, scope["written"]):
-            _resolve(script[1:], chain, environment, names, environment, found, depth)
-        resolved, pending = _resolve(words[position:], chain, environment, names,
-                                     names if name == "eval" else environment, found, depth)
+        # variables and the command's own assignments only.
+        for script in _handed_to_shell(name, rest, redirected, piped, scope):
+            if isinstance(script, str):
+                _read_string(script, chain, environment, environment, found, depth)
+            else:
+                _resolve(script[1:], chain, environment, names, environment, found, depth)
+        if name == "eval":
+            # `eval` joins its arguments and reads them as one command line in
+            # this shell: its words together are the string, whatever each
+            # was quoted as.
+            resolved = _read_string(" ".join(_argument(token, names) for token in rest), chain,
+                                    environment, names, scope["exported"], found, depth)
+        else:
+            resolved, pending = _resolve(words[position:], chain, environment, names,
+                                         environment, found, depth)
         if not resolved and _LEGACY_COMMIT.search(text):
             lead, extra, shown = _textual(words[position:], names)
             found.append(_fallback(chain, lead, shown, {**environment, **extra}))
@@ -1017,7 +1291,7 @@ def _scope(scope, kind):
     it stays there."""
     opened = dict(directories=list(scope["directories"]), names=dict(scope["names"]),
                   exported=dict(scope["exported"]), written=scope["written"], kind=kind,
-                  read=False, printed=False)
+                  read=False, printed=False, piped=[])
     opened["start"] = _snapshot(opened)
     return opened
 
@@ -1036,15 +1310,70 @@ def _words_of(token, names):
     line assigns it or as the hook's environment holds it, split into words
     as the shell splits it. Any other word is itself, and so is a variable
     that is set nowhere: the commands after show it and say what they could
-    not read."""
+    not read. A command substitution in double quotes that is the whole word
+    is the words a literal `echo` prints, or the word as written."""
     found = None if token[2] or token[4] else _VARIABLE.fullmatch(token[1])
+    if found is not None:
+        name = found[1] or found[2]
+        value = names[name] if name in names else os.environ.get(name)
+        if value is None or _placed(value, False):
+            return [token]  # set nowhere, or computed when the command runs: named as written
+        return [("word", piece, False, False, False, False) for piece in value.split()]
+    if token[4] and _is_substitution(token) and (words := _echo_prints(token[1])) is not None:
+        return words
+    return [token]
+
+
+def _variable_value(token, names):
+    """The value of a word that is a variable in double quotes and nothing
+    else, as the line assigns it or as the hook's environment holds it: the
+    shell that read the line expanded it before the command saw it. None for
+    any other word, for one that is set nowhere, and for one whose value the
+    command does not show."""
+    if not token[4] or token[2]:
+        return None
+    found = _VARIABLE.fullmatch(token[1])
     if found is None:
-        return [token]
+        return None
     name = found[1] or found[2]
     value = names[name] if name in names else os.environ.get(name)
-    if value is None:
-        return [token]
-    return [("word", piece, False, False, False, False) for piece in value.split()]
+    return value if value is not None and not _placed(value, False) else None
+
+
+def _string_of(token, names, reader):
+    """The text of a word a shell may read as commands, or None: a quoted
+    string, or one written with its spaces escaped, which are undone by now.
+    A variable in double quotes is its value, and only for a command that
+    reads the strings it is given as commands: any other command was handed
+    the expanded text, not commands."""
+    value = _variable_value(token, names)
+    if value is not None:
+        return value if reader else None
+    return token[1] if token[4] or _SPACE.search(token[1]) else None
+
+
+def _argument(token, names):
+    """A word as `eval` reads it: a variable in double quotes is the value the
+    line assigns it or the hook's environment holds it, and nothing when
+    neither shows it; any other word is its text."""
+    if token[4] and not token[2] and _VARIABLE.fullmatch(token[1]):
+        return _variable_value(token, names) or ""
+    return token[1]
+
+
+def _echo_prints(text):
+    """The words a literal `echo` prints inside a command substitution that
+    is the whole of `text`; None when the substitution holds anything else,
+    or cannot be read."""
+    inner = text[2:-1] if text.startswith("$(") else text[1:-1]
+    try:
+        words = [token for token in _shell_tokens(inner) if token[0] == "word"]
+    except ValueError:
+        return None
+    if not _is_literal_echo(words):
+        return None
+    return [("word", piece, False, False, False, False)
+            for piece in " ".join(token[1] for token in words[1:]).split()]
 
 
 def _is_literal_echo(words):
@@ -1053,6 +1382,69 @@ def _is_literal_echo(words):
     return bool(words) and os.path.basename(words[0][1]) == "echo" and all(
         not _placed(token[1], token[2]) and not token[1].startswith("-")
         for token in words[1:])
+
+
+def _own_word(last):
+    """Whether the word before a command substitution is a whole word of the
+    git command, an option: the output of the substitution is then a word of
+    its own after it. A lone `$` is that output's own beginning, a `git`
+    before a backquote is left to `_subcommand_after`, and any other word is
+    one it was glued to."""
+    return last is None or last[1].startswith("-")
+
+
+def _subcommand_after(tokens, at):
+    """The plain word that stands for the subcommand after the backquote that
+    closes the one opened at `at`, past the global options of a git command
+    and its redirections; None when none does. An option that is not a global
+    one belongs to a subcommand, so that stood before it."""
+    close = next((position for position in range(at + 1, len(tokens))
+                  if tokens[position] == ("op", "`")), None)
+    skip = False
+    for token in tokens[close + 1:] if close is not None else ():
+        if skip:
+            skip = False
+        elif token[0] == "op":
+            if token[1] in _SEGMENTS:
+                break
+            skip = _is_redirection(token[1])
+        elif token[1].startswith("-"):
+            name, attached, _ = token[1].partition("=")
+            if name not in _OPTION_WITH_VALUE:
+                return None
+            skip = not attached
+        else:
+            return token[1]
+    return None
+
+
+def _awaiting(word):
+    """Whether a git option word waits for its value in the word after it."""
+    return word is not None and word[1] in _OPTION_WITH_VALUE
+
+
+def _git_words(words):
+    """The words after a `git` command word, without a lone `$` that ends
+    them: that is the beginning of a command substitution, whose output may
+    be the subcommand, not an argument."""
+    if words and words[-1][1] == "$" and not (words[-1][2] or words[-1][4]):
+        return words[:-1]
+    return words
+
+
+def _echo_words(words):
+    """The words a literal `echo` prints, or None when these words are none."""
+    if not _is_literal_echo(words):
+        return None
+    return [("word", piece, False, False, False, False)
+            for piece in " ".join(token[1] for token in words[1:]).split()]
+
+
+def _keep_marks(onto, scope):
+    """A scope that closes was read of the line: what it read stays read, so
+    the older rule does not take the line over."""
+    onto["read"] = onto["read"] or scope["read"]
+    onto["printed"] = onto["printed"] or scope["printed"]
 
 
 def _commits_in(command, depth=0, names=None, exported=None, selection=False):
@@ -1068,13 +1460,15 @@ def _commits_in(command, depth=0, names=None, exported=None, selection=False):
     that runs the command written after it (in a directory its own option
     names, when it names one), and after the words that open a compound
     command. Any other command is read for each `git` command word among its
-    words, so `timeout 5 git commit` is read, and for the commit in each
-    string it hands to a shell, so `sh -c 'cd X && git commit'` and `eval
-    "git commit"` are. A command whose commit the reader still cannot read is
-    scanned where its own `cd` word and the chain place it. An echo or a
-    printf is read as commands when something takes its output: a pipe into
-    a shell or any other command, a process substitution, or a file that a
-    command after it names again.
+    words, so `timeout 5 git commit` is read; for the commit its program word
+    would run when the command does not show that word; and for the commit in
+    each string it hands to a shell, so `sh -c 'cd X && git commit'`, `sh -c
+    git\\ commit` and `eval "git commit"` are. A here-document a shell reads
+    is read as commands, in a scope of its own. A command whose commit the
+    reader still cannot read is scanned where its own `cd` word and the chain
+    place it. What an echo or a printf prints is read as commands when a pipe
+    or a process substitution takes its output, or when a later command hands
+    the file it wrote to a shell.
 
     The lead of a commit is the chain of directories the `cd`, `pushd` and
     `popd` words before it name, each as `-C`, then its own option words. A
@@ -1093,16 +1487,20 @@ def _commits_in(command, depth=0, names=None, exported=None, selection=False):
     and the command's own assignments only. The variables set before `git`
     are set for its questions; a value the command does not show is not.
     A bare `$NAME` whose value the line or the hook's environment holds is
-    the words of its value, and a command name that `echo` prints in a
-    command substitution is the words it prints. A `git` whose subcommand
-    lies past a command substitution is read on past it, the output standing
-    for one word the command does not show: a commit that names it in an
-    option is not placed.
+    the words of its value. A variable in double quotes is its value too,
+    read as commands for a command that reads the strings it is given as
+    commands (`_READERS`). A command name, or a git subcommand, that a
+    literal `echo` prints in a command substitution is the words it prints;
+    any other substitution standing for the subcommand leaves the commit
+    unplaced. A `git` whose subcommand lies past a command substitution is
+    read on past it, the output standing for one word the command does not
+    show: a commit that names it in an option is not placed.
 
     When no command of a line was read and the words it read spell a commit
     as the older rule took one (the body of a here-document is not among
-    them), the line is scanned where its last `cd` names. Raises ValueError
-    when the command cannot be read as written."""
+    them, nor the text of one written to a file), the line is scanned where
+    its last `cd` names. What a scope that closes read of the line stays
+    read. Raises ValueError when the command cannot be read as written."""
     tokens = _shell_tokens(command)
     found = []
     scopes = [_scope(dict(directories=[], names={} if names is None else names,
@@ -1110,10 +1508,14 @@ def _commits_in(command, depth=0, names=None, exported=None, selection=False):
     words = []
     redirected = skip = absorb = False
     written, reads, kind = [], [], ""
+    stored = None  # a here-document written to a file: the file's word, the body's text
+    unread = set()  # the tokens of those, which are no command of the line
     for index in range(len(tokens) + 1):
         token = tokens[index] if index < len(tokens) else ("op", "\n")
         if token[0] == "word":
-            if skip:
+            if stored is not None:
+                stored.append(token)
+            elif skip:
                 skip = False
                 (written if kind in (">", ">>", "&>", "&>>") else reads).append(token)
             elif absorb and not (token[1].startswith("-") or token[1] == "commit"):
@@ -1124,13 +1526,44 @@ def _commits_in(command, depth=0, names=None, exported=None, selection=False):
             continue
         operator = token[1]
         skip = absorb = False
+        scope = scopes[-1]
+        if operator == "body-file":
+            stored = []
+            continue
+        if operator == "body-file-end":
+            if len(stored) == 2:
+                scope["written"][os.path.basename(stored[0][1])] = stored[1][1]
+            unread.update(range(index - len(stored), index))
+            stored = None
+            continue
+        if operator == "body-in":
+            # A here-document a shell reads as commands, in a scope of its
+            # own: where the command that reads it runs, with the variables
+            # that command's shell starts with. A child shell sees the
+            # exported variables and the ones set before its command; a name
+            # the line assigned without exporting is empty for it.
+            chain, environment, same = scope.pop(
+                "body", (scope["directories"], scope["exported"], False))
+            opened = _scope(scope, "body")
+            opened["directories"] = list(chain)
+            opened["exported"] = dict(environment)
+            opened["names"] = dict(scope["names"]) if same else {
+                **{name: "" for name in scope["names"]}, **environment}
+            opened["start"] = _snapshot(opened)
+            scopes.append(opened)
+            words, redirected, written, reads = [], False, [], []
+            continue
+        if operator == "body-out" and scope["kind"] == "body":
+            scopes.pop()
+            _keep_marks(scopes[-1], scope)
+            words, redirected, written, reads = [], False, [], []
+            continue
         if _is_redirection(operator):
             redirected = True
             # The file a redirection names is not an argument; a here-string
             # is, a shell may read it.
             skip, kind = operator != "<<<", operator
             continue
-        scope = scopes[-1]
         before = _snapshot(scope)
         # What an echo prints is taken as commands when a pipe takes it, when
         # it is written into a process substitution (the bracket ends its
@@ -1138,7 +1571,8 @@ def _commits_in(command, depth=0, names=None, exported=None, selection=False):
         # the end of its list it goes to the caller or to a file.
         executed = bool(operator not in ("\n", "&", ";", "&&", "||") or (
             scope["kind"] != "shell" and operator not in ("\n", "&")))
-        was_cd, pending = _read(words, scope, found, executed, depth, written, reads)
+        was_cd, pending = _read(words, scope, found, executed, depth, written, reads,
+                                piped=operator == "|")
         if operator in (";", "\n", "&"):
             if operator == "&":
                 _restore(scope, scope["start"])
@@ -1157,27 +1591,58 @@ def _commits_in(command, depth=0, names=None, exported=None, selection=False):
             opened = _scope(scope, "bracket" if operator == "(" else "backtick")
             if pending:
                 # The command goes on past the substitution; its output is one
-                # word the command does not show, in place of the word it
-                # began (a lone `$`) or of the option value it was glued to.
-                awaiting = bool(words) and words[-1][1] in _OPTION_WITH_VALUE
-                opened["carry"] = list(words) if awaiting else list(words[:-1])
+                # word the command does not show, or the words a literal `echo`
+                # prints, in place of the word it began: a lone `$`, or an
+                # option's value it was glued to.
+                last = words[-1] if words else None
+                opened["glued"] = last is not None and last[1] != "$" and last[1].endswith("$")
+                # The value of a placing option that waits for the word after
+                # it is never taken from a literal echo: it stays a word the
+                # command does not show.
+                opened["value"] = _awaiting(words[-2] if last is not None and last[1] == "$"
+                                            and len(words) > 1 else last)
+                own = _own_word(last)
+                if operator == "`" and not (opened["glued"] or opened["value"] or own):
+                    # A backquote leaves no mark on the word it is glued to. After
+                    # an option's value its output stands where the subcommand
+                    # stands when none follows it: it is read then as the `$` of
+                    # a substitution leaves it, after the value. When a
+                    # subcommand follows, the output is part of that value.
+                    if _subcommand_after(tokens, index) is None:
+                        own = True
+                    else:
+                        opened["value"] = True
+                opened["carry"] = (
+                    [*words[:-1], ("word", last[1][:-1], *last[2:])] if opened["glued"] else
+                    list(words) if own else list(words[:-1]))
             elif not words or [token[1] for token in words] == ["$"]:
                 opened["names_a_command"] = True
             scopes.append(opened)
         elif (operator == ")" and scope["kind"] == "bracket") or (
                 operator == "`" and scope["kind"] == "backtick"):
             scopes.pop()
+            _keep_marks(scopes[-1], scope)
             if "carry" in scope:
-                following, absorb = [*scope["carry"], _UNRESOLVED], True
-            elif scope.get("names_a_command") and _is_literal_echo(words):
-                following = [("word", piece, False, False, False, False)
-                             for piece in " ".join(token[1] for token in words[1:]).split()]
+                printed = None if scope.get("value") else _echo_words(words)
+                output = [_UNRESOLVED] if printed is None else printed
+                carry = scope["carry"]
+                if scope.get("glued") and output:
+                    last = carry[-1]
+                    glued = ("word", last[1] + output[0][1], *last[2:])
+                    carry, output = [*carry[:-1], glued], output[1:]
+                following, absorb = [*carry, *output], printed is None
+            elif scope.get("names_a_command"):
+                # The output stands for the command word: the words a literal
+                # `echo` prints, or one word the command does not show.
+                printed = _echo_words(words)
+                following = [_UNRESOLVED] if printed is None else printed
         words, redirected, written, reads = following, False, [], []
     # A line nothing was read of: the older rule still decides. The chain
     # holds the `cd` words that were read, so the last `cd` of the text
     # stands for the line only when there is none.
     line = scopes[0]
-    read = [token for token in tokens if token[0] == "word"]
+    read = [token for index, token in enumerate(tokens)
+            if token[0] == "word" and index not in unread]
     if not found and not any(scope["read"] or scope["printed"] for scope in scopes) \
             and _LEGACY_COMMIT.search(" ".join(token[1] for token in read)):
         lead, variables, shown = _textual(read, line["names"]) \
@@ -1339,11 +1804,13 @@ def _list_unreadable(exit_status=None, which="staged file list"):
 
 
 def _unreadable_command(detail):
-    """The blocking message for a commit the command does not place: no
-    repository was known to ask of, so no file was scanned. `detail` names
-    what the command did not show."""
+    """The blocking message for a commit the command does not place, or whose
+    program or subcommand it does not show: no repository was known to ask
+    of, so no file was scanned. `detail` names what the command did not
+    show: a directory, or the whole reason for anything else."""
+    reason = detail if isinstance(detail, _Unread) else f"its repository is unknown: {detail}"
     return (f"{_INCOMPLETE_HEAD}a commit command in this line could not be read "
-            f"(its repository is unknown: {detail}); no file was scanned")
+            f"({reason}); no file was scanned")
 
 
 def get_staged_file_content(filename, where=None):
