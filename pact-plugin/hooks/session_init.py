@@ -698,11 +698,9 @@ def _saved_context(session_id: str, project_dir: str) -> dict:
 # live (the field rides ordinary transcript lines from the sixth onward).
 # EXCEPTION: "remote_projects" was seen only in that env var, in one cloud
 # session; no transcript has confirmed that it carries the same value.
-# The #1662 env ruling was re-opened for CLAUDE_CODE_REMOTE ONLY (#1666;
-# docs/architecture/session-start-lead-address.md §4): it is read solely
-# through pact_context.is_cloud_session(), for the cloud team-name resolver
-# default and the lead address. It is NOT a harness-stamp input, and
-# CLAUDE_CODE_ENTRYPOINT stays excluded.
+# The #1662 env ruling was re-opened for CLAUDE_CODE_REMOTE ONLY (#1666): it is
+# read solely through pact_context.is_cloud_session(). It is NOT a
+# harness-stamp input, and CLAUDE_CODE_ENTRYPOINT stays excluded.
 _NON_TTY_ENTRYPOINTS = frozenset({"remote", "remote_projects", "claude-desktop"})
 
 # Bounded scan depth for _read_transcript_entrypoint. The entrypoint field is
@@ -2072,8 +2070,7 @@ def main():
         # recorded for this session (saved, from any earlier fire) survives;
         # the transcript can only SET non_tty where nothing was recorded.
         # Env-var input is excluded by design (see _NON_TTY_ENTRYPOINTS; the
-        # CLAUDE_CODE_REMOTE read below feeds only the team default and the
-        # lead address, never this stamp).
+        # CLAUDE_CODE_REMOTE read never feeds this stamp).
         transcript_entrypoint = (
             "" if session_id_was_missing
             else _read_transcript_entrypoint(input_data.get("transcript_path"))

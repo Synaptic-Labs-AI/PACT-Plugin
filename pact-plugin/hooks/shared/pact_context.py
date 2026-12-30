@@ -1953,10 +1953,9 @@ def generate_team_name(input_data: dict) -> str:
     return f"session-{suffix}"
 
 
-# Cloud harness signal (#1666). The ONLY env read of CLAUDE_CODE_REMOTE in
-# PACT; see docs/architecture/session-start-lead-address.md §4 for the
-# re-opened #1662 ruling and its scope (team default + lead address only;
-# never a harness-stamp input). Absent/other value -> local behaviour.
+# Cloud harness signal (#1666). is_cloud_session() is the ONLY env read of
+# CLAUDE_CODE_REMOTE in PACT, and never an input of the harness stamp.
+# Absent/other value -> local behaviour.
 CLOUD_SESSION_ENV = "CLAUDE_CODE_REMOTE"
 LEAD_ADDRESS_LOCAL = "team-lead"
 LEAD_ADDRESS_CLOUD = "main"
