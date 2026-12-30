@@ -3700,7 +3700,7 @@ class TestAlertsSecuritySourceCli:
         proc, payload = h.run("select")
         assert proc.returncode == 0, proc.stderr
         assert payload["action"] == "start"
-        # alerts sort by (source, id): code-scanning precedes dependabot
+        # alerts sort by source, then valid numeric number else id: code-scanning precedes dependabot
         assert payload["item"]["item_key"] == "security:alert:code-scanning:5"
         assert payload["item"]["motion"] == "security"
         assert payload["item"]["title"] == "SQL injection"
@@ -3789,6 +3789,36 @@ class TestLivePolicyReadFailures:
             proc, payload = h.run("policy", policy_ref=False)
             assert proc.returncode == 3, (contents, proc.stdout, proc.stderr)
             assert payload["error"] == "policy_unreadable", contents
+
+    def test_live_policy_encoding_none_is_policy_unreadable(self, tmp_path):
+        repo, main_sha = _setup_repo(tmp_path)
+        contents = {"sha": "a" * 40, "encoding": "none", "content": ""}
+        state = _state(
+            main_sha,
+            api_extra={
+                f"repos/owner/repo/contents/.pact/auto-mode.toml?ref={main_sha}": contents
+            },
+        )
+        h = Harness(tmp_path, repo, state)
+        proc, payload = h.run("policy", policy_ref=False)
+        assert proc.returncode == 3, (proc.stdout, proc.stderr)
+        assert payload["error"] == "policy_unreadable"
+        assert "encoding" in payload["detail"]
+        assert "none" in payload["detail"]
+
+    def test_live_policy_empty_base64_content_is_policy_malformed(self, tmp_path):
+        repo, main_sha = _setup_repo(tmp_path)
+        contents = {"sha": "a" * 40, "encoding": "base64", "content": ""}
+        state = _state(
+            main_sha,
+            api_extra={
+                f"repos/owner/repo/contents/.pact/auto-mode.toml?ref={main_sha}": contents
+            },
+        )
+        h = Harness(tmp_path, repo, state)
+        proc, payload = h.run("policy", policy_ref=False)
+        assert proc.returncode == 1, (proc.stdout, proc.stderr)
+        assert payload["reasons"] == ["policy_malformed"]
 
 
 class TestDefaultStateRoot:

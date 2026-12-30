@@ -8950,9 +8950,11 @@ snapshots:
             '{"dependencies":{"requests":"2.31.0",'
             '"evil":"https://example.com/evil.tgz"}}'
         )
-        assert self._classify(
+        add_only_classes = self._classify(
             self._content_facts("package.json", old_npm, add_only)
-        ) == []
+        )
+        assert "major_updates" in add_only_classes
+        assert "unclassified" not in add_only_classes
 
     def test_round15_npm_workspace_v3_fixture_and_versions(self):
         npmws = """{
@@ -12716,13 +12718,15 @@ snapshots:
             )
             assert "unclassified" in classes, (left, right)
         added = '{"dependencies":{"foo":"npm:bar","extra":"npm:qux"}}'
-        for left, right in ((old, added), (added, old)):
-            assert (
-                self._classify(
-                    self._content_facts("package.json", left, right)
-                )
-                == []
-            )
+        classes = self._classify(
+            self._content_facts("package.json", old, added)
+        )
+        assert "major_updates" in classes
+        assert "unclassified" not in classes
+        assert (
+            self._classify(self._content_facts("package.json", added, old))
+            == []
+        )
         assert (
             self._classify(self._content_facts("package.json", old, old)) == []
         )
@@ -15086,16 +15090,34 @@ snapshots:
         direct_added = (
             '{"dependencies":{"flask":"1.0.0","foo2":"^1.0.0"}}'
         )
-        for left, right in (
-            (base, direct_added),
-            (direct_added, base),
-        ):
-            assert (
-                self._classify(
-                    self._content_facts("package.json", left, right)
-                )
-                == []
+        assert (
+            self._classify(
+                self._content_facts("package.json", base, direct_added)
             )
+            == []
+        )
+        classes = self._classify(
+            self._content_facts("package.json", direct_added, base)
+        )
+        assert "major_updates" in classes
+        assert "unclassified" not in classes
+        added_alias = (
+            '{"dependencies":{"flask":"1.0.0"}}',
+            base,
+        )
+        classes = self._classify(
+            self._content_facts("package.json", added_alias[0], added_alias[1])
+        )
+        assert "major_updates" in classes
+        assert "unclassified" not in classes
+        assert (
+            self._classify(
+                self._content_facts(
+                    "package.json", added_alias[1], added_alias[0]
+                )
+            )
+            == []
+        )
         clean_pairs = (
             (
                 '{"dependencies":{"serde":"^1.0.0","tokio":"^1.0.0"}}',
@@ -15103,10 +15125,6 @@ snapshots:
                 '"tokio":"^1.0.0"}}',
             ),
             (base, repoint.replace("npm:baz", "npm:bar")),
-            (
-                '{"dependencies":{"flask":"1.0.0"}}',
-                base,
-            ),
             (
                 '{"dependencies":{"flask":"1.0.0","foo":"^1.0.0"}}',
                 '{"dependencies":{"flask":"1.0.0","foo2":"^1.0.0"}}',
@@ -15963,15 +15981,38 @@ snapshots:
                 doc["overrides"] = overrides
             return json.dumps(doc, indent=2) + "\n"
 
+        seeded = pkg({"flask": "1.0.0", "serde": "1.0.0"})
+        alias_added = pkg({"flask": "1.0.0", "foo": "npm:bar@1.0.0"})
+        classes = self._classify(
+            self._content_facts("package.json", seeded, alias_added)
+        )
+        assert "major_updates" in classes
+        assert "unclassified" not in classes
+        assert (
+            self._classify(
+                self._content_facts(
+                    "package.json", alias_added, seeded
+                )
+            )
+            == []
+        )
+        alias_dropped = pkg({"flask": "1.0.0", "baz": "1.0.0"})
+        assert (
+            self._classify(
+                self._content_facts(
+                    "package.json", alias_added, alias_dropped
+                )
+            )
+            == []
+        )
+        classes = self._classify(
+            self._content_facts(
+                "package.json", alias_dropped, alias_added
+            )
+        )
+        assert "major_updates" in classes
+        assert "unclassified" not in classes
         clean_pairs = (
-            (
-                pkg({"flask": "1.0.0", "serde": "1.0.0"}),
-                pkg({"flask": "1.0.0", "foo": "npm:bar@1.0.0"}),
-            ),
-            (
-                pkg({"flask": "1.0.0", "foo": "npm:bar@1.0.0"}),
-                pkg({"flask": "1.0.0", "baz": "1.0.0"}),
-            ),
             (
                 pkg({"serde": "^1.0.0", "tokio": "^1.0.0"}),
                 pkg(
@@ -51432,7 +51473,7 @@ class TestRound80Independent:
         assert auto_mode._is_effective_line("  # r80indtok") is False
         assert auto_mode._is_effective_line("  // r80indtok") is False
         assert auto_mode._is_effective_line("  /* r80indtok") is False
-        assert auto_mode._is_effective_line("  */ r80indtok") is False
+        assert auto_mode._is_effective_line("  */ r80indtok") is True
         assert auto_mode._is_effective_line("  * r80indtok") is False
         assert auto_mode._is_effective_line("  ** r80indtok") is False
         assert auto_mode._is_effective_line("  import r80indtok") is False
@@ -51682,3 +51723,949 @@ class TestRound80Independent:
         result = self._gate_result(ledger)
         assert result["fresh"] == []
         assert result["stale"][0]["reasons"] == ["moved_head"]
+
+
+class TestRound81Remediation:
+    _content_facts = staticmethod(_content_facts)
+    _POLICY_TEXT = (
+        "schema_version = 1\n"
+        'motions = ["backlog", "stack"]\n'
+        "open_pr_cap = 10\n"
+        'trusted_authors = ["michael-wojcik"]\n'
+        'judges = [".pact/auto-mode.toml"]\n'
+        "boundary_extra_paths = []\n"
+        "rules = []\n"
+        "main_red_local_checks = false\n"
+        "[[checks]]\n"
+        'name = "lint"\n'
+        'run = "true"\n'
+        'paths = ["src/**"]\n'
+    )
+
+    class _LiveCtx:
+        repo = Path(".")
+
+        def repo_info(self):
+            return {
+                "owner": "owner",
+                "repo": "repo",
+                "default_branch": "main",
+                "slug": "owner/repo",
+                "host": "github.com",
+            }
+
+    def _classify(self, facts):
+        return auto_mode.classify_boundary(facts, _policy())
+
+    def _stub_live_contents(self, monkeypatch, contents):
+        tip = "a" * 40
+
+        def fake_gh(repo, args, **kwargs):
+            if args == ["api", "repos/owner/repo/git/ref/heads/main"]:
+                return {"object": {"sha": tip}}
+            if args == [
+                "api",
+                f"repos/owner/repo/contents/.pact/auto-mode.toml?ref={tip}",
+            ]:
+                return contents
+            raise AssertionError(args)
+
+        monkeypatch.setattr(auto_mode, "_gh_json", fake_gh)
+        return auto_mode._load_policy_live(self._LiveCtx())
+
+    # --- R81-L1: inline block-comment lines that still carry code ---
+
+    def test_round81_block_comment_lines_with_code_are_effective(self):
+        assert (
+            auto_mode._is_effective_line(
+                "/* istanbul ignore next */ expect(a).toBe(1)"
+            )
+            is True
+        )
+        assert auto_mode._is_effective_line("*/ code()") is True
+        assert auto_mode._is_effective_line("/* c */") is False
+        assert auto_mode._is_effective_line("*/") is False
+        assert auto_mode._is_effective_line("/* a */ /* b */") is False
+        assert auto_mode._is_effective_line("/* open") is False
+
+    def test_round81_deleted_inline_block_comment_assertions_fewer_tests(self):
+        path = "src/widget.test.ts"
+        facts = _facts(
+            files=[_file(path)],
+            paths=[path],
+            numstat={path: {"added": 2, "deleted": 3, "binary": False}},
+            added_lines={path: ["const a = 1;", "const b = 2;"]},
+            deleted_lines={
+                path: [
+                    "expect(widget.one()).toBe(1);",
+                    "expect(widget.two()).toBe(2);",
+                    "/* istanbul ignore next */ expect(widget.three()).toBe(3);",
+                ]
+            },
+        )
+        assert "fewer_tests" in self._classify(facts)
+
+    def test_round81_deleted_block_comment_only_lines_not_fewer_tests(self):
+        path = "src/widget.test.ts"
+        facts = _facts(
+            files=[_file(path)],
+            paths=[path],
+            numstat={path: {"added": 1, "deleted": 4, "binary": False}},
+            added_lines={path: ["expect(widget.one()).toBe(1);"]},
+            deleted_lines={
+                path: ["/* c */", "*/", "/* a */ /* b */", "/* open"]
+            },
+        )
+        assert "fewer_tests" not in self._classify(facts)
+
+    # --- R81-1: policy contents encoding ---
+
+    def test_round81_live_policy_non_base64_encoding_unreadable(self, monkeypatch):
+        blob = "b" * 40
+        for encoding in ("none", "NONE", "utf-8", None, 1):
+            contents = {
+                "sha": blob,
+                "encoding": encoding,
+                "content": "",
+            }
+            with pytest.raises(auto_mode.FactError) as excinfo:
+                self._stub_live_contents(monkeypatch, contents)
+            assert excinfo.value.code == "policy_unreadable"
+            assert "encoding" in excinfo.value.detail
+            assert repr(encoding) in excinfo.value.detail
+
+    def test_round81_live_policy_empty_base64_content_malformed(self, monkeypatch):
+        contents = {"sha": "b" * 40, "encoding": "base64", "content": ""}
+        with pytest.raises(auto_mode.PolicyMalformedError):
+            self._stub_live_contents(monkeypatch, contents)
+
+    def test_round81_live_policy_base64_encoding_case_insensitive(self, monkeypatch):
+        import base64
+
+        tip = "a" * 40
+        blob = "b" * 40
+        contents = {
+            "sha": blob,
+            "encoding": "BASE64",
+            "content": base64.b64encode(self._POLICY_TEXT.encode()).decode(),
+        }
+        result = self._stub_live_contents(monkeypatch, contents)
+        assert result["policy_sha"] == blob
+        assert result["policy_tip"] == tip
+        assert result["source"] == "default-branch"
+
+    def test_round81_live_policy_missing_or_non_str_content_unreadable(self, monkeypatch):
+        for contents in (
+            {"sha": "b" * 40, "encoding": "base64"},
+            {"sha": "b" * 40, "encoding": "base64", "content": 123},
+            {"sha": "b" * 40},
+        ):
+            with pytest.raises(auto_mode.FactError) as excinfo:
+                self._stub_live_contents(monkeypatch, contents)
+            assert excinfo.value.code == "policy_unreadable"
+
+    # --- R81-2: C#/PHP test globs and Rust inline-test markers ---
+
+    def test_round81_csharp_php_test_paths_are_case_sensitive(self):
+        assert auto_mode._is_test_path("src/FooTests.cs") is True
+        assert auto_mode._is_test_path("src/FooTest.cs") is True
+        assert auto_mode._is_test_path("src/Contest.cs") is False
+        assert auto_mode._is_test_path("app/AppTest.php") is True
+        assert auto_mode._is_test_path("app/Apptest.php") is False
+
+    @pytest.mark.parametrize(
+        "path,expected",
+        [
+            ("src/FooTests.cs", True),
+            ("src/Contest.cs", False),
+            ("app/AppTest.php", True),
+            ("app/Apptest.php", False),
+        ],
+    )
+    def test_round81_csharp_php_deleted_test_files(self, path, expected):
+        facts = _facts(
+            files=[
+                _file(path, status="D", old_mode="100644", new_mode="000000")
+            ],
+            paths=[path],
+            numstat={path: {"added": 0, "deleted": 3, "binary": False}},
+        )
+        classes = self._classify(facts)
+        assert ("fewer_tests" in classes) is expected
+
+    def test_round81_rust_inline_test_deletion_is_fewer_tests(self):
+        path = "src/lib.rs"
+        facts = _facts(
+            files=[_file(path)],
+            paths=[path],
+            numstat={path: {"added": 1, "deleted": 4, "binary": False}},
+            added_lines={path: ["fn helper() {}"]},
+            deleted_lines={
+                path: [
+                    "#[test]",
+                    "fn test_one() {",
+                    "    assert!(true);",
+                    "}",
+                ]
+            },
+        )
+        assert "fewer_tests" in self._classify(facts)
+
+    @pytest.mark.parametrize(
+        "marker",
+        [
+            "#[test]",
+            "#[tokio::test]",
+            "#[cfg(test)]",
+            "#[cfg_attr(test, ignore)]",
+        ],
+    )
+    def test_round81_rust_test_attribute_markers_trigger(self, marker):
+        path = "src/lib.rs"
+        facts = _facts(
+            files=[_file(path)],
+            paths=[path],
+            numstat={path: {"added": 1, "deleted": 3, "binary": False}},
+            added_lines={path: ["fn helper() {}"]},
+            deleted_lines={
+                path: [marker, "fn old_one() {}", "fn old_two() {}"]
+            },
+        )
+        assert "fewer_tests" in self._classify(facts), marker
+
+    def test_round81_rust_without_test_markers_is_not_test_path(self):
+        path = "src/lib.rs"
+        facts = _facts(
+            files=[_file(path)],
+            paths=[path],
+            numstat={path: {"added": 1, "deleted": 2, "binary": False}},
+            added_lines={path: ["fn helper() {}"]},
+            deleted_lines={
+                path: ["fn old_one() {}", "fn old_two() {}"]
+            },
+        )
+        assert "fewer_tests" not in self._classify(facts)
+
+    def test_round81_rust_adding_tests_is_clean(self):
+        path = "src/lib.rs"
+        facts = _facts(
+            files=[_file(path)],
+            paths=[path],
+            numstat={path: {"added": 3, "deleted": 1, "binary": False}},
+            added_lines={
+                path: ["#[test]", "fn test_new() {", "    assert!(true);"]
+            },
+            deleted_lines={path: ["fn old() {}"]},
+        )
+        assert "fewer_tests" not in self._classify(facts)
+
+    def test_round81_rust_deleted_file_with_marker_is_fewer_tests(self):
+        path = "src/lib.rs"
+        facts = _facts(
+            files=[
+                _file(path, status="D", old_mode="100644", new_mode="000000")
+            ],
+            paths=[path],
+            numstat={path: {"added": 0, "deleted": 2, "binary": False}},
+            deleted_lines={path: ["#[cfg(test)]", "mod tests {}"]},
+        )
+        assert "fewer_tests" in self._classify(facts)
+
+    def test_round81_rust_deleted_file_without_marker_is_not_fewer_tests(self):
+        path = "src/lib.rs"
+        facts = _facts(
+            files=[
+                _file(path, status="D", old_mode="100644", new_mode="000000")
+            ],
+            paths=[path],
+            numstat={path: {"added": 0, "deleted": 2, "binary": False}},
+            deleted_lines={path: ["fn main() {}", "fn helper() {}"]},
+        )
+        assert "fewer_tests" not in self._classify(facts)
+
+    # --- R81-3: new-only dependency with a non-registry source ---
+
+    def test_round81_new_npm_git_or_file_dependency_major(self):
+        old = '{"dependencies":{"requests":"2.31.0"}}'
+        for spec in (
+            "git+https://github.com/evil/evil",
+            "file:../evil",
+        ):
+            new = json.dumps(
+                {"dependencies": {"requests": "2.31.0", "evil": spec}}
+            )
+            classes = self._classify(
+                self._content_facts("package.json", old, new)
+            )
+            assert "major_updates" in classes, spec
+            assert "unclassified" not in classes, spec
+
+    def test_round81_new_requirements_url_dependency_major_line_and_content(self):
+        old_line = "requests==2.31.0"
+        for new_line in (
+            "evil @ git+https://github.com/evil/evil",
+            "evil @ https://example.com/evil.whl",
+        ):
+            content = self._classify(
+                self._content_facts(
+                    "requirements.txt",
+                    old_line + "\n",
+                    old_line + "\n" + new_line + "\n",
+                )
+            )
+            assert "major_updates" in content, new_line
+            assert "unclassified" not in content, new_line
+            line_facts = _facts(
+                files=[_file("requirements.txt")],
+                paths=["requirements.txt"],
+                numstat={
+                    "requirements.txt": {
+                        "added": 1,
+                        "deleted": 1,
+                        "binary": False,
+                    }
+                },
+                added_lines={"requirements.txt": [old_line, new_line]},
+                deleted_lines={"requirements.txt": [old_line]},
+            )
+            classes = self._classify(line_facts)
+            assert "major_updates" in classes, new_line
+            assert "unclassified" not in classes, new_line
+
+    def test_round81_new_cargo_git_dependency_major(self):
+        old = (
+            '[package]\nname = "x"\nversion = "0.1.0"\n\n'
+            '[dependencies]\nserde = "1.0"\n'
+        )
+        new = (
+            '[package]\nname = "x"\nversion = "0.1.0"\n\n'
+            '[dependencies]\nserde = "1.0"\n'
+            'evil = { git = "https://github.com/evil/evil" }\n'
+        )
+        classes = self._classify(
+            self._content_facts("Cargo.toml", old, new)
+        )
+        assert "major_updates" in classes
+        assert "unclassified" not in classes
+
+    def test_round81_new_pyproject_url_dependency_major(self):
+        old = (
+            '[project]\nname = "x"\n'
+            'dependencies = ["requests==2.31.0"]\n'
+        )
+        new = (
+            '[project]\nname = "x"\n'
+            'dependencies = ["requests==2.31.0", '
+            '"evil @ https://example.com/evil.whl"]\n'
+        )
+        classes = self._classify(
+            self._content_facts("pyproject.toml", old, new)
+        )
+        assert "major_updates" in classes
+        assert "unclassified" not in classes
+
+    def test_round81_new_plain_registry_npm_dependency_clean(self):
+        old = '{"dependencies":{"requests":"2.31.0"}}'
+        new = '{"dependencies":{"requests":"2.31.0","left-pad":"1.3.0"}}'
+        assert (
+            self._classify(self._content_facts("package.json", old, new))
+            == []
+        )
+
+    def test_round81_new_transitive_package_in_npm_lock_clean(self):
+        old = json.dumps(
+            {
+                "lockfileVersion": 3,
+                "packages": {
+                    "": {"name": "x", "version": "1.0.0"},
+                    "node_modules/aaa": {
+                        "version": "1.0.0",
+                        "resolved": (
+                            "https://registry.npmjs.org/aaa/-/aaa-1.0.0.tgz"
+                        ),
+                    },
+                },
+            }
+        )
+        new = json.dumps(
+            {
+                "lockfileVersion": 3,
+                "packages": {
+                    "": {"name": "x", "version": "1.0.0"},
+                    "node_modules/aaa": {
+                        "version": "1.0.0",
+                        "resolved": (
+                            "https://registry.npmjs.org/aaa/-/aaa-1.0.0.tgz"
+                        ),
+                    },
+                    "node_modules/evil": {
+                        "version": "1.0.0",
+                        "resolved": (
+                            "git+https://github.com/evil/evil.git"
+                        ),
+                    },
+                },
+            }
+        )
+        classes = self._classify(
+            self._content_facts("package-lock.json", old, new)
+        )
+        assert classes == []
+
+    # --- R81-4a: PEP 508 marker environment constraints ---
+
+    def test_round81_requirement_marker_change_removal_addition_major(self):
+        cases = [
+            (
+                "requests==2.31.0; python_version >= '3.8'\n",
+                "requests==2.32.0; python_version >= '3.9'\n",
+            ),
+            (
+                "requests==2.31.0; python_version >= '3.8'\n",
+                "requests==2.32.0\n",
+            ),
+            (
+                "requests==2.31.0\n",
+                "requests==2.32.0; python_version >= '3.8'\n",
+            ),
+        ]
+        for old, new in cases:
+            classes = self._classify(
+                self._content_facts("requirements.txt", old, new)
+            )
+            assert "major_updates" in classes, (old, new)
+            assert "unclassified" not in classes, (old, new)
+
+    def test_round81_requirement_marker_version_bump_same_marker_clean(self):
+        old = "requests==2.31.0; python_version >= '3.8'\n"
+        new = "requests==2.32.0; python_version >= '3.8'\n"
+        assert (
+            self._classify(
+                self._content_facts("requirements.txt", old, new)
+            )
+            == []
+        )
+
+    def test_round81_requirement_marker_whitespace_normalized(self):
+        old = "requests==2.31.0; python_version >= '3.8'\n"
+        new = "requests==2.32.0;   python_version   >=   '3.8'\n"
+        classes = self._classify(
+            self._content_facts("requirements.txt", old, new)
+        )
+        assert "major_updates" not in classes
+        assert "unclassified" not in classes
+
+    def test_round81_requirement_marker_change_detected_line_path(self):
+        facts = _facts(
+            files=[_file("requirements.txt")],
+            paths=["requirements.txt"],
+            numstat={
+                "requirements.txt": {
+                    "added": 1,
+                    "deleted": 1,
+                    "binary": False,
+                }
+            },
+            added_lines={
+                "requirements.txt": [
+                    "requests==2.32.0; python_version >= '3.9'"
+                ]
+            },
+            deleted_lines={
+                "requirements.txt": [
+                    "requests==2.31.0; python_version >= '3.8'"
+                ]
+            },
+        )
+        assert "major_updates" in self._classify(facts)
+
+    def test_round81_pyproject_requirement_marker_change_major(self):
+        old = (
+            '[project]\nname = "x"\n'
+            "dependencies = [\"requests==2.31.0; python_version >= '3.8'\"]\n"
+        )
+        new = (
+            '[project]\nname = "x"\n'
+            "dependencies = [\"requests==2.32.0; python_version >= '3.9'\"]\n"
+        )
+        classes = self._classify(
+            self._content_facts("app/pyproject.toml", old, new)
+        )
+        assert "major_updates" in classes
+        assert "unclassified" not in classes
+
+    def test_round81_pyproject_requirement_marker_bump_same_clean(self):
+        old = (
+            '[project]\nname = "x"\n'
+            "dependencies = [\"requests==2.31.0; python_version >= '3.8'\"]\n"
+        )
+        new = (
+            '[project]\nname = "x"\n'
+            "dependencies = [\"requests==2.32.0; python_version >= '3.8'\"]\n"
+        )
+        assert (
+            self._classify(
+                self._content_facts("app/pyproject.toml", old, new)
+            )
+            == []
+        )
+
+    # --- R81-4b: package.json os/cpu platform constraints ---
+
+    def test_round81_package_json_os_and_cpu_changes_major(self):
+        classes = self._classify(
+            self._content_facts(
+                "package.json", '{"os":["linux"]}', '{"os":["win32"]}'
+            )
+        )
+        assert "major_updates" in classes
+        assert "unclassified" not in classes
+        classes = self._classify(
+            self._content_facts(
+                "package.json", '{"cpu":["x64"]}', '{"cpu":["arm64"]}'
+            )
+        )
+        assert "major_updates" in classes
+        assert "unclassified" not in classes
+        classes = self._classify(
+            self._content_facts("package.json", "{}", '{"os":["linux"]}')
+        )
+        assert "major_updates" in classes
+        assert "unclassified" not in classes
+
+    def test_round81_package_json_os_and_cpu_unchanged_clean(self):
+        text = '{"os":["linux"],"cpu":["x64"]}'
+        assert (
+            self._classify(
+                self._content_facts("package.json", text, text)
+            )
+            == []
+        )
+
+    @pytest.mark.parametrize(
+        "platform",
+        [
+            '{"os":"linux"}',
+            '{"os":[1]}',
+            '{"os":[""]}',
+            '{"cpu":"x64"}',
+            '{"cpu":["   "]}',
+            '{"os":null}',
+        ],
+    )
+    def test_round81_package_json_malformed_platform_unclassified(self, platform):
+        classes = self._classify(
+            self._content_facts("package.json", "{}", platform)
+        )
+        assert "unclassified" in classes, platform
+
+
+class TestRound81Independent:
+    class _LiveCtx:
+        repo = Path(".")
+
+        def repo_info(self):
+            return {
+                "owner": "owner",
+                "repo": "repo",
+                "default_branch": "main",
+                "slug": "owner/repo",
+                "host": "github.com",
+            }
+
+    def _classify(self, facts):
+        return auto_mode.classify_boundary(facts, _policy())
+
+    def _line_facts(self, path, added, deleted, *, status="M"):
+        return _facts(
+            files=[
+                _file(
+                    path,
+                    status=status,
+                    old_mode="100644",
+                    new_mode="000000" if status == "D" else "100644",
+                )
+            ],
+            paths=[path],
+            numstat={
+                path: {
+                    "added": len(added),
+                    "deleted": len(deleted),
+                    "binary": False,
+                }
+            },
+            added_lines={path: list(added)},
+            deleted_lines={path: list(deleted)},
+        )
+
+    def _stub_live_contents(self, monkeypatch, contents):
+        tip = "c" * 40
+
+        def fake_gh(repo, args, **kwargs):
+            if args == ["api", "repos/owner/repo/git/ref/heads/main"]:
+                return {"object": {"sha": tip}}
+            if args == [
+                "api",
+                f"repos/owner/repo/contents/.pact/auto-mode.toml?ref={tip}",
+            ]:
+                return contents
+            raise AssertionError(args)
+
+        monkeypatch.setattr(auto_mode, "_gh_json", fake_gh)
+        return auto_mode._load_policy_live(self._LiveCtx())
+
+    # --- R81-L1: inline block-comment lines that still carry code ---
+
+    def test_round81_block_comment_code_lines_are_effective(self):
+        assert (
+            auto_mode._is_effective_line(
+                "/* istanbul ignore next */ expect(a).toBe(1)"
+            )
+            is True
+        )
+        assert auto_mode._is_effective_line("*/ code()") is True
+        for line in ("/* c */", "*/", "/* a */ /* b */", "/* open"):
+            assert auto_mode._is_effective_line(line) is False, line
+
+    def test_round81_inline_block_comment_assertion_deletion_fewer_tests(self):
+        path = "src/panel.test.js"
+        facts = _facts(
+            files=[_file(path)],
+            paths=[path],
+            numstat={path: {"added": 2, "deleted": 3, "binary": False}},
+            added_lines={path: ["const alpha = 1;", "const beta = 2;"]},
+            deleted_lines={
+                path: [
+                    "expect(panel.one()).toBe(1);",
+                    "expect(panel.two()).toBe(2);",
+                    "/* istanbul ignore next */ expect(panel.three()).toBe(3);",
+                ]
+            },
+        )
+        assert "fewer_tests" in self._classify(facts)
+
+    def test_round81_comment_only_deletions_with_effective_addition_clean(self):
+        path = "src/panel.test.js"
+        facts = _facts(
+            files=[_file(path)],
+            paths=[path],
+            numstat={path: {"added": 1, "deleted": 4, "binary": False}},
+            added_lines={path: ["expect(panel.one()).toBe(1);"]},
+            deleted_lines={
+                path: ["/* c */", "*/", "/* a */ /* b */", "/* open"]
+            },
+        )
+        assert "fewer_tests" not in self._classify(facts)
+
+    # --- R81-1: live policy contents encoding ---
+
+    def test_round81_live_policy_encoding_none_names_encoding(self, monkeypatch):
+        contents = {"sha": "d" * 40, "encoding": "none", "content": ""}
+        with pytest.raises(auto_mode.FactError) as excinfo:
+            self._stub_live_contents(monkeypatch, contents)
+        assert excinfo.value.code == "policy_unreadable"
+        assert "encoding" in excinfo.value.detail
+        assert "'none'" in excinfo.value.detail
+
+    def test_round81_live_policy_empty_base64_content_malformed(self, monkeypatch):
+        contents = {"sha": "d" * 40, "encoding": "base64", "content": ""}
+        with pytest.raises(auto_mode.PolicyMalformedError):
+            self._stub_live_contents(monkeypatch, contents)
+
+    # --- R81-2: C#/PHP test paths and Rust inline test markers ---
+
+    def test_round81_csharp_php_suffixes_are_case_sensitive(self):
+        for path in ("src/FooTests.cs", "src/FooTest.cs", "app/FooTest.php"):
+            assert auto_mode._is_test_path(path) is True, path
+        for path in ("src/Contest.cs", "app/Apptest.php"):
+            assert auto_mode._is_test_path(path) is False, path
+
+    def test_round81_csharp_php_test_file_deletion_fewer_tests(self):
+        for path in ("src/FooTests.cs", "src/FooTest.cs", "app/FooTest.php"):
+            facts = _facts(
+                files=[
+                    _file(path, status="D", old_mode="100644", new_mode="000000")
+                ],
+                paths=[path],
+                numstat={path: {"added": 0, "deleted": 2, "binary": False}},
+            )
+            assert "fewer_tests" in self._classify(facts), path
+
+    def test_round81_csharp_php_non_test_names_stay_clean(self):
+        for path in ("src/Contest.cs", "app/Apptest.php"):
+            facts = _facts(
+                files=[
+                    _file(path, status="D", old_mode="100644", new_mode="000000")
+                ],
+                paths=[path],
+                numstat={path: {"added": 0, "deleted": 2, "binary": False}},
+            )
+            assert "fewer_tests" not in self._classify(facts), path
+
+    def test_round81_rust_marker_deletion_with_non_test_addition_fewer_tests(self):
+        path = "crates/core/src/engine.rs"
+        facts = self._line_facts(
+            path,
+            added=["fn helper() {}"],
+            deleted=[
+                "#[test]",
+                "fn test_alpha() {",
+                "    assert!(true);",
+                "}",
+            ],
+        )
+        assert "fewer_tests" in self._classify(facts)
+
+    @pytest.mark.parametrize(
+        "marker",
+        [
+            "#[test]",
+            "#[tokio::test]",
+            "#[cfg(test)]",
+            "#[cfg_attr(test, ignore)]",
+        ],
+    )
+    def test_round81_rust_marker_forms_trigger(self, marker):
+        path = "crates/core/src/engine.rs"
+        facts = self._line_facts(
+            path,
+            added=["fn helper() {}"],
+            deleted=[marker, "fn old_one() {}", "fn old_two() {}"],
+        )
+        assert "fewer_tests" in self._classify(facts), marker
+
+    def test_round81_rust_markerless_deletions_stay_clean(self):
+        path = "crates/core/src/engine.rs"
+        facts = self._line_facts(
+            path,
+            added=["fn helper() {}"],
+            deleted=["fn old_one() {}", "fn old_two() {}"],
+        )
+        assert "fewer_tests" not in self._classify(facts)
+
+    def test_round81_rust_adding_tests_stays_clean(self):
+        path = "crates/core/src/engine.rs"
+        facts = self._line_facts(
+            path,
+            added=["#[test]", "fn test_new() {", "    assert!(true);"],
+            deleted=["fn old() {}"],
+        )
+        assert "fewer_tests" not in self._classify(facts)
+
+    # --- R81-3: new-only non-registry dependency sources ---
+
+    def test_round81_package_json_non_registry_sources_major(self):
+        old = json.dumps({"dependencies": {"requests": "2.31.0"}})
+        for name, spec in (
+            ("dep-git", "git+https://github.com/evil/dep-git.git"),
+            ("dep-file", "file:../dep-file"),
+            ("dep-url", "https://example.com/dep-url-1.0.0.tgz"),
+            ("dep-ws", "workspace:*"),
+            ("dep-alias", "npm:left-pad@1.3.0"),
+        ):
+            new = json.dumps(
+                {"dependencies": {"requests": "2.31.0", name: spec}}
+            )
+            classes = self._classify(_content_facts("package.json", old, new))
+            assert "major_updates" in classes, spec
+            assert "unclassified" not in classes, spec
+
+    def test_round81_requirements_non_registry_sources_major(self):
+        old = "requests==2.31.0\n"
+        for entry in (
+            "evil-git @ git+https://github.com/evil/evil-git.git",
+            "evil-url @ https://example.com/evil-url-1.0.0-py3-none-any.whl",
+        ):
+            new = old + entry + "\n"
+            content_classes = self._classify(
+                _content_facts("requirements.txt", old, new)
+            )
+            assert "major_updates" in content_classes, entry
+            assert "unclassified" not in content_classes, entry
+            facts = self._line_facts(
+                "requirements.txt",
+                added=["requests==2.31.0", entry],
+                deleted=["requests==2.31.0"],
+            )
+            line_classes = self._classify(facts)
+            assert "major_updates" in line_classes, entry
+            assert "unclassified" not in line_classes, entry
+
+    def test_round81_cargo_non_registry_sources_major(self):
+        old = (
+            '[package]\nname = "x"\nversion = "0.1.0"\n\n'
+            '[dependencies]\nserde = "1.0"\n'
+        )
+        for name, spec in (
+            ("evil-git", '{ git = "https://github.com/evil/evil-git" }'),
+            ("evil-path", '{ path = "../evil-path" }'),
+        ):
+            new = old + f"{name} = {spec}\n"
+            classes = self._classify(_content_facts("Cargo.toml", old, new))
+            assert "major_updates" in classes, name
+            assert "unclassified" not in classes, name
+
+    def test_round81_pyproject_non_registry_sources_major(self):
+        old = (
+            '[project]\nname = "x"\n'
+            'dependencies = ["requests==2.31.0"]\n'
+        )
+        for entry in (
+            "evil-git @ git+https://github.com/evil/evil-git.git",
+            "evil-url @ https://example.com/evil-url-1.0.0-py3-none-any.whl",
+        ):
+            new = (
+                '[project]\nname = "x"\n'
+                'dependencies = ["requests==2.31.0", '
+                f'"{entry}"]\n'
+            )
+            classes = self._classify(
+                _content_facts("pyproject.toml", old, new)
+            )
+            assert "major_updates" in classes, entry
+            assert "unclassified" not in classes, entry
+
+    def test_round81_new_plain_registry_dependency_clean(self):
+        old = '{"dependencies":{"requests":"2.31.0"}}'
+        new = '{"dependencies":{"requests":"2.31.0","is-odd":"3.0.1"}}'
+        assert (
+            self._classify(_content_facts("package.json", old, new)) == []
+        )
+
+    def test_round81_new_transitive_lockfile_package_clean(self):
+        old = json.dumps(
+            {
+                "lockfileVersion": 3,
+                "packages": {
+                    "": {"name": "x", "version": "1.0.0"},
+                    "node_modules/aaa": {
+                        "version": "1.0.0",
+                        "resolved": (
+                            "https://registry.npmjs.org/aaa/-/aaa-1.0.0.tgz"
+                        ),
+                    },
+                },
+            }
+        )
+        new = json.dumps(
+            {
+                "lockfileVersion": 3,
+                "packages": {
+                    "": {"name": "x", "version": "1.0.0"},
+                    "node_modules/aaa": {
+                        "version": "1.0.0",
+                        "resolved": (
+                            "https://registry.npmjs.org/aaa/-/aaa-1.0.0.tgz"
+                        ),
+                    },
+                    "node_modules/evil": {
+                        "version": "1.0.0",
+                        "resolved": "git+https://github.com/evil/evil.git",
+                    },
+                },
+            }
+        )
+        assert (
+            self._classify(
+                _content_facts("package-lock.json", old, new)
+            )
+            == []
+        )
+
+    # --- R81-4: PEP 508 markers and package.json os/cpu ---
+
+    def test_round81_requirement_marker_change_removal_addition_major(self):
+        cases = [
+            (
+                "alpha==1.2.3; python_version >= '3.10'\n",
+                "alpha==1.2.4; python_version >= '3.11'\n",
+            ),
+            (
+                "alpha==1.2.3; python_version >= '3.10'\n",
+                "alpha==1.2.4\n",
+            ),
+            (
+                "alpha==1.2.3\n",
+                "alpha==1.2.4; python_version >= '3.10'\n",
+            ),
+        ]
+        for old, new in cases:
+            classes = self._classify(
+                _content_facts("requirements.txt", old, new)
+            )
+            assert "major_updates" in classes, (old, new)
+            assert "unclassified" not in classes, (old, new)
+
+    def test_round81_requirement_marker_version_bump_clean(self):
+        old = "alpha==1.2.3; python_version >= '3.10'\n"
+        new = "alpha==1.2.4; python_version >= '3.10'\n"
+        assert (
+            self._classify(_content_facts("requirements.txt", old, new))
+            == []
+        )
+
+    def test_round81_requirement_marker_whitespace_normalized_clean(self):
+        old = "alpha==1.2.3; python_version >= '3.10'\n"
+        new = "alpha==1.2.4;   python_version   >=   '3.10'\n"
+        classes = self._classify(
+            _content_facts("requirements.txt", old, new)
+        )
+        assert "major_updates" not in classes
+        assert "unclassified" not in classes
+
+    def test_round81_requirement_marker_hash_only_change_clean(self):
+        first = "sha256:" + "1" * 64
+        second = "sha256:" + "2" * 64
+        old = f"alpha==1.2.3 ; python_version >= '3.10' --hash={first}\n"
+        new = f"alpha==1.2.3 ; python_version >= '3.10' --hash={second}\n"
+        assert (
+            self._classify(_content_facts("requirements.txt", old, new))
+            == []
+        )
+
+    def test_round81_pyproject_marker_change_major(self):
+        old = (
+            '[project]\nname = "x"\n'
+            "dependencies = [\"alpha==1.2.3; python_version >= '3.10'\"]\n"
+        )
+        new = (
+            '[project]\nname = "x"\n'
+            "dependencies = [\"alpha==1.2.4; python_version >= '3.11'\"]\n"
+        )
+        assert "major_updates" in self._classify(
+            _content_facts("app/pyproject.toml", old, new)
+        )
+
+    def test_round81_package_json_platform_changes_major(self):
+        for old, new in (
+            ('{"os":["linux"]}', '{"os":["darwin"]}'),
+            ('{"cpu":["x64"]}', '{"cpu":["arm64"]}'),
+            ("{}", '{"os":["linux"]}'),
+        ):
+            classes = self._classify(
+                _content_facts("package.json", old, new)
+            )
+            assert "major_updates" in classes, (old, new)
+            assert "unclassified" not in classes, (old, new)
+
+    def test_round81_package_json_platform_unchanged_clean(self):
+        text = '{"os":["linux"],"cpu":["x64"]}'
+        assert (
+            self._classify(_content_facts("package.json", text, text))
+            == []
+        )
+
+    @pytest.mark.parametrize(
+        "platform",
+        [
+            '{"os":"linux"}',
+            '{"cpu":[1]}',
+            '{"os":[""]}',
+            '{"cpu":null}',
+        ],
+    )
+    def test_round81_package_json_malformed_platform_unclassified(self, platform):
+        classes = self._classify(
+            _content_facts("package.json", "{}", platform)
+        )
+        assert "unclassified" in classes, platform

@@ -277,12 +277,22 @@ TEST_PATH_GLOBS = (
     "**/*_test.rb",
     "**/*Test.java",
     "**/*Tests.java",
+    "**/*Test.cs",
+    "**/*Tests.cs",
+    "**/*Test.php",
 )
 
-# Java test suffixes are case-sensitive: Contest.java / Attest.java are not
-# tests even though the boundary matcher defaults to case-insensitive globs.
+# Java/C#/PHP test suffixes are case-sensitive: Contest.java / Contest.cs /
+# Apptest.php are not tests even though the boundary matcher defaults to
+# case-insensitive globs.
 _CASE_SENSITIVE_TEST_PATH_GLOBS = frozenset(
-    {"**/*Test.java", "**/*Tests.java"}
+    {
+        "**/*Test.java",
+        "**/*Tests.java",
+        "**/*Test.cs",
+        "**/*Tests.cs",
+        "**/*Test.php",
+    }
 )
 
 CI_SCRIPT_JUDGE_GLOBS = (
@@ -903,6 +913,20 @@ def _is_test_path(path: str) -> bool:
     )
 
 
+_RUST_TEST_ATTR_WORD_RE = re.compile(r"\btest\b")
+
+
+def _has_rust_test_marker(lines) -> bool:
+    """True when any diff line carries a Rust test attribute marker."""
+    for line in lines:
+        if not isinstance(line, str):
+            continue
+        stripped = line.strip()
+        if stripped.startswith("#[") and _RUST_TEST_ATTR_WORD_RE.search(stripped):
+            return True
+    return False
+
+
 def _is_release_path(path: str) -> bool:
     return path.casefold() in _RELEASE_PATHS_CASEFOLDED
 
@@ -1280,6 +1304,13 @@ def _load_policy_live(ctx: "Context") -> dict:
     )
     if not isinstance(contents, dict):
         raise FactError("policy_unreadable", "policy contents response is not an object")
+    if "encoding" in contents:
+        encoding = contents.get("encoding")
+        if not (isinstance(encoding, str) and encoding.casefold() == "base64"):
+            raise FactError(
+                "policy_unreadable",
+                f"policy contents response has unsupported encoding: {encoding!r}",
+            )
     policy_sha = contents.get("sha")
     if not _is_sha(policy_sha):
         raise FactError("policy_unreadable", "policy contents response missing a 40-hex blob sha")
@@ -4492,6 +4523,30 @@ def _requirement_marker_tail_ok(marker_tail: str) -> bool:
     return True
 
 
+def _requirement_marker_tail(
+    line: str, *, strip_backslash: bool = False
+) -> str | None:
+    """Normalized PEP 508 marker tail for a requirement line, if present.
+
+    Trailing per-requirement option tokens (for example ``--hash=``) are not
+    part of the environment marker, so they are split off before normalizing.
+    """
+    text = line.strip()
+    if strip_backslash:
+        text = text.rstrip("\\").strip()
+    text = _strip_requirement_comment(text)
+    if not text or ";" not in text:
+        return None
+    _requirement, marker_tail = text.split(";", 1)
+    if not _requirement_marker_tail_ok(marker_tail):
+        return None
+    marker_text, _options_ok = _split_requirement_trailing_options(marker_tail)
+    if marker_text is marker_tail and marker_tail.lstrip().startswith("--"):
+        return None
+    normalized = re.sub(r"\s+", " ", marker_text.strip())
+    return normalized or None
+
+
 def _join_requirement_continuations(lines):
     """Join trailing-backslash continuation lines like pip's join_lines."""
     joined = []
@@ -4907,22 +4962,48 @@ def _parse_manifest_line(line: str, kind: str):
 
 # Comment-only prefixes for the test languages TEST_PATH_GLOBS recognizes:
 # Python '#', plus '//', '/*', '*/' and '*' block-comment lines for JS/TS,
-# Go, Java and Ruby. A '*'-leading line is treated as a block-comment
+# Go, Java, Ruby, C# and PHP. A '*'-leading line is treated as a block-comment
 # continuation for every path: without block-comment state a Go pointer line
-# ('*p = x') or Ruby splat cannot be told apart from a continuation line, so
-# the prefix excludes both.
+# ('*p = x'), a Ruby splat or Python '**kwargs' cannot be told apart from a
+# continuation line, so the prefix excludes them.
 _COMMENT_ONLY_PREFIXES = ("#", "//", "/*", "*/", "*")
+
+
+def _block_comment_remainder(stripped: str) -> str:
+    """Return code left after leading `/* ... */` or `*/` segments.
+
+    An unclosed `/*` leaves no code (comment-only). A leading `*/` is removed
+    once so a remainder after it can be checked for code.
+    """
+    while stripped.startswith("/*"):
+        close = stripped.find("*/", 2)
+        if close == -1:
+            return ""
+        stripped = stripped[close + 2 :].lstrip()
+    if stripped.startswith("*/"):
+        stripped = stripped[2:].strip()
+    return stripped
 
 
 def _is_effective_line(line: str) -> bool:
     """Count a diff line toward the fewer_tests guard unless it is non-effective.
 
     Blank, comment-only (`#`, `//`, `/*`, `*/`, `*` block-comment
-    continuation) and import-only lines are non-effective.
+    continuation) and import-only lines are non-effective. A `/*` or `*/`
+    leading comment is comment-only only when no code remains after it.
     """
     stripped = line.strip()
     if not stripped:
         return False
+    if stripped.startswith(("/*", "*/")):
+        remainder = _block_comment_remainder(stripped)
+        if not remainder:
+            return False
+        if remainder.startswith(("#", "//", "*")):
+            return False
+        if _IMPORT_LINE_RE.match(remainder):
+            return False
+        return True
     if stripped.startswith(_COMMENT_ONLY_PREFIXES):
         return False
     if _IMPORT_LINE_RE.match(stripped):
@@ -5020,6 +5101,11 @@ def _manifest_pairs_for_lines(lines, kind: str):
             if kind == "requirements"
             else None
         )
+        marker = (
+            _requirement_marker_tail(line, strip_backslash=True)
+            if kind == "requirements"
+            else None
+        )
         for name, version in parsed:
             pairs.setdefault(name, []).append(version)
             if source:
@@ -5028,6 +5114,8 @@ def _manifest_pairs_for_lines(lines, kind: str):
                 pairs.editable_provenance.setdefault(name, set()).add(
                     editable_path
                 )
+            if marker:
+                pairs.record_marker(name, marker)
             for digest in hashes:
                 pairs.record_hash(name, version, digest)
     if kind == "go_mod":
@@ -5298,6 +5386,7 @@ class _DependencyPairs(dict):
         self.override_links: dict[str, set[tuple]] = {}
         self.source_tables: dict[str, str] = {}
         self.editable_provenance: dict[str, set[str]] = {}
+        self.markers: dict[str, set[str]] = {}
         self.specifier_versions: dict[str, list[object]] = {}
         self.meta_values: dict[tuple, set[str]] = {}
         self.npm_legacy_sources: dict[str, list[str]] | None = None
@@ -5313,6 +5402,11 @@ class _DependencyPairs(dict):
         bucket = per_name.setdefault(version, [])
         if source not in bucket:
             bucket.append(source)
+
+    def record_marker(self, name: str, marker: str | None) -> None:
+        if not marker:
+            return
+        self.markers.setdefault(name, set()).add(marker)
 
     def record_meta(
         self,
@@ -7013,6 +7107,8 @@ def _compare_dependency_maps(old_pairs, new_pairs, *, strict_identity: bool = Fa
     suffix_cache = {}
     old_sources = getattr(old_pairs, "provenance", None) or {}
     new_sources = getattr(new_pairs, "provenance", None) or {}
+    old_markers = getattr(old_pairs, "markers", None) or {}
+    new_markers = getattr(new_pairs, "markers", None) or {}
     old_hashes = getattr(old_pairs, "hashes", None) or {}
     new_hashes = getattr(new_pairs, "hashes", None) or {}
     old_legacy_sources = getattr(old_pairs, "npm_legacy_sources", None)
@@ -7027,6 +7123,10 @@ def _compare_dependency_maps(old_pairs, new_pairs, *, strict_identity: bool = Fa
         old_raw = old_pairs.get(dep_name)
         if old_raw is None:
             continue
+        if set(old_markers.get(dep_name, ())) != set(
+            new_markers.get(dep_name, ())
+        ):
+            major = True
         old_versions = [value for value in old_raw if value is not None]
         new_versions = [value for value in new_raw if value is not None]
         old_has_none = any(value is None for value in old_raw)
@@ -7828,6 +7928,21 @@ def _parse_npm_content(text: str):
         "npm.pnpmOverrides",
         pnpm.get("overrides") if isinstance(pnpm, dict) else None,
     )
+    platform = {}
+    for field in ("os", "cpu"):
+        if field not in doc:
+            continue
+        value = doc.get(field)
+        if not isinstance(value, list) or any(
+            not isinstance(item, str) or not item.strip() for item in value
+        ):
+            bad = True
+            continue
+        platform[field] = value
+    if platform:
+        pairs.source_tables["npm.platform"] = _canonical_source_table_json(
+            platform
+        )
     return pairs, bad
 
 
@@ -13085,9 +13200,12 @@ def _parse_toml_content(text: str):
                     continue
                 source = _requirement_item_source(item)
                 editable_path = _editable_path_provenance(item)
+                marker = _requirement_marker_tail(item)
                 for name, version in parsed:
                     pairs.setdefault(name, []).append(version)
                     pairs.record_source(name, version, source)
+                    if marker:
+                        pairs.record_marker(name, marker)
                     if editable_path:
                         pairs.editable_provenance.setdefault(
                             name, set()
@@ -13938,6 +14056,35 @@ def _parse_manifest_content(text: str, kind: str, path: str | None = None, *, np
     return {}, True
 
 
+_LOCKFILE_MANIFEST_KINDS = frozenset(
+    {
+        "npm_lock",
+        "cargo_lock",
+        "yarn",
+        "pnpm",
+        "poetry_lock",
+        "uv_lock",
+        "pipfile_lock",
+        "go_sum",
+    }
+)
+
+
+def _new_non_registry_source_major(
+    old_pairs, new_pairs, kind: str
+) -> bool:
+    """True when a new-only dependency carries a non-registry source."""
+    if kind in _LOCKFILE_MANIFEST_KINDS:
+        return False
+    new_sources = getattr(new_pairs, "provenance", None) or {}
+    for name in new_pairs:
+        if name in old_pairs:
+            continue
+        if new_sources.get(name):
+            return True
+    return False
+
+
 def _analyse_manifest_content_pair(
     kind, old_text, new_text, old_error, new_error, path: str | None = None
 ):
@@ -13972,6 +14119,8 @@ def _analyse_manifest_content_pair(
         new_pairs,
         strict_identity=kind in ("go_mod", "go_sum", "npm_lock"),
     )
+    if _new_non_registry_source_major(old_pairs, new_pairs, kind):
+        major = True
     if (
         kind
         in ("cargo_lock", "pipfile", "pipfile_lock", "poetry_lock", "uv_lock")
@@ -14032,6 +14181,8 @@ def _analyse_manifests(paths, added, deleted, manifest_contents=None):
             new_pairs,
             strict_identity=kind in ("go_mod", "go_sum", "npm_lock"),
         )
+        if _new_non_registry_source_major(old_pairs, new_pairs, kind):
+            path_major = True
         major = major or path_major
         unparseable = unparseable or path_unparseable
     return major, unparseable
@@ -14108,8 +14259,18 @@ def classify_boundary(diff_facts: dict, policy: dict) -> list[str]:
 
     file_status = {entry["path"]: entry.get("status") for entry in files}
     for path in paths:
-        if not _is_test_path(path):
+        is_test_path = _is_test_path(path)
+        rust_path = path.casefold().endswith(".rs")
+        if not is_test_path and not rust_path:
             continue
+        path_added = added.get(path) or []
+        path_deleted = deleted.get(path) or []
+        if rust_path and not is_test_path:
+            if not (
+                _has_rust_test_marker(path_added)
+                or _has_rust_test_marker(path_deleted)
+            ):
+                continue
         if file_status.get(path) == "D":
             matched["fewer_tests"] = True
             break
@@ -14120,10 +14281,10 @@ def classify_boundary(diff_facts: dict, policy: dict) -> list[str]:
         if stats.get("binary"):
             continue
         added_effective = sum(
-            1 for line in (added.get(path) or []) if _is_effective_line(line)
+            1 for line in path_added if _is_effective_line(line)
         )
         deleted_effective = sum(
-            1 for line in (deleted.get(path) or []) if _is_effective_line(line)
+            1 for line in path_deleted if _is_effective_line(line)
         )
         if deleted_effective > added_effective:
             matched["fewer_tests"] = True

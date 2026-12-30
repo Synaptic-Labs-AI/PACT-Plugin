@@ -4064,7 +4064,7 @@ ROUND72_COMMAND_CLAIMS = (
     ROUND72_ROW14_INTERRUPTED_LITERAL,
 )
 ROUND72_README_CAVEAT_LITERAL = (
-    "The `.pact/auto-mode.toml` in the PACT-Plugin repository is the example; its shipped PACT-Plugin policy is conservative — nearly every tracked path is boundary-classified (policy `judges`, `ci_scripts_instructions`, `releases`, `policy_extra`), so `lint-gate`'s PR-side paths are effectively inert for existing tracked paths (only a newly added path outside the covered classes can reach it, and it still runs under `check --main`); consumers write their own policy for a permissive setup."
+    "The `.pact/auto-mode.toml` in the PACT-Plugin repository is the example; its shipped PACT-Plugin policy is conservative — nearly every tracked path is boundary-classified (built-in boundary classes such as `secrets`, `data_deletion_or_migration`, `permissions` and `billing`, plus policy `judges`, `ci_scripts_instructions`, `releases` and `policy_extra`), so `lint-gate`'s PR-side paths are effectively inert for existing tracked paths (only a newly added path outside the covered classes can reach it, and it still runs under `check --main`); consumers write their own policy for a permissive setup."
 )
 
 
@@ -4075,7 +4075,7 @@ ROUND72_CHANGELOG_CLAIMS = (
     'The alerts observation is fetched only when `security_source == "alerts"` and the `security` motion is enabled; with the security motion disabled `alerts` stays `[]` and an unreadable alerts API does not stop `select`, `status`, `dry-run` or `digest`.',
     'Canonical source-table recording prunes empty dict sub-tables at any depth before serializing, so an empty `[patch.<source>]` sub-table and an empty nested override dict compare equal to absent, while scalar values (including empty strings) and lists are kept and a top-level empty table records nothing.',
     'Rule 4 states that a plugin version bump lands with its change in the same PR (the five release files: the marketplace and plugin manifests, both READMEs, and CHANGELOG.md with a CHANGELOG section) and that release-file and version-bump changes are `boundary:releases` and always parked for the owner, never auto-merged;',
-    "Both READMEs state that the shipped PACT-Plugin policy is conservative — nearly every tracked path is boundary-classified (policy `judges`, `ci_scripts_instructions`, `releases`, `policy_extra`), so `lint-gate`'s PR-side paths are effectively inert for existing tracked paths (only a newly added path outside the covered classes can reach it, and it still runs under `check --main`); consumers write their own policy for a permissive setup.",
+    "Both READMEs state that the shipped PACT-Plugin policy is conservative — nearly every tracked path is boundary-classified (built-in boundary classes such as `secrets`, `data_deletion_or_migration`, `permissions` and `billing`, plus policy `judges`, `ci_scripts_instructions`, `releases` and `policy_extra`), so `lint-gate`'s PR-side paths are effectively inert for existing tracked paths (only a newly added path outside the covered classes can reach it, and it still runs under `check --main`); consumers write their own policy for a permissive setup.",
     "The store-access-bar exemption covers the script's boundary-classifier paths and `gh` data globs by role, and the test suite covers the command prose, policy validation, parsers, classifier and CLI harness. Pin tests freeze exact `CHANGELOG` prose including round labels, and round-labelled test class names are historical identifiers kept to locate a round's changes (accepted limit: changing them would break the pin regression contract and churn tests with no behavioural value; no code or test change).",
 )
 
@@ -5329,7 +5329,7 @@ class TestRound79ChangelogPins:
 
 ROUND80_GATE_POLICY_CHANGELOG_CLAIM = "Round 80 A makes `gate_allow_open_prs` treat a gate row's `policy_sha` as matching when both it and the current policy `policy_sha` are non-blank strings equal lowercased, failing closed as a `policy_changed` mismatch when either is missing, non-string or blank."
 ROUND80_ALERT_ORDER_CHANGELOG_CLAIM = "Round 80 A orders `security` alert candidates by `source`, then by numeric identifier (`number` when it is a positive non-bool integer, else `id` when it is a positive non-bool integer) ascending, with entries that have no valid identifier after those with one for the same source."
-ROUND80_COMMENT_LINES_CHANGELOG_CLAIM = "Round 80 A makes `fewer_tests` effective-line counting exclude comment-only lines (`#`, `//`, `/*`, `*/` and `*` block-comment continuation lines, where a stripped line starting with `*` counts as a continuation) as well as blank and import-only lines."
+ROUND80_COMMENT_LINES_CHANGELOG_CLAIM = "Round 80 A makes `fewer_tests` effective-line counting exclude comment-only lines (`#`, `//`, `/*`, `*/` and `*` block-comment continuation lines, where a stripped line starting with `*` counts as a continuation; `/*`/`*/` lines count as comment-only only when no non-comment code remains on the line, so `/* note */ code` is effective) as well as blank and import-only lines."
 ROUND80_BOUNDARY_CHANGELOG_ANCHOR = "criss-cross merge bases."
 ROUND80_CHANGELOG_LINES = (
     (ROUND79_GATE_ALLOW_CHANGELOG_CLAIM, ROUND80_GATE_POLICY_CHANGELOG_CLAIM),
@@ -5390,3 +5390,79 @@ class TestRound80ChangelogPins:
             "policy_changed CHANGELOG count is not 1" in problem
             for problem in _round80_changelog_violations(mutated)
         )
+
+
+ROUND81_README_CLASSES_LITERAL = "(built-in boundary classes such as `secrets`, `data_deletion_or_migration`, `permissions` and `billing`, plus policy `judges`, `ci_scripts_instructions`, `releases` and `policy_extra`)"
+ROUND81_TEST_PATH_CHANGELOG_CLAIM = "Round 81 A adds C# `*Test.cs`/`*Tests.cs` and PHP `*Test.php` to the test-path predicate with case-sensitive suffixes like the Java suffixes, and evaluates a `.rs` file for `fewer_tests` when its diff carries a Rust test attribute marker (`#[test]`, `#[tokio::test]`, `#[cfg(test)]` or an attribute containing the word `test`); a `.rs` file whose diff has no such marker stays outside `fewer_tests`."
+ROUND81_MAJOR_UPDATES_CHANGELOG_CLAIM = "Round 81 A flags `major_updates` when a new-only manifest dependency carries a non-registry source (git, file, direct URL, path, workspace or alias), while new plain registry dependencies stay clean and lockfile kinds are excluded; requirements and pyproject PEP 508 environment markers (whitespace-normalized) are recorded per dependency and compared for shared dependency names so any change flags `major_updates`, and package.json top-level `os`/`cpu` platform constraints are recorded and compared so any change flags `major_updates`, with malformed `os`/`cpu` values (not a list of non-empty strings) failing closed as `unclassified`."
+ROUND81_INCLUDE_LINES_CHANGELOG_CLAIM = "include lines (`-r`/`-c`/`--requirement`/`--constraint`) are not option tokens, and a requirements file carrying one classifies `unclassified` on any edit (fail-closed);"
+ROUND81_CHANGELOG_LINES = (
+    (
+        "with the Java suffixes matched case-sensitively",
+        ROUND81_TEST_PATH_CHANGELOG_CLAIM,
+    ),
+    (
+        "Round 66 A extends structural dependency-edge comparison to the non-pnpm lockfiles",
+        ROUND81_MAJOR_UPDATES_CHANGELOG_CLAIM,
+    ),
+    (
+        "pip-compile per-requirement trailing options",
+        ROUND81_INCLUDE_LINES_CHANGELOG_CLAIM,
+    ),
+    (
+        "Both READMEs state that the shipped PACT-Plugin policy is conservative",
+        ROUND81_README_CLASSES_LITERAL,
+    ),
+)
+
+
+def _round81_changelog_violations(text: str) -> list[str]:
+    problems: list[str] = []
+    for anchor, claim in ROUND81_CHANGELOG_LINES:
+        if text.count(claim) != 1:
+            problems.append(
+                f"R81 CHANGELOG claim missing or repeated: {claim!r}"
+            )
+        if claim not in _line_containing(text, anchor):
+            problems.append(
+                "R81 CHANGELOG claim missing from line anchored by: "
+                f"{anchor!r}"
+            )
+    if text.count("Round 81 A") != 2:
+        problems.append(
+            "R81 Round 81 A CHANGELOG count is not 2: "
+            f"{text.count('Round 81 A')}"
+        )
+    return problems
+
+
+class TestRound81ChangelogPins:
+    def test_round81_changelog_claims_are_pinned(self):
+        text = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+        assert _round81_changelog_violations(text) == []
+
+    @pytest.mark.parametrize("anchor, claim", ROUND81_CHANGELOG_LINES)
+    def test_deleting_round81_changelog_claim_reds(self, anchor, claim):
+        text = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+        mutated = text.replace(claim, "", 1)
+        assert mutated != text
+        assert any(
+            "R81 CHANGELOG claim" in problem
+            for problem in _round81_changelog_violations(mutated)
+        ), anchor
+
+    def test_appending_round81_mention_reds(self):
+        text = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+        mutated = text + "\nRound 81 A\n"
+        assert any(
+            "Round 81 A CHANGELOG count is not 2" in problem
+            for problem in _round81_changelog_violations(mutated)
+        )
+
+    def test_round81_readme_classes_literal_pinned(self):
+        for label, path in (
+            ("README.md", REPO_ROOT / "README.md"),
+            ("pact-plugin/README.md", REPO_ROOT / "pact-plugin/README.md"),
+        ):
+            text = path.read_text(encoding="utf-8")
+            assert text.count(ROUND81_README_CLASSES_LITERAL) == 1, label
