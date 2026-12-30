@@ -1959,6 +1959,23 @@ def alert_item_key(alert: dict) -> str | None:
     return f"security:alert:{alert.get('source') or ''}:{ident}"
 
 
+def _alert_sort_key(entry: dict) -> tuple:
+    """Order alerts by source, then numeric positive-int number (else id).
+
+    Entries with a valid identifier sort before entries without one for the
+    same source.
+    """
+    source = str(entry.get("source") or "")
+    number = entry.get("number")
+    ident = number if _is_int(number) and number > 0 else None
+    if ident is None:
+        candidate = entry.get("id")
+        ident = candidate if _is_int(candidate) and candidate > 0 else None
+    if ident is None:
+        return (source, 1, 0)
+    return (source, 0, ident)
+
+
 def known_item(item_key: str, ledger: list[dict]) -> bool:
     for row in ledger:
         event = row.get("event")
@@ -2044,7 +2061,13 @@ def gate_allow_open_prs(
             reasons.append("moved_head")
         if not default_tip or gated_base != default_tip:
             reasons.append("moved_base")
-        if not policy_sha or gated_policy != policy_sha:
+        if not (
+            isinstance(gated_policy, str)
+            and gated_policy.strip()
+            and isinstance(policy_sha, str)
+            and policy_sha.strip()
+            and gated_policy.lower() == policy_sha.lower()
+        ):
             reasons.append("policy_changed")
         entry = {
             "pr": pr,
@@ -3124,13 +3147,7 @@ def select_next(
 
         if motion in ("bugs", "security", "backlog", "stack"):
             if motion == "security" and policy["security_source"] == "alerts":
-                for alert in sorted(
-                    alerts,
-                    key=lambda entry: (
-                        str(entry.get("source") or ""),
-                        str(entry.get("number", entry.get("id", ""))),
-                    ),
-                ):
+                for alert in sorted(alerts, key=_alert_sort_key):
                     key = alert_item_key(alert)
                     if key is None:
                         continue
@@ -4888,11 +4905,25 @@ def _parse_manifest_line(line: str, kind: str):
     return [], False
 
 
+# Comment-only prefixes for the test languages TEST_PATH_GLOBS recognizes:
+# Python '#', plus '//', '/*', '*/' and '*' block-comment lines for JS/TS,
+# Go, Java and Ruby. A '*'-leading line is treated as a block-comment
+# continuation for every path: without block-comment state a Go pointer line
+# ('*p = x') or Ruby splat cannot be told apart from a continuation line, so
+# the prefix excludes both.
+_COMMENT_ONLY_PREFIXES = ("#", "//", "/*", "*/", "*")
+
+
 def _is_effective_line(line: str) -> bool:
+    """Count a diff line toward the fewer_tests guard unless it is non-effective.
+
+    Blank, comment-only (`#`, `//`, `/*`, `*/`, `*` block-comment
+    continuation) and import-only lines are non-effective.
+    """
     stripped = line.strip()
     if not stripped:
         return False
-    if stripped.startswith("#"):
+    if stripped.startswith(_COMMENT_ONLY_PREFIXES):
         return False
     if _IMPORT_LINE_RE.match(stripped):
         return False

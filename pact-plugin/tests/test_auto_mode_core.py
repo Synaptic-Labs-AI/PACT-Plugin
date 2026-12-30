@@ -50504,7 +50504,6 @@ class TestRound79Independent:
         [
             ("9A" * 20, "9a" * 20),
             ("9a" * 20, "9A" * 20),
-            ("9a" * 20, "9A" * 20),
         ],
     )
     def test_round79_independent_mixed_case_policy_sha_accepted(
@@ -50966,3 +50965,720 @@ class TestRound79Independent:
             )
         assert excinfo.value.code == "security_source_unreadable"
         assert "non-integer id/number" in excinfo.value.detail
+
+
+class TestRound80Remediation:
+    def _classify_facts(self, facts):
+        return auto_mode.classify_boundary(facts, _policy())
+
+    def _select_alert(self, alerts):
+        policy = _policy(motions=["security"], security_source="alerts")
+        result = auto_mode.select_next(
+            policy, _main_health(), "tip1", [], [], alerts, {}, []
+        )
+        assert result["action"] == "start"
+        return result["item"]
+
+    def test_round80_comment_lines_do_not_hide_deleted_js_assertions(self):
+        path = "src/widget.test.ts"
+        facts = _facts(
+            files=[_file(path)],
+            paths=[path],
+            numstat={path: {"added": 3, "deleted": 3, "binary": False}},
+            added_lines={path: ["// note one", "// note two", "// note three"]},
+            deleted_lines={
+                path: [
+                    "expect(widget.count()).toBe(1);",
+                    "expect(widget.name()).toBe('a');",
+                    "expect(widget.ok()).toBe(true);",
+                ]
+            },
+        )
+        assert "fewer_tests" in self._classify_facts(facts)
+
+    def test_round80_deleted_comment_only_lines_are_not_effective(self):
+        path = "src/widget.test.ts"
+        facts = _facts(
+            files=[_file(path)],
+            paths=[path],
+            numstat={path: {"added": 1, "deleted": 4, "binary": False}},
+            added_lines={path: ["expect(widget.count()).toBe(2);"]},
+            deleted_lines={
+                path: ["// note", "/* block", " * continuation", "*/"]
+            },
+        )
+        assert "fewer_tests" not in self._classify_facts(facts)
+
+    def test_round80_star_leading_line_is_comment_continuation(self):
+        # Documented prefix rule: a '*' leading line is a block-comment
+        # continuation for every language, so a Go pointer line is excluded.
+        assert auto_mode._is_effective_line(" * continuation") is False
+        assert auto_mode._is_effective_line("*") is False
+        assert auto_mode._is_effective_line("/* block") is False
+        assert auto_mode._is_effective_line("*/") is False
+        assert auto_mode._is_effective_line("*p = q") is False
+        assert auto_mode._is_effective_line("p := q") is True
+
+    @pytest.mark.parametrize(
+        "path,comment_lines,effective_lines",
+        [
+            (
+                "pkg/widget_test.go",
+                ["// note", "/* block", " * continuation", "*/"],
+                ["func TestWidget(t *testing.T) {", "    if p == nil {"],
+            ),
+            (
+                "src/WidgetTest.java",
+                ["// note", "/* block", " * continuation", "*/"],
+                ["void testWidget() {", "    assertTrue(w.ok());"],
+            ),
+            (
+                "spec/widget_spec.rb",
+                ["# note", "// note", "/* block", " * continuation", "*/"],
+                ["it 'works' do", "  expect(w.ok?).to be(true)"],
+            ),
+        ],
+    )
+    def test_round80_go_java_ruby_comment_only_lines(
+        self, path, comment_lines, effective_lines
+    ):
+        comment_only_deleted = _facts(
+            files=[_file(path)],
+            paths=[path],
+            numstat={
+                path: {
+                    "added": len(effective_lines),
+                    "deleted": len(comment_lines),
+                    "binary": False,
+                }
+            },
+            added_lines={path: effective_lines},
+            deleted_lines={path: comment_lines},
+        )
+        assert "fewer_tests" not in self._classify_facts(comment_only_deleted)
+        deleted_effective = _facts(
+            files=[_file(path)],
+            paths=[path],
+            numstat={
+                path: {
+                    "added": len(comment_lines),
+                    "deleted": len(effective_lines),
+                    "binary": False,
+                }
+            },
+            added_lines={path: comment_lines},
+            deleted_lines={path: effective_lines},
+        )
+        assert "fewer_tests" in self._classify_facts(deleted_effective)
+
+    def test_round80_python_hash_and_import_rules_still_apply(self):
+        path = "pact-plugin/tests/test_widget.py"
+        comments_deleted = _facts(
+            files=[_file(path)],
+            paths=[path],
+            numstat={path: {"added": 2, "deleted": 4, "binary": False}},
+            added_lines={path: ["def test_new():", "    assert True"]},
+            deleted_lines={path: ["# note", "import os", "", "from x import y"]},
+        )
+        assert "fewer_tests" not in self._classify_facts(comments_deleted)
+        code_deleted = _facts(
+            files=[_file(path)],
+            paths=[path],
+            numstat={path: {"added": 2, "deleted": 3, "binary": False}},
+            added_lines={path: ["# comment", "import os"]},
+            deleted_lines={path: ["def test_a():", "    assert True", "def test_b():"]},
+        )
+        assert "fewer_tests" in self._classify_facts(code_deleted)
+
+    def test_round80_fetched_alerts_sort_by_id_numerically(self):
+        item = self._select_alert(
+            [
+                {"id": 9, "source": "dependabot", "number": None, "title": "nine"},
+                {"id": 7, "source": "dependabot", "number": None, "title": "seven"},
+            ]
+        )
+        assert item["item_key"] == "security:alert:dependabot:7"
+        assert item["title"] == "seven"
+        assert item["target_id"] == "7"
+
+    def test_round80_numbered_alerts_sort_numerically_not_lexically(self):
+        item = self._select_alert(
+            [
+                {"id": 2, "source": "dependabot", "number": 10, "title": "ten"},
+                {"id": 1, "source": "dependabot", "number": 2, "title": "two"},
+            ]
+        )
+        assert item["item_key"] == "security:alert:dependabot:2"
+        assert item["title"] == "two"
+
+    def test_round80_alert_source_ordering_still_dominates(self):
+        item = self._select_alert(
+            [
+                {"id": 1, "source": "dependabot", "number": 1, "title": "D"},
+                {"id": 9, "source": "code-scanning", "number": 9, "title": "C"},
+            ]
+        )
+        assert item["item_key"] == "security:alert:code-scanning:9"
+
+    def test_round80_alert_without_valid_identifier_sorts_last(self):
+        item = self._select_alert(
+            [
+                {"source": "dependabot", "title": "missing"},
+                {"id": 5, "source": "dependabot", "number": None, "title": "five"},
+            ]
+        )
+        assert item["item_key"] == "security:alert:dependabot:5"
+
+    def test_round80_alert_number_takes_precedence_over_id_for_ordering(self):
+        item = self._select_alert(
+            [
+                {"id": 1, "source": "dependabot", "number": 10, "title": "ten"},
+                {"id": 20, "source": "dependabot", "number": 2, "title": "two"},
+            ]
+        )
+        assert item["item_key"] == "security:alert:dependabot:2"
+        assert item["title"] == "two"
+
+    def test_round80_gate_policy_sha_compare_is_case_insensitive(self):
+        head, base, live_policy = "a" * 40, "b" * 40, "c" * 40
+        ledger = [
+            _row(
+                "gate",
+                pr=5,
+                decision="allow",
+                head_sha=head,
+                base_sha=base,
+                policy_sha=live_policy.upper(),
+            )
+        ]
+        prs = [{"number": 5, "headRefOid": head}]
+        result = auto_mode.gate_allow_open_prs(ledger, prs, base, live_policy)
+        assert [entry["pr"] for entry in result["fresh"]] == [5]
+        assert result["stale"] == []
+
+    def test_round80_gate_policy_sha_mismatch_is_stale(self):
+        head, base, live_policy = "a" * 40, "b" * 40, "c" * 40
+        ledger = [
+            _row(
+                "gate",
+                pr=5,
+                decision="allow",
+                head_sha=head,
+                base_sha=base,
+                policy_sha="d" * 40,
+            )
+        ]
+        prs = [{"number": 5, "headRefOid": head}]
+        result = auto_mode.gate_allow_open_prs(ledger, prs, base, live_policy)
+        assert result["fresh"] == []
+        assert result["stale"][0]["reasons"] == ["policy_changed"]
+
+    @pytest.mark.parametrize(
+        "gated_policy,live_policy",
+        [
+            (None, "c" * 40),
+            ("", "c" * 40),
+            ("   ", "c" * 40),
+            (123, "c" * 40),
+            (["c" * 40], "c" * 40),
+            ("c" * 40, None),
+            ("c" * 40, ""),
+            ("c" * 40, "   "),
+            ("c" * 40, 123),
+            ("c" * 40, ["c" * 40]),
+        ],
+    )
+    def test_round80_gate_policy_sha_malformed_fails_closed(
+        self, gated_policy, live_policy
+    ):
+        head, base = "a" * 40, "b" * 40
+        ledger = [
+            _row(
+                "gate",
+                pr=6,
+                decision="allow",
+                head_sha=head,
+                base_sha=base,
+                policy_sha=gated_policy,
+            )
+        ]
+        prs = [{"number": 6, "headRefOid": head}]
+        result = auto_mode.gate_allow_open_prs(ledger, prs, base, live_policy)
+        assert result["fresh"] == []
+        assert result["stale"][0]["reasons"] == ["policy_changed"]
+
+
+class TestRound80Independent:
+    _TAG = "r80indtok"
+    _HEAD = "1a" * 20
+    _BASE = "2b" * 20
+    _LIVE_POLICY = "7c" * 20
+    _STALE_POLICY = "2e" * 20
+    _PR = 881
+    _UNSET = object()
+
+    def _classify(self, facts):
+        return auto_mode.classify_boundary(facts, _policy())
+
+    def _select_alert(self, alerts):
+        policy = _policy(motions=["security"], security_source="alerts")
+        result = auto_mode.select_next(
+            policy,
+            _main_health(tip="r80ind-tip"),
+            "r80ind-tip",
+            [],
+            [],
+            alerts,
+            {},
+            [],
+        )
+        assert result["action"] == "start", result
+        return result["item"]
+
+    def _gate_row(self, policy_sha, head_sha=None, base_sha=None):
+        return _row(
+            "gate",
+            pr=self._PR,
+            decision="allow",
+            head_sha=head_sha if head_sha is not None else self._HEAD,
+            base_sha=base_sha if base_sha is not None else self._BASE,
+            policy_sha=policy_sha,
+        )
+
+    def _gate_result(self, ledger, live_policy=_UNSET):
+        prs = [
+            {
+                "number": self._PR,
+                "headRefOid": self._HEAD,
+                "baseRefName": "main",
+            }
+        ]
+        return auto_mode.gate_allow_open_prs(
+            ledger,
+            prs,
+            self._BASE,
+            self._LIVE_POLICY if live_policy is self._UNSET else live_policy,
+            default_branch="main",
+        )
+
+    # --- R80-1: comment-only effective-line handling ---
+
+    def test_round80_independent_js_comment_lines_cannot_mask_deleted_tests(
+        self,
+    ):
+        path = "src/r80ind-widget.test.ts"
+        facts = _facts(
+            files=[_file(path)],
+            paths=[path],
+            numstat={path: {"added": 3, "deleted": 3, "binary": False}},
+            added_lines={
+                path: [
+                    "// r80indtok comment one",
+                    "// r80indtok comment two",
+                    "// r80indtok comment three",
+                ]
+            },
+            deleted_lines={
+                path: [
+                    "expect(r80indtok.count()).toBe(1);",
+                    "expect(r80indtok.name()).toBe('a');",
+                    "expect(r80indtok.ok()).toBe(true);",
+                ]
+            },
+        )
+        assert "fewer_tests" in self._classify(facts)
+
+    def test_round80_independent_comment_only_deletions_not_effective(self):
+        path = "src/r80ind-widget.spec.tsx"
+        facts = _facts(
+            files=[_file(path)],
+            paths=[path],
+            numstat={path: {"added": 1, "deleted": 4, "binary": False}},
+            added_lines={path: ["expect(r80indtok.value()).toBe(9);"]},
+            deleted_lines={
+                path: [
+                    "// r80indtok line comment",
+                    "/* r80indtok block comment",
+                    " * r80indtok continuation",
+                    "*/",
+                ]
+            },
+        )
+        assert "fewer_tests" not in self._classify(facts)
+
+    def test_round80_independent_blank_lines_not_effective(self):
+        path = "src/r80ind-blank.test.js"
+        facts = _facts(
+            files=[_file(path)],
+            paths=[path],
+            numstat={path: {"added": 1, "deleted": 3, "binary": False}},
+            added_lines={path: ["r80indtok = compute();"]},
+            deleted_lines={path: ["", "   ", "\t"]},
+        )
+        assert "fewer_tests" not in self._classify(facts)
+
+    @pytest.mark.parametrize(
+        "path,comment_lines,effective_lines",
+        [
+            (
+                "pkg/r80ind_widget_test.go",
+                [
+                    "// r80indtok go note",
+                    "/* r80indtok go block",
+                    " * r80indtok go continuation",
+                    "*/",
+                ],
+                [
+                    "func TestR80indWidget(t *testing.T) {",
+                    "\tif r80indtok == nil {",
+                ],
+            ),
+            (
+                "src/R80indWidgetTest.java",
+                [
+                    "// r80indtok java note",
+                    "/* r80indtok java block",
+                    " * r80indtok java continuation",
+                    "*/",
+                ],
+                [
+                    "void testR80ind() {",
+                    "    assertTrue(r80indtok);",
+                ],
+            ),
+            (
+                "spec/r80ind_widget_spec.rb",
+                [
+                    "# r80indtok ruby hash",
+                    "// r80indtok ruby slash",
+                    "/* r80indtok ruby block",
+                    " * r80indtok ruby continuation",
+                    "*/",
+                ],
+                [
+                    "it 'r80indtok works' do",
+                    "  expect(r80indtok).to eq(1)",
+                ],
+            ),
+        ],
+    )
+    def test_round80_independent_go_java_ruby_comment_only(
+        self, path, comment_lines, effective_lines
+    ):
+        deleted_comments = _facts(
+            files=[_file(path)],
+            paths=[path],
+            numstat={
+                path: {
+                    "added": len(effective_lines),
+                    "deleted": len(comment_lines),
+                    "binary": False,
+                }
+            },
+            added_lines={path: effective_lines},
+            deleted_lines={path: comment_lines},
+        )
+        assert "fewer_tests" not in self._classify(deleted_comments)
+        deleted_code = _facts(
+            files=[_file(path)],
+            paths=[path],
+            numstat={
+                path: {
+                    "added": len(comment_lines),
+                    "deleted": len(effective_lines),
+                    "binary": False,
+                }
+            },
+            added_lines={path: comment_lines},
+            deleted_lines={path: effective_lines},
+        )
+        assert "fewer_tests" in self._classify(deleted_code)
+
+    def test_round80_independent_python_hash_import_and_blank_unchanged(self):
+        path = "pact-plugin/tests/r80ind_widget_test.py"
+        comments_deleted = _facts(
+            files=[_file(path)],
+            paths=[path],
+            numstat={path: {"added": 2, "deleted": 4, "binary": False}},
+            added_lines={
+                path: ["def test_r80indtok():", "    assert r80indtok"]
+            },
+            deleted_lines={
+                path: [
+                    "# r80indtok note",
+                    "import r80indtok",
+                    "",
+                    "from r80indtok import helper",
+                ]
+            },
+        )
+        assert "fewer_tests" not in self._classify(comments_deleted)
+        code_deleted = _facts(
+            files=[_file(path)],
+            paths=[path],
+            numstat={path: {"added": 2, "deleted": 3, "binary": False}},
+            added_lines={path: ["# r80indtok note", "import r80indtok"]},
+            deleted_lines={
+                path: [
+                    "def test_r80indtok_a():",
+                    "    assert True",
+                    "def test_r80indtok_b():",
+                ]
+            },
+        )
+        assert "fewer_tests" in self._classify(code_deleted)
+
+    def test_round80_independent_effective_line_comment_prefix_matrix(self):
+        assert auto_mode._is_effective_line("  # r80indtok") is False
+        assert auto_mode._is_effective_line("  // r80indtok") is False
+        assert auto_mode._is_effective_line("  /* r80indtok") is False
+        assert auto_mode._is_effective_line("  */ r80indtok") is False
+        assert auto_mode._is_effective_line("  * r80indtok") is False
+        assert auto_mode._is_effective_line("  ** r80indtok") is False
+        assert auto_mode._is_effective_line("  import r80indtok") is False
+        assert auto_mode._is_effective_line("  from r80indtok import x") is False
+        assert auto_mode._is_effective_line("  r80indtok = 1") is True
+        assert (
+            auto_mode._is_effective_line("  func TestR80ind(t *testing.T) {}")
+            is True
+        )
+        # Documented decision: a '*' leading line is always a block-comment
+        # continuation, so a Go pointer assignment is non-effective too.
+        assert auto_mode._is_effective_line("  *p = r80indtok") is False
+
+    # --- R80-2: alert ordering ---
+
+    def test_round80_independent_fetched_id_only_alerts_pick_lower_id(self):
+        alerts = [
+            {
+                "id": 8809,
+                "source": "dependabot",
+                "number": None,
+                "title": "r80indtok nine",
+            },
+            {
+                "id": 8807,
+                "source": "dependabot",
+                "number": None,
+                "title": "r80indtok seven",
+            },
+        ]
+        selected = self._select_alert(alerts)
+        assert selected["item_key"] == "security:alert:dependabot:8807"
+        assert selected["title"] == "r80indtok seven"
+        assert selected["target_id"] == "8807"
+
+    def test_round80_independent_numbered_alerts_pick_numeric_low(self):
+        alerts = [
+            {
+                "id": 8810,
+                "source": "dependabot",
+                "number": 10,
+                "title": "r80indtok ten",
+            },
+            {
+                "id": 8802,
+                "source": "dependabot",
+                "number": 2,
+                "title": "r80indtok two",
+            },
+        ]
+        selected = self._select_alert(alerts)
+        assert selected["item_key"] == "security:alert:dependabot:2"
+        assert selected["title"] == "r80indtok two"
+
+    def test_round80_independent_alert_sort_key_number_then_id_numeric(self):
+        alerts = [
+            {
+                "id": 1,
+                "source": "dependabot",
+                "number": 50,
+                "title": "r80indtok number50",
+            },
+            {
+                "id": 8801,
+                "source": "dependabot",
+                "number": None,
+                "title": "r80indtok id8801",
+            },
+        ]
+        ordered = sorted(alerts, key=auto_mode._alert_sort_key)
+        assert [alert["title"] for alert in ordered] == [
+            "r80indtok number50",
+            "r80indtok id8801",
+        ]
+        selected = self._select_alert(alerts)
+        assert selected["item_key"] == "security:alert:dependabot:50"
+
+    def test_round80_independent_source_ordering_dominates_identifiers(self):
+        alerts = [
+            {
+                "id": 1,
+                "source": "dependabot",
+                "number": 1,
+                "title": "r80indtok D",
+            },
+            {
+                "id": 8899,
+                "source": "code-scanning",
+                "number": 8899,
+                "title": "r80indtok C",
+            },
+        ]
+        ordered = sorted(alerts, key=auto_mode._alert_sort_key)
+        assert [alert["title"] for alert in ordered] == [
+            "r80indtok C",
+            "r80indtok D",
+        ]
+        selected = self._select_alert(alerts)
+        assert selected["item_key"] == "security:alert:code-scanning:8899"
+
+    def test_round80_independent_invalid_identifier_sorts_after_valid(self):
+        alerts = [
+            {
+                "source": "dependabot",
+                "id": "8801",
+                "title": "r80indtok str-id",
+            },
+            {
+                "id": 8803,
+                "source": "dependabot",
+                "number": None,
+                "title": "r80indtok valid",
+            },
+            {
+                "id": 8804,
+                "source": "dependabot",
+                "number": True,
+                "title": "r80indtok bool-number-valid-id",
+            },
+            {
+                "source": "dependabot",
+                "id": True,
+                "title": "r80indtok bool-id",
+            },
+            {
+                "source": "dependabot",
+                "id": -8805,
+                "title": "r80indtok neg-id",
+            },
+        ]
+        ordered = sorted(alerts, key=auto_mode._alert_sort_key)
+        assert [alert["title"] for alert in ordered] == [
+            "r80indtok valid",
+            "r80indtok bool-number-valid-id",
+            "r80indtok str-id",
+            "r80indtok bool-id",
+            "r80indtok neg-id",
+        ]
+        selected = self._select_alert(alerts)
+        assert selected["item_key"] == "security:alert:dependabot:8803"
+        assert selected["title"] == "r80indtok valid"
+
+    def test_round80_independent_alert_item_key_eligibility_unchanged(self):
+        assert (
+            auto_mode.alert_item_key({"source": "dependabot", "id": 8811})
+            == "security:alert:dependabot:8811"
+        )
+        assert (
+            auto_mode.alert_item_key(
+                {"source": "dependabot", "id": 8812, "number": 8813}
+            )
+            == "security:alert:dependabot:8813"
+        )
+        for bad in (
+            {"source": "dependabot", "id": "8814"},
+            {"source": "dependabot", "id": True},
+            {"source": "dependabot", "id": 0},
+            {"source": "dependabot", "id": -8815},
+            {"source": "dependabot", "number": 8816.0},
+        ):
+            assert auto_mode.alert_item_key(bad) is None, bad
+        selected = self._select_alert(
+            [
+                {
+                    "source": "dependabot",
+                    "id": "bad",
+                    "title": "r80indtok ineligible",
+                },
+                {
+                    "id": 8817,
+                    "source": "dependabot",
+                    "number": None,
+                    "title": "r80indtok eligible",
+                },
+            ]
+        )
+        assert selected["item_key"] == "security:alert:dependabot:8817"
+        assert selected["title"] == "r80indtok eligible"
+
+    # --- R80-4: gate_allow_open_prs policy_sha lowering ---
+
+    def test_round80_independent_gate_policy_sha_lowered_equal_is_fresh(self):
+        ledger = [self._gate_row(policy_sha=self._LIVE_POLICY.upper())]
+        result = self._gate_result(ledger)
+        assert [entry["pr"] for entry in result["fresh"]] == [self._PR]
+        assert result["stale"] == []
+
+        ledger = [self._gate_row(policy_sha=self._LIVE_POLICY.lower())]
+        result = self._gate_result(ledger, live_policy=self._LIVE_POLICY.upper())
+        assert [entry["pr"] for entry in result["fresh"]] == [self._PR]
+        assert result["stale"] == []
+
+    def test_round80_independent_gate_policy_sha_differing_is_stale(self):
+        ledger = [self._gate_row(policy_sha=self._STALE_POLICY)]
+        result = self._gate_result(ledger)
+        assert result["fresh"] == []
+        assert len(result["stale"]) == 1
+        entry = result["stale"][0]
+        assert entry["pr"] == self._PR
+        assert entry["reasons"] == ["policy_changed"]
+        assert entry["policy_sha"] == self._STALE_POLICY
+        assert entry["live_policy_sha"] == self._LIVE_POLICY
+
+    @pytest.mark.parametrize(
+        "gated_policy,live_policy",
+        [
+            (None, _LIVE_POLICY),
+            ("", _LIVE_POLICY),
+            ("   ", _LIVE_POLICY),
+            ("\t", _LIVE_POLICY),
+            (881, _LIVE_POLICY),
+            (True, _LIVE_POLICY),
+            ([_LIVE_POLICY], _LIVE_POLICY),
+            (_LIVE_POLICY, None),
+            (_LIVE_POLICY, ""),
+            (_LIVE_POLICY, "   "),
+            (_LIVE_POLICY, 881),
+            (_LIVE_POLICY, [_LIVE_POLICY]),
+        ],
+    )
+    def test_round80_independent_gate_policy_sha_blank_or_non_str_stale(
+        self, gated_policy, live_policy
+    ):
+        ledger = [self._gate_row(policy_sha=gated_policy)]
+        result = self._gate_result(ledger, live_policy=live_policy)
+        assert result["fresh"] == []
+        assert result["stale"][0]["reasons"] == ["policy_changed"]
+
+    def test_round80_independent_gate_head_base_compare_stays_exact(self):
+        ledger = [
+            self._gate_row(
+                policy_sha=self._LIVE_POLICY,
+                head_sha=self._HEAD.upper(),
+                base_sha=self._BASE.upper(),
+            )
+        ]
+        result = self._gate_result(ledger)
+        assert result["fresh"] == []
+        assert result["stale"][0]["reasons"] == ["moved_head", "moved_base"]
+
+        ledger = [
+            self._gate_row(
+                policy_sha=self._LIVE_POLICY,
+                head_sha="9f" * 20,
+            )
+        ]
+        result = self._gate_result(ledger)
+        assert result["fresh"] == []
+        assert result["stale"][0]["reasons"] == ["moved_head"]

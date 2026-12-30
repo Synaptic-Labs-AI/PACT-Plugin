@@ -5325,3 +5325,68 @@ class TestRound79ChangelogPins:
             "CHANGELOG count is not 1" in problem
             for problem in _round79_changelog_violations(mutated)
         )
+
+
+ROUND80_GATE_POLICY_CHANGELOG_CLAIM = "Round 80 A makes `gate_allow_open_prs` treat a gate row's `policy_sha` as matching when both it and the current policy `policy_sha` are non-blank strings equal lowercased, failing closed as a `policy_changed` mismatch when either is missing, non-string or blank."
+ROUND80_ALERT_ORDER_CHANGELOG_CLAIM = "Round 80 A orders `security` alert candidates by `source`, then by numeric identifier (`number` when it is a positive non-bool integer, else `id` when it is a positive non-bool integer) ascending, with entries that have no valid identifier after those with one for the same source."
+ROUND80_COMMENT_LINES_CHANGELOG_CLAIM = "Round 80 A makes `fewer_tests` effective-line counting exclude comment-only lines (`#`, `//`, `/*`, `*/` and `*` block-comment continuation lines, where a stripped line starting with `*` counts as a continuation) as well as blank and import-only lines."
+ROUND80_BOUNDARY_CHANGELOG_ANCHOR = "criss-cross merge bases."
+ROUND80_CHANGELOG_LINES = (
+    (ROUND79_GATE_ALLOW_CHANGELOG_CLAIM, ROUND80_GATE_POLICY_CHANGELOG_CLAIM),
+    (ROUND79_ALERT_ID_CHANGELOG_CLAIM, ROUND80_ALERT_ORDER_CHANGELOG_CLAIM),
+    (ROUND80_BOUNDARY_CHANGELOG_ANCHOR, ROUND80_COMMENT_LINES_CHANGELOG_CLAIM),
+)
+
+
+def _round80_changelog_violations(text: str) -> list[str]:
+    problems: list[str] = []
+    for anchor, claim in ROUND80_CHANGELOG_LINES:
+        if text.count(claim) != 1:
+            problems.append(
+                f"R80 CHANGELOG claim missing or repeated: {claim!r}"
+            )
+        if claim not in _line_containing(text, anchor):
+            problems.append(
+                "R80 CHANGELOG claim missing from line anchored by: "
+                f"{anchor!r}"
+            )
+    if text.count("Round 80 A") != 3:
+        problems.append(
+            "R80 Round 80 A CHANGELOG count is not 3: "
+            f"{text.count('Round 80 A')}"
+        )
+    if text.count("policy_changed") != 1:
+        problems.append(
+            "R80 policy_changed CHANGELOG count is not 1: "
+            f"{text.count('policy_changed')}"
+        )
+    return problems
+
+
+class TestRound80ChangelogPins:
+    def test_round80_changelog_claims_are_pinned(self):
+        text = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+        assert _round80_changelog_violations(text) == []
+
+    @pytest.mark.parametrize("anchor, claim", ROUND80_CHANGELOG_LINES)
+    def test_deleting_round80_changelog_claim_reds(self, anchor, claim):
+        text = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+        mutated = text.replace(claim, "", 1)
+        assert mutated != text
+        assert any(
+            "R80 CHANGELOG claim" in problem
+            for problem in _round80_changelog_violations(mutated)
+        ), anchor
+
+    def test_appending_round80_mention_reds(self):
+        text = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+        mutated = text + "\nRound 80 A\n"
+        assert any(
+            "Round 80 A CHANGELOG count is not 3" in problem
+            for problem in _round80_changelog_violations(mutated)
+        )
+        mutated = text + "\npolicy_changed\n"
+        assert any(
+            "policy_changed CHANGELOG count is not 1" in problem
+            for problem in _round80_changelog_violations(mutated)
+        )
