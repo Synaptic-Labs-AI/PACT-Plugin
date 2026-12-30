@@ -1389,8 +1389,9 @@ def test_a_failed_pin_shows_where_the_text_parts(text, shown):
      "none for its Task A or for a task of the secretary (item (d); the task ids are in "
      "item (f)) | the lead gave Task B its owner before the Agent call and Task B has no "
      "line; or Task B has two lines; or Task A or a task of the secretary has one | the "
-     "lead wrote Task B's owner after the Agent call, or again after it, and the line is "
-     "not older than that write: it does not show that the spawn was recorded |"),
+     "lead wrote Task B's owner after the Agent call, or again after it, or itself set Task B "
+     "to in_progress, and the line is not older than that write: not exercised, it does not "
+     "show that the spawn was recorded |"),
     ("tests/runbooks/non-tty-harness-probe.md",
      "The dispatch_site line for reader's Task B comes from the lead's Agent call, not "
      "from the earlier write that set the owner: at that write the roster does not hold "
