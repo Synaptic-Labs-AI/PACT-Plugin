@@ -3260,6 +3260,90 @@ def test_a_stopped_watcher_removes_its_lock_files(tmp_path):
     assert list(state.iterdir()) == []
 
 
+def test_a_stop_while_the_holder_record_is_written_leaves_no_lock_file(tmp_path, monkeypatch):
+    config = tmp_path / "config"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config))
+    path = pact_wait._watcher_lock_path("team-a", "7", "handoff", str(tmp_path / "tasks"))
+
+    def stopped(*_args):
+        assert path.exists(), "precondition: the lock file is there"
+        raise SystemExit(143)
+
+    monkeypatch.setattr(pact_wait, "_record_holder", stopped)
+    with pytest.raises(SystemExit):
+        pact_wait._take_watcher_lock(path, config, time.time() + 600)
+    assert not path.exists()
+
+
+def test_a_sigterm_before_the_watch_owns_its_lock_leaves_no_lock_file(tmp_path, monkeypatch):
+    """The signal lands after a lock is taken and before the watch's own stack
+    holds it. It is delivered once the stack holds every lock, before any poll."""
+    import signal
+
+    config = tmp_path / "config"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config))
+    tasks = tmp_path / "tasks"
+    _write_task(tasks, "team-a", "7", {"id": "7", "status": "in_progress", "metadata": {}})
+    take, taken = pact_wait._take_watcher_lock, []
+
+    def take_then_stop(path, *args):
+        held = take(path, *args)
+        taken.append(path.exists())
+        if len(taken) == 1:
+            # To this thread: a thread another test left behind has no mask.
+            signal.pthread_kill(threading.get_ident(), signal.SIGTERM)
+        return held
+
+    monkeypatch.setattr(pact_wait, "_take_watcher_lock", take_then_stop)
+    monkeypatch.setattr(pact_wait, "_poll_deliverable", lambda *_: pytest.fail("the watch polled"))
+    mask = signal.pthread_sigmask(signal.SIG_BLOCK, ())
+    previous = signal.signal(signal.SIGTERM, pact_wait._stop_on_sigterm)
+    try:
+        with pytest.raises(SystemExit) as exc:
+            pact_wait.wait_for_deliverable("team-a", "7", "handoff", 60, tasks_base_dir=str(tasks))
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+    assert exc.value.code == 128 + signal.SIGTERM
+    assert taken == [True, True], "precondition: both locks were taken"
+    assert list((config / "pact-filler-state").iterdir()) == []
+    assert signal.pthread_sigmask(signal.SIG_BLOCK, ()) == mask
+
+
+@pytest.mark.parametrize("stopped", [True, False])
+def test_a_sigterm_while_a_finished_watch_removes_its_locks_leaves_no_lock_file(
+        tmp_path, monkeypatch, stopped):
+    """The signal waits until every lock is released, then ends the process with
+    143. A watch that is not stopped returns its own code. The mask is as before."""
+    import signal
+
+    config = tmp_path / "config"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config))
+    tasks = tmp_path / "tasks"
+    _write_task(tasks, "team-a", "7", {"id": "7", "status": "in_progress", "metadata": {}})
+    unlink, removed = pact_wait._unlink_if_named, []
+
+    def stop_then_unlink(lock_fd, path):
+        removed.append(path)
+        if stopped and len(removed) == 1:
+            signal.pthread_kill(threading.get_ident(), signal.SIGTERM)
+        unlink(lock_fd, path)
+
+    monkeypatch.setattr(pact_wait, "_unlink_if_named", stop_then_unlink)
+    monkeypatch.setattr(pact_wait, "_poll_deliverable", lambda *_: pact_wait.EXIT_EXPIRED)
+    mask = signal.pthread_sigmask(signal.SIG_BLOCK, ())
+    previous = signal.signal(signal.SIGTERM, pact_wait._stop_on_sigterm)
+    try:
+        code = pact_wait.wait_for_deliverable("team-a", "7", "handoff", 60, tasks_base_dir=str(tasks))
+    except SystemExit as exc:
+        code = exc.code
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+    assert code == (128 + signal.SIGTERM if stopped else pact_wait.EXIT_EXPIRED)
+    assert len(removed) == 2, "precondition: both locks were released"
+    assert list((config / "pact-filler-state").iterdir()) == []
+    assert signal.pthread_sigmask(signal.SIG_BLOCK, ()) == mask
+
+
 def test_sigterm_handler_ignores_a_second_sigterm_during_cleanup():
     import signal
 
