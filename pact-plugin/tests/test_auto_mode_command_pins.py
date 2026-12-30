@@ -5216,3 +5216,112 @@ class TestRound78ChangelogPins:
             literal in problem
             for problem in _round78_changelog_violations(mutated)
         )
+
+
+ROUND79_STALE_GATE_ALLOW_EXIT1_CLAIM = "Exit 1 with `reasons` containing `stale_gate_allow` means the latest `gate` allow's `policy_sha` no longer matches the current policy, so no `job-end` row is appended: report the detail, re-run `gate`, release the lease with `end --token <t>` when one is held, and stop."
+ROUND79_STALE_GATE_ALLOW_ALLOW_CLAIM = "Merge-ready also requires the latest `gate` allow to match the job's recorded `head_sha` and `base_sha` and the current policy: an exit 1 with `reasons` containing `stale_gate_allow` means the latest gate allow's `policy_sha` no longer matches the current policy, so no row is appended: report the detail, re-run `gate`, release the lease with `end --token <t>` when one is held, and stop."
+ROUND79_COMMAND_LINES = (
+    (
+        '`job-end --outcome merge-ready` exit 1 with `reasons` containing `missing_recorded_pr`',
+        ROUND79_STALE_GATE_ALLOW_EXIT1_CLAIM,
+    ),
+    (
+        '`allow` — run `python3 "{plugin_root}/scripts/auto_mode.py" job-end',
+        ROUND79_STALE_GATE_ALLOW_ALLOW_CLAIM,
+    ),
+)
+ROUND79_GATE_ALLOW_CHANGELOG_CLAIM = 'Round 79 A also requires the latest `gate` allow\'s `policy_sha` to be a non-empty string equal (lowercased) to the current policy: a stale-policy allow is refused with exit 1, `reasons: ["stale_gate_allow"]`, payload `job_id`, `pr` and `detail` `merge-ready requires the latest gate allow to match the current policy`, appending no row.'
+ROUND79_ALERT_ID_CHANGELOG_CLAIM = 'Fetched alerts keep the validated positive integer in their normalized `id`, so an id-only alert still yields its `security:alert:<source>:<id>` item key.'
+ROUND79_CHANGELOG_LINES = (
+    (ROUND78_GATE_ALLOW_CHANGELOG_CLAIM, ROUND79_GATE_ALLOW_CHANGELOG_CLAIM),
+    (ROUND78_ALERT_CHANGELOG_CLAIM, ROUND79_ALERT_ID_CHANGELOG_CLAIM),
+)
+
+
+def _round79_command_violations(text: str) -> list[str]:
+    problems: list[str] = []
+    for marker, claim in ROUND79_COMMAND_LINES:
+        if text.count(claim) != 1:
+            problems.append(
+                f"R79 stale-gate-allow command claim missing or repeated: {claim!r}"
+            )
+        if claim not in _line_containing(text, marker):
+            problems.append(
+                f"R79 stale-gate-allow command claim missing on line: {marker!r}"
+            )
+    if text.count("stale_gate_allow") != 2:
+        problems.append(
+            "R79 stale_gate_allow command trigger count is not 2: "
+            f"{text.count('stale_gate_allow')}"
+        )
+    return problems
+
+
+def _round79_changelog_violations(text: str) -> list[str]:
+    problems: list[str] = []
+    for anchor, claim in ROUND79_CHANGELOG_LINES:
+        if text.count(claim) != 1:
+            problems.append(
+                f"R79 CHANGELOG claim missing or repeated: {claim!r}"
+            )
+        if claim not in _line_containing(text, anchor):
+            problems.append(
+                "R79 CHANGELOG claim missing from line anchored by: "
+                f"{anchor!r}"
+            )
+    if text.count("stale_gate_allow") != 1:
+        problems.append(
+            "R79 stale_gate_allow CHANGELOG count is not 1: "
+            f"{text.count('stale_gate_allow')}"
+        )
+    return problems
+
+
+class TestRound79CommandPins:
+    def test_round79_stale_gate_allow_command_prose_is_pinned(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        assert _round79_command_violations(text) == []
+
+    @pytest.mark.parametrize("marker, claim", ROUND79_COMMAND_LINES)
+    def test_deleting_round79_stale_gate_allow_command_claim_reds(
+        self, marker, claim
+    ):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace(claim, "", 1)
+        assert mutated != text
+        assert any(
+            "R79 stale-gate-allow command claim" in problem
+            for problem in _round79_command_violations(mutated)
+        ), marker
+
+    def test_appending_round79_stale_gate_allow_mention_reds(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text + "\nstale_gate_allow\n"
+        assert any(
+            "trigger count is not 2" in problem
+            for problem in _round79_command_violations(mutated)
+        )
+
+
+class TestRound79ChangelogPins:
+    def test_round79_changelog_claims_are_pinned(self):
+        text = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+        assert _round79_changelog_violations(text) == []
+
+    @pytest.mark.parametrize("anchor, claim", ROUND79_CHANGELOG_LINES)
+    def test_deleting_round79_changelog_claim_reds(self, anchor, claim):
+        text = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+        mutated = text.replace(claim, "", 1)
+        assert mutated != text
+        assert any(
+            "R79 CHANGELOG claim" in problem
+            for problem in _round79_changelog_violations(mutated)
+        ), anchor
+
+    def test_appending_round79_stale_gate_allow_mention_reds(self):
+        text = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+        mutated = text + "\nstale_gate_allow\n"
+        assert any(
+            "CHANGELOG count is not 1" in problem
+            for problem in _round79_changelog_violations(mutated)
+        )

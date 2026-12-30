@@ -1396,6 +1396,9 @@ class TestMergeReadyIssueSettlement:
     def test_reended_job_latest_outcome_clears_merge_ready(self, tmp_path):
         policy = _policy_text(motions='["bugs"]')
         repo, main_sha = _setup_repo(tmp_path, policy)
+        policy_sha = _git_out(
+            repo, "rev-parse", "main:.pact/auto-mode.toml"
+        )
         issue = {"number": 5, "title": "Bug", "labels": [{"name": "bug"}]}
         open_pr = {
             "number": 9,
@@ -1435,7 +1438,7 @@ class TestMergeReadyIssueSettlement:
                 "pr": 9,
                 "head_sha": "a" * 40,
                 "base_sha": "b" * 40,
-                "policy_sha": "p" * 40,
+                "policy_sha": policy_sha,
                 "decision": "allow",
                 "reasons": [],
             },
@@ -9387,3 +9390,109 @@ class TestRound67IndependentCli:
         proc, payload = h.run("select", "--proposal", title)
         assert proc.returncode == 0, (proc.stdout, proc.stderr)
         assert payload["action"] == "none", payload
+
+
+class TestRound79Cli:
+    HEAD = "a" * 40
+
+    def _reviewed_job(self, tmp_path):
+        repo, main_sha = _setup_repo(
+            tmp_path, _policy_text(motions='["bugs"]')
+        )
+        pr = {
+            "number": 5,
+            "title": "Owned PR",
+            "author": {"login": "michael-wojcik"},
+            "labels": [],
+            "headRefOid": self.HEAD,
+            "baseRefOid": main_sha,
+            "headRefName": "auto-mode/x",
+            "baseRefName": "main",
+        }
+        h = Harness(tmp_path, repo, _state(main_sha, pr_list=[pr]))
+        token, _ = _begin(h)
+        review_doc = tmp_path / "review.md"
+        review_doc.write_text("Reviewed.\n", encoding="utf-8")
+        proc, payload = h.run(
+            "job",
+            "--token",
+            token,
+            "--item",
+            "issue:1",
+            "--motion",
+            "bugs",
+            "--title",
+            "T",
+            "--pr",
+            5,
+            "--stage",
+            "reviewed",
+            "--head",
+            self.HEAD,
+            "--base",
+            main_sha,
+            "--review-doc",
+            str(review_doc),
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        return h, token, main_sha, payload["job_id"]
+
+    def test_round79_cli_job_end_merge_ready_no_gate_row_refused(
+        self, tmp_path
+    ):
+        h, token, _main_sha, job_id = self._reviewed_job(tmp_path)
+        proc, payload = h.run(
+            "job-end",
+            "--token",
+            token,
+            "--job",
+            job_id,
+            "--outcome",
+            "merge-ready",
+        )
+        assert proc.returncode == 1, (proc.stdout, proc.stderr)
+        assert payload["reasons"] == ["missing_gate_allow"], payload
+        assert payload["job_id"] == job_id
+        assert payload["pr"] == 5
+        assert payload["detail"] == (
+            "merge-ready requires a latest allow gate row for the "
+            "job's recorded PR at its recorded head and base"
+        )
+        assert not any(
+            row["event"] == "job-end" and row.get("job_id") == job_id
+            for row in h.ledger_rows()
+        )
+
+    def test_round79_cli_job_end_merge_ready_stale_policy_refused(
+        self, tmp_path
+    ):
+        h, token, main_sha, job_id = self._reviewed_job(tmp_path)
+        live = _git_out(
+            h.repo, "rev-parse", "main:.pact/auto-mode.toml"
+        )
+        stale = "f" * 40 if live != "f" * 40 else "0" * 40
+        assert stale.lower() != live.lower()
+        _append_gate_allow(
+            h, 5, self.HEAD, main_sha, policy_sha=stale
+        )
+        proc, payload = h.run(
+            "job-end",
+            "--token",
+            token,
+            "--job",
+            job_id,
+            "--outcome",
+            "merge-ready",
+        )
+        assert proc.returncode == 1, (proc.stdout, proc.stderr)
+        assert payload["reasons"] == ["stale_gate_allow"], payload
+        assert payload["job_id"] == job_id
+        assert payload["pr"] == 5
+        assert payload["detail"] == (
+            "merge-ready requires the latest gate allow to match the "
+            "current policy"
+        )
+        assert not any(
+            row["event"] == "job-end" and row.get("job_id") == job_id
+            for row in h.ledger_rows()
+        )

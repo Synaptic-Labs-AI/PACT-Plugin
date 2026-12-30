@@ -35,10 +35,10 @@ Exit codes:
   3  unreadable/unwritable fact or state; JSON {"error": <code>, "detail": ...}
 
 Decision reasons (exit 1): moved_head, moved_base, missing_recorded_base,
-missing_recorded_pr, missing_gate_allow, non_default_base, pr_not_open,
-boundary:<class>, check_failed, review_not_merge_ready, receipt_missing,
-policy_malformed, policy_changed, untrusted_author, motion_disabled,
-cap_reached, parked_skip, lease_held, lease_lost.
+missing_recorded_pr, missing_gate_allow, stale_gate_allow, non_default_base,
+pr_not_open, boundary:<class>, check_failed, review_not_merge_ready,
+receipt_missing, policy_malformed, policy_changed, untrusted_author,
+motion_disabled, cap_reached, parked_skip, lease_held, lease_lost.
 
 Select outcomes (exit 0): action none carries reason nothing_actionable,
 parked_skip, or cap_reached (parked_skip and cap_reached are also exit-1
@@ -2353,7 +2353,7 @@ def _fetch_alert_endpoint(
                 title = rule["description"]
         if not title:
             title = f"{source} alert {number if number is not None else ident}"
-        out.append({"id": str(ident), "source": source, "number": number, "title": title})
+        out.append({"id": ident, "source": source, "number": number, "title": title})
     return out
 
 
@@ -15267,6 +15267,7 @@ def cmd_job_end(ctx: Context, args):
     root = ctx.state_root()
     now = utcnow()
     _require_lease_readonly(root, args.token, now)
+    policy = ctx.policy() if args.outcome == "merge-ready" else None
     with _locked(root):
         state = _read_state_unlocked(root)
         _lease_guard(state, args.token, now)
@@ -15321,6 +15322,27 @@ def cmd_job_end(ctx: Context, args):
                         "detail": (
                             "merge-ready requires a latest allow gate row for the "
                             "job's recorded PR at its recorded head and base"
+                        ),
+                    },
+                )
+            gate_policy = latest_gate.get("policy_sha")
+            live_policy = (
+                policy.get("policy_sha") if isinstance(policy, dict) else None
+            )
+            if not (
+                isinstance(gate_policy, str)
+                and gate_policy.strip()
+                and isinstance(live_policy, str)
+                and gate_policy.lower() == live_policy.lower()
+            ):
+                raise DenyError(
+                    ["stale_gate_allow"],
+                    {
+                        "job_id": args.job,
+                        "pr": pr,
+                        "detail": (
+                            "merge-ready requires the latest gate allow to "
+                            "match the current policy"
                         ),
                     },
                 )

@@ -48584,7 +48584,7 @@ class TestRound78Remediation:
             self._root = root
 
         def policy(self):
-            return {"effective": _policy(), "policy_sha": "r" * 40}
+            return {"effective": _policy(), "policy_sha": "p" * 40}
 
         def state_root(self):
             return self._root
@@ -49055,19 +49055,19 @@ class TestRound78Remediation:
         )
         assert out == [
             {
-                "id": "11",
+                "id": 11,
                 "source": "dependabot",
                 "number": 4,
                 "title": "bump",
             },
             {
-                "id": "7",
+                "id": 7,
                 "source": "dependabot",
                 "number": None,
                 "title": "dependabot alert 7",
             },
             {
-                "id": "9",
+                "id": 9,
                 "source": "dependabot",
                 "number": 9,
                 "title": "dependabot alert 9",
@@ -49088,7 +49088,7 @@ class TestRound78Remediation:
         )
         assert out == [
             {
-                "id": "3",
+                "id": 3,
                 "source": "code-scanning",
                 "number": 2,
                 "title": "rule desc",
@@ -49146,6 +49146,9 @@ class TestRound78Independent:
     class _IndCtx:
         def __init__(self, root):
             self._root = root
+
+        def policy(self):
+            return {"effective": _policy(), "policy_sha": "c" * 40}
 
         def state_root(self):
             return self._root
@@ -49516,13 +49519,13 @@ class TestRound78Independent:
         assert len(calls) == 1
         assert result == [
             {
-                "id": "9001",
+                "id": 9001,
                 "source": "dependabot",
                 "number": 44,
                 "title": "r78ind advisory",
             },
             {
-                "id": "9002",
+                "id": 9002,
                 "source": "dependabot",
                 "number": None,
                 "title": "dependabot alert 9002",
@@ -49569,3 +49572,1397 @@ class TestRound78Independent:
             auto_mode.alert_item_key({"source": "dependabot", "number": 18})
             == "security:alert:dependabot:18"
         )
+
+
+class TestRound79Remediation:
+    HEAD = "a" * 40
+    BASE = "b" * 40
+    TOKEN = "r79tok"
+    POLICY = "p" * 40
+    GATE_DETAIL = (
+        "merge-ready requires a latest allow gate row for the "
+        "job's recorded PR at its recorded head and base"
+    )
+    STALE_DETAIL = (
+        "merge-ready requires the latest gate allow to match the "
+        "current policy"
+    )
+
+    class _Ctx:
+        def __init__(
+            self,
+            root,
+            policy_sha="p" * 40,
+            repo=None,
+            policy_raises=False,
+        ):
+            self._root = root
+            self._policy_sha = policy_sha
+            self.policy_calls = 0
+            self.policy_raises = policy_raises
+            self.repo = Path(repo) if repo is not None else Path(".")
+            self.policy_ref = None
+            self.state_dir_override = None
+
+        def policy(self):
+            self.policy_calls += 1
+            if self.policy_raises:
+                raise AssertionError("policy must not be called")
+            return {
+                "effective": _policy(
+                    motions=["security", "backlog", "stack"],
+                    security_source="alerts",
+                ),
+                "policy_sha": self._policy_sha,
+            }
+
+        def state_root(self):
+            return self._root
+
+        def repo_info(self):
+            return {
+                "owner": "owner",
+                "repo": "repo",
+                "default_branch": "main",
+                "slug": "owner/repo",
+                "host": "github.com",
+            }
+
+    def _state(
+        self,
+        base,
+        label="r79-state",
+        policy_sha=None,
+        policy_raises=False,
+    ):
+        root = base / label
+        now = auto_mode.utcnow()
+        with auto_mode._locked(root):
+            auto_mode._write_state_unlocked(
+                root,
+                {
+                    "schema_version": 1,
+                    "lease": {
+                        "token": self.TOKEN,
+                        "run_id": "r79run",
+                        "holder": "r79-holder",
+                        "started_at": auto_mode.iso_z(now),
+                        "updated_at": auto_mode.iso_z(now),
+                        "expires_at": auto_mode.iso_z(
+                            now
+                            + timedelta(
+                                seconds=auto_mode.LEASE_TTL_SECONDS
+                            )
+                        ),
+                    },
+                },
+            )
+        return root, self._Ctx(
+            root,
+            policy_sha=policy_sha or self.POLICY,
+            repo=base,
+            policy_raises=policy_raises,
+        )
+
+    def _append(self, root, *rows):
+        with auto_mode._locked(root):
+            for row in rows:
+                auto_mode._append_ledger_unlocked(root, row)
+
+    def _job_row(self, job_id="j1", **overrides):
+        row = _job(
+            job_id=job_id,
+            item_key="issue:1",
+            motion="bugs",
+            pr=5,
+            head_sha=self.HEAD,
+            base_sha=self.BASE,
+            stage="reviewed",
+        )
+        row.update(overrides)
+        return row
+
+    def _gate_row(self, pr=5, decision="allow", **overrides):
+        row = _row(
+            "gate",
+            pr=pr,
+            decision=decision,
+            head_sha=self.HEAD,
+            base_sha=self.BASE,
+            policy_sha=self.POLICY,
+            reasons=[],
+        )
+        row.update(overrides)
+        return row
+
+    def _run_end(
+        self,
+        ctx,
+        job_id="j1",
+        outcome="merge-ready",
+        token=None,
+        why=None,
+    ):
+        argv = [
+            "job-end",
+            "--token",
+            token or self.TOKEN,
+            "--job",
+            job_id,
+            "--outcome",
+            outcome,
+        ]
+        if why is not None:
+            argv.extend(["--why", why])
+        return auto_mode.cmd_job_end(
+            ctx, auto_mode.build_parser().parse_args(argv)
+        )
+
+    def _expect_deny(
+        self,
+        ctx,
+        root,
+        job_id,
+        expected_reason,
+        expected_payload,
+        monkeypatch,
+        outcome="merge-ready",
+    ):
+        writes = []
+        real_write = auto_mode._write_state_unlocked
+
+        def counting_write(root_arg, state_arg):
+            writes.append(root_arg)
+            return real_write(root_arg, state_arg)
+
+        monkeypatch.setattr(
+            auto_mode, "_write_state_unlocked", counting_write
+        )
+        rows_before = auto_mode.read_ledger(root)
+        state_before = (root / "state.json").read_bytes()
+        with pytest.raises(auto_mode.DenyError) as excinfo:
+            self._run_end(ctx, job_id, outcome)
+        assert excinfo.value.reasons == [expected_reason]
+        assert excinfo.value.payload == expected_payload
+        assert writes == []
+        assert auto_mode.read_ledger(root) == rows_before
+        assert (root / "state.json").read_bytes() == state_before
+        monkeypatch.setattr(
+            auto_mode, "_write_state_unlocked", real_write
+        )
+
+    def _fetch(self, monkeypatch, payload, source="dependabot"):
+        endpoint = (
+            "dependabot/alerts"
+            if source == "dependabot"
+            else "code-scanning/alerts"
+        )
+        holder = {"payload": payload}
+        monkeypatch.setattr(
+            auto_mode, "_gh_json", lambda *a, **k: holder["payload"]
+        )
+        result = auto_mode._fetch_alert_endpoint(
+            Path("."), "owner", "repo", endpoint, source
+        )
+        return result, holder
+
+    def test_round79_fetch_id_only_alert_composes_with_alert_item_key(
+        self, monkeypatch
+    ):
+        out, _ = self._fetch(monkeypatch, [{"id": 7}])
+        assert out == [
+            {
+                "id": 7,
+                "source": "dependabot",
+                "number": None,
+                "title": "dependabot alert 7",
+            }
+        ]
+        assert isinstance(out[0]["id"], int)
+        assert not isinstance(out[0]["id"], bool)
+        assert out[0]["number"] is None
+        assert (
+            auto_mode.alert_item_key(out[0])
+            == "security:alert:dependabot:7"
+        )
+        control, _ = self._fetch(
+            monkeypatch,
+            [
+                {
+                    "id": 11,
+                    "number": 4,
+                    "security_advisory": {"summary": "bump"},
+                }
+            ],
+        )
+        assert control == [
+            {
+                "id": 11,
+                "source": "dependabot",
+                "number": 4,
+                "title": "bump",
+            }
+        ]
+        assert (
+            auto_mode.alert_item_key(control[0])
+            == "security:alert:dependabot:4"
+        )
+
+    def test_round79_observation_alerts_from_fetch_start_security_item(
+        self, tmp_path, monkeypatch
+    ):
+        def fake_gh(repo, args, **kwargs):
+            return [{"id": 7}] if "dependabot/alerts" in args[1] else []
+
+        monkeypatch.setattr(auto_mode, "_gh_json", fake_gh)
+        monkeypatch.setattr(
+            auto_mode, "_gh_base_tip", lambda *a, **k: "b" * 40
+        )
+        monkeypatch.setattr(
+            auto_mode, "_fetch_check_runs", lambda *a, **k: []
+        )
+        monkeypatch.setattr(
+            auto_mode, "_fetch_open_issues", lambda *a, **k: []
+        )
+        monkeypatch.setattr(
+            auto_mode, "_fetch_open_prs", lambda *a, **k: []
+        )
+        monkeypatch.setattr(
+            auto_mode, "_fetch_pr_files", lambda *a, **k: []
+        )
+        effective = _policy(
+            motions=["security", "backlog", "stack"],
+            security_source="alerts",
+        )
+        ctx = self._Ctx(tmp_path, policy_sha=self.POLICY, repo=tmp_path)
+        policy_view = {"effective": effective, "policy_sha": self.POLICY}
+        observation = auto_mode.build_observation(
+            ctx, policy_view, []
+        )
+        assert observation["alerts"] == [
+            {
+                "id": 7,
+                "source": "dependabot",
+                "number": None,
+                "title": "dependabot alert 7",
+            }
+        ]
+        selection = auto_mode.select_next(
+            effective,
+            _main_health(tip=observation["default_tip"]),
+            observation["default_tip"],
+            observation["open_issues"],
+            observation["open_prs"],
+            observation["alerts"],
+            observation["pr_files"],
+            [],
+            policy_sha=self.POLICY,
+            default_branch="main",
+        )
+        assert selection["action"] == "start", selection
+        assert (
+            selection["item"]["item_key"]
+            == "security:alert:dependabot:7"
+        )
+        assert selection["item"]["motion"] == "security"
+
+    def test_round79_answered_alert_origin_eligible_with_fetched_alerts(
+        self, monkeypatch
+    ):
+        alerts, _ = self._fetch(monkeypatch, [{"id": 7}])
+        assert alerts == [
+            {
+                "id": 7,
+                "source": "dependabot",
+                "number": None,
+                "title": "dependabot alert 7",
+            }
+        ]
+        origin = auto_mode.alert_item_key(alerts[0])
+        assert origin == "security:alert:dependabot:7"
+        open_keys = {
+            key
+            for key in (auto_mode.alert_item_key(a) for a in alerts)
+            if key is not None
+        }
+        assert open_keys == {origin}
+        effective = _policy(
+            motions=["security", "backlog", "stack"],
+            security_source="alerts",
+        )
+        tip = "b" * 40
+        pr = {
+            "number": 9,
+            "title": "PR 9",
+            "author": "michael-wojcik",
+            "headRefOid": "h" * 40,
+            "baseRefName": "main",
+        }
+        ledger = [
+            _job(
+                job_id="j1",
+                item_key=origin,
+                motion="security",
+                pr=9,
+            ),
+            _row("job-end", job_id="j1", outcome="merge-ready"),
+            _row(
+                "gate",
+                pr=9,
+                decision="allow",
+                head_sha="h" * 40,
+                base_sha="o" * 40,
+                policy_sha=self.POLICY,
+            ),
+            _row(
+                "park",
+                item_key=origin,
+                needs="owner",
+                tried="t",
+                recommendation="r",
+                at="2026-12-26T12:05:00Z",
+            ),
+            _row(
+                "answer",
+                item_key=origin,
+                text="proceed",
+                at="2026-12-26T12:10:00Z",
+            ),
+        ]
+        assert (
+            auto_mode._pr_origin_answered_ineligible(
+                ledger,
+                9,
+                policy=effective,
+                main_health=_main_health(),
+                default_tip=tip,
+                create_enabled=False,
+                proposal_norm="",
+                open_alert_keys=open_keys,
+            )
+            is False
+        )
+        assert (
+            auto_mode._pr_origin_answered_ineligible(
+                ledger,
+                9,
+                policy=effective,
+                main_health=_main_health(),
+                default_tip=tip,
+                create_enabled=False,
+                proposal_norm="",
+                open_alert_keys=set(),
+            )
+            is True
+        )
+        result = auto_mode.select_next(
+            effective,
+            _main_health(),
+            tip,
+            [],
+            [pr],
+            alerts,
+            {9: ["src/a.py"]},
+            ledger,
+            policy_sha=self.POLICY,
+            default_branch="main",
+        )
+        assert result["action"] == "start", result
+        assert result["item"]["item_key"] == "pr:9"
+        assert not any(
+            entry["item_key"] == "pr:9"
+            and entry["reason"] == "origin_answered"
+            for entry in result["skipped"]
+        )
+
+    def test_round79_fetch_malformed_identifiers_still_fact_error(
+        self, monkeypatch
+    ):
+        invalid = [
+            {"id": True},
+            {"id": 0},
+            {"id": -1},
+            {"id": "7"},
+            {"id": 7.0},
+            {"id": 7, "number": True},
+            {"id": 7, "number": 0},
+            {"id": 7, "number": -1},
+            {"id": 7, "number": "7"},
+            {"id": 7, "number": 7.0},
+            {"number": False},
+            {"number": 0},
+            {"number": -1},
+            {"number": "7"},
+            {"number": 7.0},
+        ]
+        for entry in invalid:
+            holder = {"payload": [entry]}
+            monkeypatch.setattr(
+                auto_mode, "_gh_json", lambda *a, **k: holder["payload"]
+            )
+            with pytest.raises(auto_mode.FactError) as excinfo:
+                auto_mode._fetch_alert_endpoint(
+                    Path("."),
+                    "owner",
+                    "repo",
+                    "dependabot/alerts",
+                    "dependabot",
+                )
+            assert excinfo.value.code == "security_source_unreadable"
+            assert excinfo.value.detail == (
+                "dependabot/alerts entry has a non-integer id/number"
+            )
+
+    def test_round79_alert_item_key_still_rejects_string_identifiers(self):
+        invalid = [
+            {"source": "dependabot", "id": "7"},
+            {"source": "dependabot", "number": "7"},
+            {"source": "dependabot", "id": True},
+            {"source": "dependabot", "number": False},
+            {"source": "dependabot", "id": 0},
+            {"source": "dependabot", "number": 0},
+            {"source": "dependabot", "id": -7},
+            {"source": "dependabot", "number": -7},
+            {"source": "dependabot", "id": 7.0},
+            {"source": "dependabot", "number": 7.0},
+        ]
+        for alert in invalid:
+            assert auto_mode.alert_item_key(alert) is None, alert
+        assert (
+            auto_mode.alert_item_key(
+                {"source": "dependabot", "id": 7, "number": None}
+            )
+            == "security:alert:dependabot:7"
+        )
+        assert (
+            auto_mode.alert_item_key(
+                {"source": "dependabot", "id": 11, "number": 4}
+            )
+            == "security:alert:dependabot:4"
+        )
+
+    def test_round79_job_end_stale_policy_refused(self, tmp_path, monkeypatch):
+        root, ctx = self._state(tmp_path, label="stale-policy")
+        self._append(
+            root,
+            self._job_row(),
+            self._gate_row(policy_sha="q" * 40),
+        )
+        self._expect_deny(
+            ctx,
+            root,
+            "j1",
+            "stale_gate_allow",
+            {
+                "job_id": "j1",
+                "pr": 5,
+                "detail": self.STALE_DETAIL,
+            },
+            monkeypatch,
+        )
+        assert ctx.policy_calls == 1
+
+    def test_round79_job_end_matching_policy_accepted(self, tmp_path):
+        root, ctx = self._state(tmp_path, label="matching-policy")
+        self._append(
+            root,
+            self._job_row(),
+            self._gate_row(policy_sha=self.POLICY),
+        )
+        payload, rc = self._run_end(ctx, "j1")
+        assert rc == 0, payload
+        assert payload == {"job_id": "j1", "outcome": "merge-ready"}
+        assert ctx.policy_calls == 1
+        rows = auto_mode.read_ledger(root)
+        assert rows[-1]["event"] == "job-end"
+        assert rows[-1]["job_id"] == "j1"
+        assert rows[-1]["outcome"] == "merge-ready"
+
+    def test_round79_job_end_uppercase_policy_sha_accepted(self, tmp_path):
+        root, ctx = self._state(
+            tmp_path, label="case-policy", policy_sha="a" * 40
+        )
+        self._append(
+            root,
+            self._job_row(),
+            self._gate_row(policy_sha="A" * 40),
+        )
+        payload, rc = self._run_end(ctx, "j1")
+        assert rc == 0, payload
+        assert ctx.policy_calls == 1
+        assert auto_mode.read_ledger(root)[-1]["event"] == "job-end"
+
+    def test_round79_job_end_invalid_gate_policy_sha_refused(
+        self, tmp_path, monkeypatch
+    ):
+        invalid = [None, 123, "", "   ", ["p" * 40], True]
+        for index, value in enumerate(invalid):
+            root, ctx = self._state(
+                tmp_path / f"case{index}", label="bad-policy"
+            )
+            self._append(
+                root,
+                self._job_row(),
+                self._gate_row(policy_sha=value),
+            )
+            self._expect_deny(
+                ctx,
+                root,
+                "j1",
+                "stale_gate_allow",
+                {
+                    "job_id": "j1",
+                    "pr": 5,
+                    "detail": self.STALE_DETAIL,
+                },
+                monkeypatch,
+            )
+            assert ctx.policy_calls == 1
+        root, ctx = self._state(
+            tmp_path / "missing-key", label="missing-policy"
+        )
+        gate = self._gate_row()
+        gate.pop("policy_sha")
+        self._append(root, self._job_row(), gate)
+        self._expect_deny(
+            ctx,
+            root,
+            "j1",
+            "stale_gate_allow",
+            {
+                "job_id": "j1",
+                "pr": 5,
+                "detail": self.STALE_DETAIL,
+            },
+            monkeypatch,
+        )
+
+    def test_round79_job_end_missing_gate_allow_precedes_stale_policy(
+        self, tmp_path, monkeypatch
+    ):
+        root, ctx = self._state(
+            tmp_path, label="precedence", policy_sha="a" * 40
+        )
+        self._append(
+            root,
+            self._job_row(),
+            self._gate_row(decision="deny", policy_sha="q" * 40),
+        )
+        self._expect_deny(
+            ctx,
+            root,
+            "j1",
+            "missing_gate_allow",
+            {
+                "job_id": "j1",
+                "pr": 5,
+                "detail": self.GATE_DETAIL,
+            },
+            monkeypatch,
+        )
+        assert ctx.policy_calls == 1
+
+        root, ctx = self._state(
+            tmp_path / "head-mismatch",
+            label="precedence",
+            policy_sha="a" * 40,
+        )
+        gate = self._gate_row(head_sha="d" * 40)
+        gate.pop("policy_sha")
+        self._append(root, self._job_row(), gate)
+        self._expect_deny(
+            ctx,
+            root,
+            "j1",
+            "missing_gate_allow",
+            {
+                "job_id": "j1",
+                "pr": 5,
+                "detail": self.GATE_DETAIL,
+            },
+            monkeypatch,
+        )
+        assert ctx.policy_calls == 1
+
+    def test_round79_job_end_missing_recorded_pr_precedes_stale_policy(
+        self, tmp_path, monkeypatch
+    ):
+        root, ctx = self._state(
+            tmp_path, label="missing-pr", policy_sha="a" * 40
+        )
+        self._append(root, self._job_row(pr=None))
+        self._expect_deny(
+            ctx,
+            root,
+            "j1",
+            "missing_recorded_pr",
+            {
+                "job_id": "j1",
+                "detail": "merge-ready requires a recorded PR on the job",
+            },
+            monkeypatch,
+        )
+        assert ctx.policy_calls == 1
+
+    def test_round79_job_end_non_merge_ready_does_not_call_policy(
+        self, tmp_path
+    ):
+        for outcome in ("parked", "denied", "abandoned"):
+            root, ctx = self._state(
+                tmp_path / outcome,
+                label="non-merge",
+                policy_raises=True,
+            )
+            self._append(root, self._job_row())
+            payload, rc = self._run_end(
+                ctx, "j1", outcome=outcome, why="r79 control"
+            )
+            assert rc == 0, payload
+            assert ctx.policy_calls == 0
+            rows = auto_mode.read_ledger(root)
+            assert rows[-1]["event"] == "job-end"
+            assert rows[-1]["outcome"] == outcome
+
+    def test_round79_job_end_unknown_job_and_lease_lost_unchanged(
+        self, tmp_path, monkeypatch
+    ):
+        root, ctx = self._state(tmp_path, label="unknown-job")
+        writes = []
+        real_write = auto_mode._write_state_unlocked
+
+        def counting_write(root_arg, state_arg):
+            writes.append(root_arg)
+            return real_write(root_arg, state_arg)
+
+        monkeypatch.setattr(
+            auto_mode, "_write_state_unlocked", counting_write
+        )
+        with pytest.raises(auto_mode.UsageError) as excinfo:
+            self._run_end(ctx, "missing-job")
+        assert str(excinfo.value) == "unknown job: missing-job"
+        assert ctx.policy_calls == 1
+        assert writes == []
+        assert auto_mode.read_ledger(root) == []
+        monkeypatch.setattr(
+            auto_mode, "_write_state_unlocked", real_write
+        )
+
+        root, ctx = self._state(tmp_path / "lease", label="lease-lost")
+        with pytest.raises(auto_mode.DenyError) as excinfo:
+            self._run_end(ctx, "j1", token="wrong-token")
+        assert excinfo.value.reasons == ["lease_lost"]
+        assert excinfo.value.payload["detail"] == (
+            "lease token does not match the held lease"
+        )
+        assert ctx.policy_calls == 0
+
+
+class TestRound79Independent:
+    _TOKEN = "r79indtok"
+    _JOB = "r79ind-job-cogbox"
+    _PR = 7919
+    _HEAD = "a" * 40
+    _BASE = "b" * 40
+    _LIVE_POLICY_SHA = "9a" * 20
+    _STALE_POLICY_SHA = "0d" * 20
+    _GATE_MISSING_DETAIL = (
+        "merge-ready requires a latest allow gate row for the job's "
+        "recorded PR at its recorded head and base"
+    )
+    _STALE_DETAIL = (
+        "merge-ready requires the latest gate allow to match the current policy"
+    )
+    _MISSING_PR_DETAIL = "merge-ready requires a recorded PR on the job"
+
+    class _Ctx:
+        def __init__(self, root, policy_sha=None, fail_on_policy=False):
+            self._root = root
+            self.policy_sha = policy_sha or TestRound79Independent._LIVE_POLICY_SHA
+            self.fail_on_policy = fail_on_policy
+            self.policy_calls = 0
+
+        def state_root(self):
+            return self._root
+
+        def policy(self):
+            self.policy_calls += 1
+            if self.fail_on_policy:
+                raise AssertionError("policy() must not be called")
+            return {"effective": _policy(), "policy_sha": self.policy_sha}
+
+    def _state(self, tmp_path, label="main", **ctx_kwargs):
+        root = tmp_path / f"r79ind-cogbox-state-{label}"
+        now = auto_mode.utcnow()
+        with auto_mode._locked(root):
+            auto_mode._write_state_unlocked(
+                root,
+                {
+                    "schema_version": 1,
+                    "lease": {
+                        "token": self._TOKEN,
+                        "run_id": "r79indrun",
+                        "holder": "r79ind-holder",
+                        "started_at": auto_mode.iso_z(now),
+                        "updated_at": auto_mode.iso_z(now),
+                        "expires_at": auto_mode.iso_z(
+                            now
+                            + timedelta(
+                                seconds=auto_mode.LEASE_TTL_SECONDS
+                            )
+                        ),
+                    },
+                },
+            )
+        return root, self._Ctx(root, **ctx_kwargs)
+
+    def _append(self, root, *rows):
+        with auto_mode._locked(root):
+            for row in rows:
+                auto_mode._append_ledger_unlocked(root, row)
+
+    def _job(
+        self,
+        *,
+        job_id=None,
+        pr=_PR,
+        head_sha=_HEAD,
+        base_sha=_BASE,
+        stage="reviewed",
+        item_key="r79ind:cogbox:7919",
+    ):
+        return {
+            "v": 1,
+            "event": "job",
+            "at": T0,
+            "job_id": job_id or self._JOB,
+            "run_id": "r79indrun",
+            "item_key": item_key,
+            "motion": "bugs",
+            "title": "r79indtok cogbox job",
+            "opens_pr": False,
+            "stage": stage,
+            "branch": None,
+            "worktree": None,
+            "plan_path": None,
+            "pr": pr,
+            "head_sha": head_sha,
+            "base_sha": base_sha,
+            "review_doc": None,
+        }
+
+    def _gate(
+        self,
+        *,
+        pr=_PR,
+        head_sha=_HEAD,
+        base_sha=_BASE,
+        policy_sha=_LIVE_POLICY_SHA,
+        decision="allow",
+    ):
+        row = {
+            "v": 1,
+            "event": "gate",
+            "pr": pr,
+            "head_sha": head_sha,
+            "base_sha": base_sha,
+            "policy_sha": policy_sha,
+            "decision": decision,
+            "reasons": [] if decision == "allow" else ["gate_denied"],
+            "at": T0,
+        }
+        return row
+
+    def _end(self, ctx, *, job_id=None, outcome="merge-ready", why=None):
+        argv = [
+            "job-end",
+            "--token",
+            self._TOKEN,
+            "--job",
+            job_id or self._JOB,
+            "--outcome",
+            outcome,
+        ]
+        if why is not None:
+            argv.extend(["--why", why])
+        return auto_mode.cmd_job_end(
+            ctx, auto_mode.build_parser().parse_args(argv)
+        )
+
+    def _expect_deny(
+        self,
+        root,
+        ctx,
+        monkeypatch,
+        *,
+        reason,
+        payload,
+        outcome="merge-ready",
+        why=None,
+    ):
+        writes = []
+        real_write = auto_mode._write_state_unlocked
+
+        def counting_write(root_arg, state_arg):
+            writes.append(root_arg)
+            return real_write(root_arg, state_arg)
+
+        monkeypatch.setattr(auto_mode, "_write_state_unlocked", counting_write)
+        before_rows = auto_mode.read_ledger(root)
+        before_state = (root / "state.json").read_bytes()
+        with pytest.raises(auto_mode.DenyError) as excinfo:
+            self._end(ctx, outcome=outcome, why=why)
+        assert excinfo.value.reasons == [reason]
+        assert excinfo.value.payload == payload
+        assert writes == []
+        assert auto_mode.read_ledger(root) == before_rows
+        assert (root / "state.json").read_bytes() == before_state
+        assert not any(
+            row.get("event") == "job-end"
+            for row in auto_mode.read_ledger(root)
+        )
+
+    def test_round79_independent_stale_policy_refused(
+        self, tmp_path, monkeypatch
+    ):
+        root, ctx = self._state(tmp_path, "stale")
+        self._append(
+            root,
+            self._job(),
+            self._gate(policy_sha=self._STALE_POLICY_SHA),
+        )
+        self._expect_deny(
+            root,
+            ctx,
+            monkeypatch,
+            reason="stale_gate_allow",
+            payload={
+                "job_id": self._JOB,
+                "pr": self._PR,
+                "detail": self._STALE_DETAIL,
+            },
+        )
+        assert ctx.policy_calls == 1
+
+    def test_round79_independent_matching_policy_accepted_row_appended(
+        self, tmp_path
+    ):
+        root, ctx = self._state(tmp_path, "match")
+        self._append(
+            root,
+            self._job(),
+            self._gate(policy_sha=self._LIVE_POLICY_SHA),
+        )
+        payload, rc = self._end(ctx)
+        assert rc == 0
+        assert payload == {
+            "job_id": self._JOB,
+            "outcome": "merge-ready",
+        }
+        assert ctx.policy_calls == 1
+        rows = auto_mode.read_ledger(root)
+        assert rows[-1]["event"] == "job-end"
+        assert rows[-1]["job_id"] == self._JOB
+        assert rows[-1]["outcome"] == "merge-ready"
+
+    @pytest.mark.parametrize(
+        "policy_sha",
+        [
+            None,
+            "",
+            "   ",
+            123,
+            True,
+            ["9a" * 20],
+            {"sha": "9a" * 20},
+            "__ABSENT__",
+        ],
+    )
+    def test_round79_independent_missing_or_malformed_gate_policy_sha_refused(
+        self, tmp_path, monkeypatch, policy_sha
+    ):
+        root, ctx = self._state(tmp_path, "bad-policy")
+        gate = self._gate()
+        if policy_sha == "__ABSENT__":
+            gate.pop("policy_sha")
+        else:
+            gate["policy_sha"] = policy_sha
+        self._append(root, self._job(), gate)
+        self._expect_deny(
+            root,
+            ctx,
+            monkeypatch,
+            reason="stale_gate_allow",
+            payload={
+                "job_id": self._JOB,
+                "pr": self._PR,
+                "detail": self._STALE_DETAIL,
+            },
+        )
+
+    @pytest.mark.parametrize(
+        "gate_sha,live_sha",
+        [
+            ("9A" * 20, "9a" * 20),
+            ("9a" * 20, "9A" * 20),
+            ("9a" * 20, "9A" * 20),
+        ],
+    )
+    def test_round79_independent_mixed_case_policy_sha_accepted(
+        self, tmp_path, gate_sha, live_sha
+    ):
+        root, ctx = self._state(
+            tmp_path, "case", policy_sha=live_sha
+        )
+        self._append(
+            root,
+            self._job(),
+            self._gate(policy_sha=gate_sha),
+        )
+        payload, rc = self._end(ctx)
+        assert rc == 0
+        assert payload == {
+            "job_id": self._JOB,
+            "outcome": "merge-ready",
+        }
+        assert auto_mode.read_ledger(root)[-1]["event"] == "job-end"
+
+    @pytest.mark.parametrize(
+        "gate_kwargs",
+        [
+            {"decision": "deny", "policy_sha": _STALE_POLICY_SHA},
+            {"head_sha": "d" * 40, "policy_sha": _STALE_POLICY_SHA},
+            {"base_sha": "e" * 40, "policy_sha": _STALE_POLICY_SHA},
+            {"pr": 7923, "policy_sha": _STALE_POLICY_SHA},
+        ],
+    )
+    def test_round79_independent_missing_gate_allow_precedes_stale_policy(
+        self, tmp_path, monkeypatch, gate_kwargs
+    ):
+        root, ctx = self._state(tmp_path, "precedence")
+        self._append(root, self._job(), self._gate(**gate_kwargs))
+        self._expect_deny(
+            root,
+            ctx,
+            monkeypatch,
+            reason="missing_gate_allow",
+            payload={
+                "job_id": self._JOB,
+                "pr": self._PR,
+                "detail": self._GATE_MISSING_DETAIL,
+            },
+        )
+
+    def test_round79_independent_missing_gate_row_precedes_stale_policy(
+        self, tmp_path, monkeypatch
+    ):
+        root, ctx = self._state(tmp_path, "no-gate")
+        self._append(root, self._job())
+        self._expect_deny(
+            root,
+            ctx,
+            monkeypatch,
+            reason="missing_gate_allow",
+            payload={
+                "job_id": self._JOB,
+                "pr": self._PR,
+                "detail": self._GATE_MISSING_DETAIL,
+            },
+        )
+
+    @pytest.mark.parametrize("outcome", ["parked", "denied", "abandoned"])
+    def test_round79_independent_non_merge_ready_never_calls_policy(
+        self, tmp_path, outcome
+    ):
+        root, ctx = self._state(
+            tmp_path, f"control-{outcome}", fail_on_policy=True
+        )
+        self._append(root, self._job())
+        payload, rc = self._end(
+            ctx, outcome=outcome, why="r79indtok control"
+        )
+        assert rc == 0
+        assert payload == {"job_id": self._JOB, "outcome": outcome}
+        assert ctx.policy_calls == 0
+        assert auto_mode.read_ledger(root)[-1]["event"] == "job-end"
+
+    def test_round79_independent_job_pr_change_after_allow_refused(
+        self, tmp_path, monkeypatch
+    ):
+        root, ctx = self._state(tmp_path, "pr-change")
+        self._append(
+            root,
+            self._job(pr=7919),
+            self._gate(pr=7919, policy_sha=self._LIVE_POLICY_SHA),
+            self._job(pr=7921),
+        )
+        self._expect_deny(
+            root,
+            ctx,
+            monkeypatch,
+            reason="missing_gate_allow",
+            payload={
+                "job_id": self._JOB,
+                "pr": 7921,
+                "detail": self._GATE_MISSING_DETAIL,
+            },
+        )
+
+    def test_round79_independent_missing_recorded_pr_precedes_stale_policy(
+        self, tmp_path, monkeypatch
+    ):
+        root, ctx = self._state(tmp_path, "no-pr")
+        self._append(
+            root,
+            self._job(pr=None),
+            self._gate(pr=self._PR, policy_sha=self._STALE_POLICY_SHA),
+        )
+        self._expect_deny(
+            root,
+            ctx,
+            monkeypatch,
+            reason="missing_recorded_pr",
+            payload={
+                "job_id": self._JOB,
+                "detail": self._MISSING_PR_DETAIL,
+            },
+        )
+
+    # --- R79-1 alert id normalization and composition ---
+
+    def _fetch_alert(self, monkeypatch, tmp_path, payload, source, endpoint):
+        calls = []
+
+        def fake_gh(repo, args, **kwargs):
+            calls.append((repo, args, kwargs))
+            return payload
+
+        monkeypatch.setattr(auto_mode, "_gh_json", fake_gh)
+        result = auto_mode._fetch_alert_endpoint(
+            tmp_path,
+            "r79ind-owner",
+            "r79ind-repo",
+            endpoint,
+            source,
+        )
+        return result, calls
+
+    @pytest.mark.parametrize(
+        "source,endpoint,raw,title",
+        [
+            (
+                "dependabot",
+                "dependabot/alerts",
+                {"id": 79011, "security_advisory": {"summary": "r79indtok advisory"}},
+                "r79indtok advisory",
+            ),
+            (
+                "code-scanning",
+                "code-scanning/alerts",
+                {"id": 79012, "rule": {"description": "r79indtok rule"}},
+                "r79indtok rule",
+            ),
+        ],
+    )
+    def test_round79_independent_fetched_id_only_alert_composes_key(
+        self, monkeypatch, tmp_path, source, endpoint, raw, title
+    ):
+        result, calls = self._fetch_alert(
+            monkeypatch, tmp_path, [raw], source, endpoint
+        )
+        assert len(calls) == 1
+        assert result == [
+            {
+                "id": raw["id"],
+                "source": source,
+                "number": None,
+                "title": title,
+            }
+        ]
+        assert isinstance(result[0]["id"], int)
+        assert not isinstance(result[0]["id"], bool)
+        assert auto_mode.alert_item_key(result[0]) == (
+            f"security:alert:{source}:{raw['id']}"
+        )
+
+    def test_round79_independent_observation_fetch_starts_alert_item(
+        self, monkeypatch, tmp_path
+    ):
+        tip = "c" * 40
+        effective = _policy(motions=["security"], security_source="alerts")
+        policy = {"effective": effective, "policy_sha": self._LIVE_POLICY_SHA}
+
+        class Ctx:
+            repo = Path(".")
+
+            def repo_info(self):
+                return {
+                    "owner": "r79ind-owner",
+                    "repo": "r79ind-repo",
+                    "default_branch": "main",
+                    "slug": "r79ind-owner/r79ind-repo",
+                    "host": "github.com",
+                }
+
+        def fake_gh(repo, args, **kwargs):
+            joined = " ".join(str(arg) for arg in args)
+            if "dependabot/alerts" in joined:
+                return [{"id": 79021}]
+            if "code-scanning/alerts" in joined:
+                return []
+            raise AssertionError(args)
+
+        monkeypatch.setattr(auto_mode, "_gh_base_tip", lambda *a, **k: tip)
+        monkeypatch.setattr(auto_mode, "_fetch_check_runs", lambda *a, **k: [])
+        monkeypatch.setattr(auto_mode, "_fetch_open_issues", lambda *a, **k: [])
+        monkeypatch.setattr(auto_mode, "_fetch_open_prs", lambda *a, **k: [])
+        monkeypatch.setattr(auto_mode, "_gh_json", fake_gh)
+        observation = auto_mode.build_observation(
+            Ctx(), policy, [], include_pr_files=False
+        )
+        assert observation["alerts"] == [
+            {
+                "id": 79021,
+                "source": "dependabot",
+                "number": None,
+                "title": "dependabot alert 79021",
+            }
+        ]
+        health = auto_mode.evaluate_main_health(
+            effective, self._LIVE_POLICY_SHA, tip, observation["check_runs"], []
+        )
+        selection = auto_mode.select_next(
+            effective,
+            health,
+            tip,
+            observation["open_issues"],
+            observation["open_prs"],
+            observation["alerts"],
+            observation["pr_files"],
+            [],
+            policy_sha=self._LIVE_POLICY_SHA,
+            default_branch="main",
+            pr_states=observation.get("pr_states"),
+        )
+        assert selection["action"] == "start", selection
+        assert selection["item"]["item_key"] == "security:alert:dependabot:79021"
+        assert selection["item"]["motion"] == "security"
+        assert selection["item"]["source"] == "alert"
+        assert selection["item"]["title"] == "dependabot alert 79021"
+        assert selection["item"]["target_id"] == "79021"
+
+    def test_round79_independent_answered_alert_origin_eligibility(
+        self, monkeypatch, tmp_path
+    ):
+        fetched, _ = self._fetch_alert(
+            monkeypatch,
+            tmp_path,
+            [{"id": 79031}],
+            "dependabot",
+            "dependabot/alerts",
+        )
+        assert fetched[0]["id"] == 79031
+        origin_key = auto_mode.alert_item_key(fetched[0])
+        assert origin_key == "security:alert:dependabot:79031"
+        pr = {
+            "number": 7919,
+            "title": "r79indtok alert origin PR",
+            "author": "michael-wojcik",
+            "headRefOid": "h" * 40,
+            "baseRefName": "main",
+        }
+        tip = "b" * 40
+        gate = self._gate(
+            pr=7919,
+            head_sha="h" * 40,
+            base_sha=tip,
+            policy_sha=self._LIVE_POLICY_SHA,
+            decision="deny",
+        )
+        ledger = [
+            {
+                "v": 1,
+                "event": "job",
+                "at": T0,
+                "job_id": "r79ind-job-origin",
+                "run_id": "r79indrun",
+                "item_key": origin_key,
+                "motion": "security",
+                "title": "r79indtok origin job",
+                "opens_pr": False,
+                "stage": "reviewed",
+                "branch": None,
+                "worktree": None,
+                "plan_path": None,
+                "pr": 7919,
+                "head_sha": "h" * 40,
+                "base_sha": tip,
+                "review_doc": None,
+            },
+            {
+                "v": 1,
+                "event": "job-end",
+                "at": T0,
+                "job_id": "r79ind-job-origin",
+                "outcome": "merge-ready",
+                "why": None,
+            },
+            gate,
+            {
+                "v": 1,
+                "event": "park",
+                "at": T1,
+                "item_key": origin_key,
+                "needs": "owner",
+                "tried": "r79ind tried",
+                "recommendation": "r79ind rec",
+            },
+            {
+                "v": 1,
+                "event": "answer",
+                "at": T1,
+                "item_key": origin_key,
+                "text": "proceed",
+            },
+        ]
+        effective = _policy(
+            motions=["security", "backlog", "stack"],
+            security_source="alerts",
+        )
+
+        def select(alerts):
+            health = auto_mode.evaluate_main_health(
+                effective, self._LIVE_POLICY_SHA, tip, [], ledger
+            )
+            return auto_mode.select_next(
+                effective,
+                health,
+                tip,
+                [],
+                [pr],
+                alerts,
+                {7919: ["src/a.py"]},
+                ledger,
+                policy_sha=self._LIVE_POLICY_SHA,
+                default_branch="main",
+            )
+
+        eligible = select(fetched)
+        assert eligible["action"] == "none", eligible
+        assert eligible["reason"] == "nothing_actionable", eligible
+        ineligible = select([])
+        assert ineligible["action"] == "start", ineligible
+        assert ineligible["item"]["item_key"] == "pr:7919", ineligible
+
+    def test_round79_independent_number_bearing_alert_uses_number(
+        self, monkeypatch, tmp_path
+    ):
+        fetched, _ = self._fetch_alert(
+            monkeypatch,
+            tmp_path,
+            [
+                {
+                    "id": 79041,
+                    "number": 42,
+                    "security_advisory": {"summary": "r79indtok number alert"},
+                }
+            ],
+            "dependabot",
+            "dependabot/alerts",
+        )
+        assert fetched == [
+            {
+                "id": 79041,
+                "source": "dependabot",
+                "number": 42,
+                "title": "r79indtok number alert",
+            }
+        ]
+        assert auto_mode.alert_item_key(fetched[0]) == (
+            "security:alert:dependabot:42"
+        )
+        effective = _policy(motions=["security"], security_source="alerts")
+        health = auto_mode.evaluate_main_health(
+            effective, self._LIVE_POLICY_SHA, "c" * 40, [], []
+        )
+        selection = auto_mode.select_next(
+            effective,
+            health,
+            "c" * 40,
+            [],
+            [],
+            fetched,
+            {},
+            [],
+            policy_sha=self._LIVE_POLICY_SHA,
+            default_branch="main",
+        )
+        assert selection["action"] == "start", selection
+        assert selection["item"]["item_key"] == "security:alert:dependabot:42"
+        assert selection["item"]["target_id"] == "42"
+
+    @pytest.mark.parametrize(
+        "alert",
+        [
+            {"source": "dependabot", "id": "79051"},
+            {"source": "dependabot", "number": "79052"},
+            {"source": "dependabot", "id": True},
+            {"source": "dependabot", "number": True},
+            {"source": "dependabot", "id": False},
+            {"source": "dependabot", "number": False},
+            {"source": "dependabot", "id": 0},
+            {"source": "dependabot", "number": 0},
+            {"source": "dependabot", "id": -79053},
+            {"source": "dependabot", "number": -79054},
+            {"source": "dependabot", "id": 79055.5},
+            {"source": "dependabot", "number": 79056.5},
+            {"source": "dependabot", "id": [79057]},
+            {"source": "dependabot", "number": {"n": 79058}},
+        ],
+    )
+    def test_round79_independent_alert_item_key_rejects_invalid(self, alert):
+        assert auto_mode.alert_item_key(alert) is None
+
+    def test_round79_independent_alert_item_key_valid_int_controls(self):
+        assert auto_mode.alert_item_key(
+            {"source": "dependabot", "id": 79061}
+        ) == "security:alert:dependabot:79061"
+        assert auto_mode.alert_item_key(
+            {"source": "code-scanning", "number": 79062}
+        ) == "security:alert:code-scanning:79062"
+
+    @pytest.mark.parametrize(
+        "entry",
+        [
+            {"number": True},
+            {"number": False},
+            {"number": 0},
+            {"number": -79071},
+            {"number": "79072"},
+            {"number": 79073.5},
+            {"number": [79074]},
+            {"number": {"n": 79075}},
+            {"id": True},
+            {"id": False},
+            {"id": 0},
+            {"id": -79076},
+            {"id": "79077"},
+            {"id": 79078.5},
+            {"id": [79079]},
+            {"id": {"n": 79080}},
+            {"id": 79081, "number": "79082"},
+            {"id": "79083", "number": 79084},
+        ],
+    )
+    def test_round79_independent_fetch_rejects_malformed_identifier(
+        self, monkeypatch, tmp_path, entry
+    ):
+        with pytest.raises(auto_mode.FactError) as excinfo:
+            self._fetch_alert(
+                monkeypatch,
+                tmp_path,
+                [entry],
+                "dependabot",
+                "dependabot/alerts",
+            )
+        assert excinfo.value.code == "security_source_unreadable"
+        assert "non-integer id/number" in excinfo.value.detail
