@@ -916,50 +916,142 @@ def _is_test_path(path: str) -> bool:
 _RUST_TEST_ATTR_WORD_RE = re.compile(r"\btest\b")
 
 
+def _scan_rust_attribute(lines, start_line, start_col, after_open):
+    """Return (code_text, end_line, end_col) for one balanced attribute.
+
+    Quoted strings keep their contents so `test` in an attribute value still
+    counts; comment text is dropped. Returns None when the attribute never
+    reaches a depth-balanced `]` outside a string.
+    """
+    code_chars = list(lines[start_line][start_col:after_open])
+    stack_depth = 1
+    block_depth = 0
+    in_string = False
+    line_index = start_line
+    pos = after_open
+    while line_index < len(lines):
+        line = lines[line_index]
+        while pos < len(line):
+            if block_depth:
+                if line.startswith("/*", pos):
+                    block_depth += 1
+                    pos += 2
+                elif line.startswith("*/", pos):
+                    block_depth -= 1
+                    pos += 2
+                else:
+                    pos += 1
+                continue
+            if in_string:
+                ch = line[pos]
+                code_chars.append(ch)
+                if ch == "\\" and pos + 1 < len(line):
+                    code_chars.append(line[pos + 1])
+                    pos += 2
+                    continue
+                if ch == '"':
+                    in_string = False
+                pos += 1
+                continue
+            if line.startswith("//", pos):
+                pos = len(line)
+                break
+            if line.startswith("/*", pos):
+                block_depth = 1
+                pos += 2
+                continue
+            ch = line[pos]
+            if ch == '"':
+                in_string = True
+                code_chars.append(ch)
+                pos += 1
+            elif ch in "([{":
+                stack_depth += 1
+                code_chars.append(ch)
+                pos += 1
+            elif ch in ")]}":
+                if ch == "]" and stack_depth == 1:
+                    code_chars.append(ch)
+                    return "".join(code_chars), line_index, pos + 1
+                if stack_depth > 1:
+                    stack_depth -= 1
+                code_chars.append(ch)
+                pos += 1
+            else:
+                code_chars.append(ch)
+                pos += 1
+        line_index += 1
+        if line_index < len(lines):
+            code_chars.append("\n")
+        pos = 0
+    return None
+
+
 def _has_rust_test_marker(lines) -> bool:
     """True when diff lines carry a Rust test attribute marker.
 
-    Matches outer (`#[...]`) and inner (`#![...]`) attributes, including
-    attributes whose text spans consecutive lines through the closing `]`.
+    Scans outer (`#[...]`) and inner (`#![...]`) attributes quote- and
+    bracket-depth-aware: comments and quoted strings outside attributes are
+    skipped, nested brackets and escapes do not close early, multi-line
+    attributes accumulate through the balanced close, and an unclosed
+    fragment neither counts as a marker nor absorbs later lines.
     """
-    stripped_lines = [
-        line.strip() for line in lines if isinstance(line, str)
-    ]
-    index = 0
-    while index < len(stripped_lines):
-        line = stripped_lines[index]
+    stripped_lines = [line.strip() for line in lines if isinstance(line, str)]
+    line_index = 0
+    block_depth = 0
+    while line_index < len(stripped_lines):
+        line = stripped_lines[line_index]
         pos = 0
+        in_string = False
         while pos < len(line):
-            while pos < len(line) and line[pos].isspace():
-                pos += 1
-            inner = line.startswith("#![", pos)
-            if not inner and not line.startswith("#[", pos):
-                break
-            open_index = pos + (2 if inner else 1)
-            close_index = line.find("]", open_index + 1)
-            if close_index != -1:
-                if _RUST_TEST_ATTR_WORD_RE.search(
-                    line[pos : close_index + 1]
-                ):
-                    return True
-                pos = close_index + 1
+            if block_depth:
+                if line.startswith("/*", pos):
+                    block_depth += 1
+                    pos += 2
+                elif line.startswith("*/", pos):
+                    block_depth -= 1
+                    pos += 2
+                else:
+                    pos += 1
                 continue
-            parts = [line[pos:]]
-            cursor = index + 1
-            while cursor < len(stripped_lines):
-                candidate = stripped_lines[cursor]
-                candidate_close = candidate.find("]")
-                if candidate_close != -1:
-                    parts.append(candidate[: candidate_close + 1])
-                    cursor += 1
-                    break
-                parts.append(candidate)
-                cursor += 1
-            if _RUST_TEST_ATTR_WORD_RE.search("\n".join(parts)):
-                return True
-            index = cursor - 1
-            break
-        index += 1
+            if in_string:
+                if line[pos] == "\\":
+                    pos += 2
+                    continue
+                if line[pos] == '"':
+                    in_string = False
+                pos += 1
+                continue
+            if line.startswith("//", pos):
+                break
+            if line.startswith("/*", pos):
+                block_depth = 1
+                pos += 2
+                continue
+            if line[pos] == '"':
+                in_string = True
+                pos += 1
+                continue
+            inner = line.startswith("#![", pos)
+            outer = line.startswith("#[", pos)
+            if inner or outer:
+                after_open = pos + (3 if inner else 2)
+                found = _scan_rust_attribute(
+                    stripped_lines, line_index, pos, after_open
+                )
+                if found is not None:
+                    attr_text, end_line, end_col = found
+                    if _RUST_TEST_ATTR_WORD_RE.search(attr_text):
+                        return True
+                    line_index = end_line
+                    line = stripped_lines[line_index]
+                    pos = end_col
+                    in_string = False
+                    continue
+                pos += 1
+                continue
+            pos += 1
+        line_index += 1
     return False
 
 
@@ -1733,12 +1825,17 @@ def read_ledger(root: Path) -> list[dict]:
             os.close(fd)
 
 
-def _record_rows_with_lease(root: Path, token: str, rows, *, now: datetime | None = None) -> None:
-    now = now or utcnow()
+def _record_rows_with_lease(root: Path, token: str, rows) -> None:
     with _locked(root):
         state = _read_state_unlocked(root)
+        now = utcnow()
         _lease_guard(state, token, now)
+        at = iso_z(now)
         for row in rows:
+            if isinstance(row, dict):
+                row["at"] = at
+                if "recorded_at" in row:
+                    row["recorded_at"] = at
             _append_ledger_unlocked(root, row)
         _refresh_lease(state["lease"], now)
         _write_state_unlocked(root, state)
@@ -5012,17 +5109,27 @@ def _block_comment_remainder(stripped: str) -> str:
     block-comment segments are stripped repeatedly so a line with no
     remaining code is non-effective.
     """
-    while True:
-        if stripped.startswith("/*"):
-            close = stripped.find("*/", 2)
+    length = len(stripped)
+    index = 0
+    saw_close_prefix = False
+    while index < length:
+        if stripped.startswith("/*", index):
+            close = stripped.find("*/", index + 2)
             if close == -1:
                 return ""
-            stripped = stripped[close + 2 :].lstrip()
+            index = close + 2
+            while index < length and stripped[index].isspace():
+                index += 1
             continue
-        if stripped.startswith("*/"):
-            stripped = stripped[2:].strip()
+        if stripped.startswith("*/", index):
+            index += 2
+            while index < length and stripped[index].isspace():
+                index += 1
+            saw_close_prefix = True
             continue
-        return stripped
+        break
+    remainder = stripped[index:]
+    return remainder.rstrip() if saw_close_prefix else remainder
 
 
 def _is_effective_line(line: str) -> bool:
@@ -13196,11 +13303,21 @@ _INLINE_DEP_HANDLED_KEYS = frozenset(
 
 def _inline_constraint_scalar(value) -> str:
     if isinstance(value, str):
-        return re.sub(r"\s+", " ", value.strip())
+        return json.dumps(re.sub(r"\s+", " ", value.strip()))
+    if isinstance(value, list):
+        try:
+            ordered = sorted(value)
+        except TypeError:
+            ordered = sorted(value, key=repr)
+        return json.dumps(ordered)
     try:
         return json.dumps(value, sort_keys=True, separators=(",", ":"))
     except (TypeError, ValueError):
         return repr(value)
+
+
+def _constraint_token(field: str, value) -> str:
+    return f"{field}={_inline_constraint_scalar(value)}"
 
 
 def _inline_constraint_tokens(spec: dict) -> list[str]:
@@ -13208,14 +13325,7 @@ def _inline_constraint_tokens(spec: dict) -> list[str]:
     for field in sorted(spec):
         if field not in _INLINE_DEP_KEYS or field in _INLINE_DEP_HANDLED_KEYS:
             continue
-        value = spec[field]
-        if field == "extras" and isinstance(value, list):
-            rendered = ",".join(
-                sorted(_inline_constraint_scalar(item) for item in value)
-            )
-        else:
-            rendered = _inline_constraint_scalar(value)
-        tokens.append(rendered)
+        tokens.append(_constraint_token(field, spec[field]))
     return tokens
 
 
@@ -13899,13 +14009,30 @@ _PIPFILE_SOURCE_KEYS = (
     "resolved",
     "index",
 )
+_PIPFILE_INLINE_CONSTRAINT_KEYS = ("extras", "markers")
+_PIPFILE_ALLOWED_KEYS = frozenset(
+    {"version", "extras", "markers", *_PIPFILE_SOURCE_KEYS}
+)
+_PIPFILE_LOCK_ALLOWED_KEYS = frozenset(
+    {"version", "hashes", "extras", "markers", *_PIPFILE_SOURCE_KEYS}
+)
 
 
-def _pipfile_source(spec):
+def _pipfile_constraint_tokens(spec: dict) -> list[str]:
+    return [
+        _constraint_token(field, spec[field])
+        for field in _PIPFILE_INLINE_CONSTRAINT_KEYS
+        if field in spec
+    ]
+
+
+def _pipfile_source(spec, accepted_keys=_PIPFILE_ALLOWED_KEYS):
     if not isinstance(spec, dict):
         return None, False
     fields = {}
     bad = False
+    if any(key not in accepted_keys for key in spec):
+        bad = True
     for key in _PIPFILE_SOURCE_KEYS:
         if key not in spec:
             continue
@@ -14009,9 +14136,11 @@ def _parse_pipfile_lock_content(text: str):
                 bad = True
                 continue
             key = _python_dist_name(name)
-            source, source_bad = _pipfile_source(spec)
+            source, source_bad = _pipfile_source(spec, _PIPFILE_LOCK_ALLOWED_KEYS)
             if source_bad:
                 bad = True
+            for token in _pipfile_constraint_tokens(spec):
+                pairs.record_marker(key, token)
             hashes = []
             if "hashes" in spec:
                 raw_hashes = spec.get("hashes")
@@ -14086,9 +14215,11 @@ def _parse_pipfile_content(text: str):
                 if source_table:
                     pairs.record_source(key, parsed, source_table)
             elif isinstance(spec, dict):
-                source, source_bad = _pipfile_source(spec)
+                source, source_bad = _pipfile_source(spec, _PIPFILE_ALLOWED_KEYS)
                 if source_bad:
                     bad = True
+                for token in _pipfile_constraint_tokens(spec):
+                    pairs.record_marker(key, token)
                 if "version" in spec:
                     raw = spec.get("version")
                     if not isinstance(raw, str):
@@ -15030,8 +15161,8 @@ def cmd_policy(ctx: Context, args):
 def cmd_begin(ctx: Context, args):
     policy = ctx.policy()
     root = ctx.state_root()
-    now = utcnow()
     holder = _current_holder(ctx.repo)
+    now = utcnow()
     dry = bool(getattr(args, "dry_run", False))
     if dry:
         state = _read_state_readonly(root)
@@ -15059,6 +15190,7 @@ def cmd_begin(ctx: Context, args):
         }, 0
     with _locked(root):
         state = _read_state_unlocked(root)
+        now = utcnow()
         lease = state.get("lease")
         if lease is not None and lease_is_live(lease, now):
             raise DenyError(
@@ -16008,7 +16140,6 @@ def cmd_gate(ctx: Context, args):
         diff_facts,
         author_login,
     )
-    now = utcnow()
     row = {
         "v": 1,
         "event": "gate",
@@ -16018,9 +16149,8 @@ def cmd_gate(ctx: Context, args):
         "policy_sha": policy["policy_sha"],
         "decision": decision["decision"],
         "reasons": decision["reasons"],
-        "at": iso_z(now),
     }
-    _record_rows_with_lease(root, args.token, [row], now=now)
+    _record_rows_with_lease(root, args.token, [row])
     payload = {
         "decision": decision["decision"],
         "reasons": decision["reasons"],

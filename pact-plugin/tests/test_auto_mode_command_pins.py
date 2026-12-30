@@ -5393,8 +5393,8 @@ class TestRound80ChangelogPins:
 
 
 ROUND81_README_CLASSES_LITERAL = "(built-in boundary classes such as `secrets`, `data_deletion_or_migration`, `permissions` and `billing`, plus policy `judges`, `ci_scripts_instructions`, `releases` and `policy_extra`)"
-ROUND81_TEST_PATH_CHANGELOG_CLAIM = "Round 81 A adds C# `*Test.cs`/`*Tests.cs` and PHP `*Test.php` to the test-path predicate with case-sensitive suffixes like the Java suffixes, and evaluates a `.rs` file for `fewer_tests` when its diff carries a Rust test attribute marker (an outer `#[...]` or inner `#![...]` attribute whose text contains the word `test`, including multiple attributes on one line and an attribute spanning lines through its closing `]`, for example `#[test]`, `#[tokio::test]` or `#[cfg(test)]`); a `.rs` path that is not already a test path and whose diff has no such marker stays outside `fewer_tests` (a `.rs` path matching the test-path predicate, for example under `tests/`, is still evaluated regardless of a marker)."
-ROUND81_MAJOR_UPDATES_CHANGELOG_CLAIM = "Round 81 A flags `major_updates` when a new-only manifest dependency carries a non-registry source (git, file, direct URL, path, workspace or alias), while new plain registry dependencies stay clean and lockfile kinds are excluded; requirements and pyproject PEP 508 environment markers (whitespace-normalized) and Poetry inline dependency-table constraint tokens for accepted non-source inline keys \u2014 `markers`, `python`, `platform`, `extras` (sorted, comma-joined) and other accepted non-source keys, normalized \u2014 are recorded per dependency and compared for shared dependency names so any change flags `major_updates`, and package.json top-level `os`/`cpu` platform constraints are recorded and compared so any change flags `major_updates`, with malformed `os`/`cpu` values (not a list of non-empty strings) failing closed as `unclassified`."
+ROUND81_TEST_PATH_CHANGELOG_CLAIM = "Round 81 A adds C# `*Test.cs`/`*Tests.cs` and PHP `*Test.php` to the test-path predicate with case-sensitive suffixes like the Java suffixes, and evaluates a `.rs` file for `fewer_tests` when its diff carries a Rust test attribute marker (a quote- and bracket-depth-aware scan finds an outer `#[...]` or inner `#![...]` attribute at any position on an added or deleted line, skipping `//` and `/* ... */` comments and string literals outside attributes while keeping quoted attribute text and tracking escapes, and tracks bracket depth for `(`, `[` and `{` so `]` closes the attribute only at depth 0 outside a string; after a closing `]` it keeps scanning the line for further attributes, including a trailing attribute on a multi-line attribute's closing line, accumulates a multi-line attribute across consecutive diff lines through its balanced close, and treats an unclosed attribute fragment as no marker without absorbing later lines; the attribute matches when its text contains the word `test`, for example `#[test]`, `#[tokio::test]` or `#[cfg(test)]`); a `.rs` path that is not already a test path and whose diff has no such marker stays outside `fewer_tests` (a `.rs` path matching the test-path predicate, for example under `tests/`, is still evaluated regardless of a marker)."
+ROUND81_MAJOR_UPDATES_CHANGELOG_CLAIM = "Round 81 A flags `major_updates` when a new-only manifest dependency carries a non-registry source (git, file, direct URL, path, workspace or alias), while new plain registry dependencies stay clean and lockfile kinds are excluded; requirements and pyproject PEP 508 environment markers (whitespace-normalized) and Poetry inline dependency-table constraint tokens for accepted non-source inline keys \u2014 `markers`, `python`, `platform`, `extras` and other accepted non-source keys, recorded per dependency as field-named, type-distinguishing tokens (`<field>=<rendered>` with the TOML field spelling; strings whitespace-collapsed then JSON-quoted, booleans `true`/`false`, list values sorted JSON arrays, numbers and objects compact sorted-key JSON) \u2014 are recorded per dependency and compared for shared dependency names so any change flags `major_updates`; Pipfile and Pipfile.lock inline dependency specs validate inline keys against their accepted sets (Pipfile.lock also accepts `hashes`), record `markers` and `extras` as field-named typed tokens compared for shared dependency names so any change flags `major_updates`, fail closed as `unclassified` on unknown inline keys, and keep `hashes` governed by version equality (a hash change on a version bump stays clean); package.json top-level `os`/`cpu` platform constraints are recorded and compared so any change flags `major_updates`, with malformed `os`/`cpu` values (not a list of non-empty strings) failing closed as `unclassified`."
 ROUND81_INCLUDE_LINES_CHANGELOG_CLAIM = "include lines (`-r`/`-c`/`--requirement`/`--constraint`) are not option tokens, and a requirements file carrying one classifies `unclassified` on any edit (fail-closed);"
 ROUND81_CHANGELOG_LINES = (
     (
@@ -5466,3 +5466,161 @@ class TestRound81ChangelogPins:
         ):
             text = path.read_text(encoding="utf-8")
             assert text.count(ROUND81_README_CLASSES_LITERAL) == 1, label
+
+
+ROUND83_PROPOSAL_PLACEHOLDER = "<the new item to propose, literally>"
+ROUND83_SELECT_PROPOSAL_HEREDOC_OPEN = (
+    'select --proposal="$(cat <<\'PACT_AUTO_MODE_TEXT_EOF\''
+)
+ROUND83_SELECT_PROPOSAL_BLOCK = (
+    'python3 "{plugin_root}/scripts/auto_mode.py" '
+    f"{ROUND83_SELECT_PROPOSAL_HEREDOC_OPEN}\n"
+    f"{ROUND83_PROPOSAL_PLACEHOLDER}\n"
+    "PACT_AUTO_MODE_TEXT_EOF\n"
+    ')"'
+)
+ROUND83_ORCHESTRATOR_TEXT_EXAMPLE_BLOCK = (
+    "```\n"
+    f"{ORCHESTRATOR_TEXT_HEREDOC_BLOCK}\n"
+    "\n"
+    f"{ROUND83_SELECT_PROPOSAL_BLOCK}\n"
+    "```"
+)
+ROUND83_SELECT_PROPOSAL_LINES = (
+    ROUND83_SELECT_PROPOSAL_HEREDOC_OPEN,
+    ROUND83_PROPOSAL_PLACEHOLDER,
+    "PACT_AUTO_MODE_TEXT_EOF",
+    ')"',
+)
+
+
+def _round83_command_violations(text: str) -> list[str]:
+    problems: list[str] = []
+    example_block = ROUND83_ORCHESTRATOR_TEXT_EXAMPLE_BLOCK
+    if text.count(example_block) != 1:
+        problems.append(
+            "R83 step-3 example fenced block (park block, blank line, "
+            "select --proposal heredoc, closing fence) count is not 1: "
+            f"{text.count(example_block)}"
+        )
+    if text.count(ORCHESTRATOR_TEXT_HEREDOC_BLOCK) != 1:
+        problems.append(
+            "R83 park heredoc block count is not 1: "
+            f"{text.count(ORCHESTRATOR_TEXT_HEREDOC_BLOCK)}"
+        )
+    if text.count(ROUND83_SELECT_PROPOSAL_BLOCK) != 1:
+        problems.append(
+            "R83 select --proposal heredoc block count is not 1: "
+            f"{text.count(ROUND83_SELECT_PROPOSAL_BLOCK)}"
+        )
+    if text.count(ROUND83_SELECT_PROPOSAL_HEREDOC_OPEN) != 1:
+        problems.append(
+            "R83 select --proposal heredoc open count is not 1: "
+            f"{text.count(ROUND83_SELECT_PROPOSAL_HEREDOC_OPEN)}"
+        )
+    if text.count(ROUND83_PROPOSAL_PLACEHOLDER) != 1:
+        problems.append(
+            "R83 proposal placeholder count is not 1: "
+            f"{text.count(ROUND83_PROPOSAL_PLACEHOLDER)}"
+        )
+    if text.count('--tried="$(cat <<\'PACT_AUTO_MODE_TEXT_EOF\'') != 1:
+        problems.append("R83 park --tried heredoc example count is not 1")
+    if text.count('--recommendation="$(cat <<\'PACT_AUTO_MODE_TEXT_EOF\'') != 1:
+        problems.append("R83 park --recommendation heredoc example count is not 1")
+    if example_block not in _numbered_step(text, 3):
+        problems.append("R83 example fenced block is not inside step 3")
+    return problems
+
+
+class TestRound83CommandPins:
+    def test_round83_orchestrator_text_example_block_is_pinned(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        assert _round83_command_violations(text) == []
+
+    @pytest.mark.parametrize("line", ROUND83_SELECT_PROPOSAL_LINES)
+    def test_deleting_select_proposal_example_line_reds(self, line):
+        text = COMMAND.read_text(encoding="utf-8")
+        assert ROUND83_SELECT_PROPOSAL_BLOCK in text
+        mutated_block = ROUND83_SELECT_PROPOSAL_BLOCK.replace(line, "", 1)
+        assert mutated_block != ROUND83_SELECT_PROPOSAL_BLOCK
+        mutated = text.replace(
+            ROUND83_SELECT_PROPOSAL_BLOCK, mutated_block, 1
+        )
+        assert mutated != text
+        assert any(
+            "R83" in problem for problem in _round83_command_violations(mutated)
+        ), line
+
+    def test_deleting_select_proposal_block_reds(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace(ROUND83_SELECT_PROPOSAL_BLOCK, "", 1)
+        assert mutated != text
+        problems = _round83_command_violations(mutated)
+        assert any("step-3 example fenced block" in p for p in problems)
+        assert any("select --proposal heredoc block count is not 1" in p for p in problems)
+
+    def test_deleting_blank_line_before_select_proposal_reds(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        joined = (
+            ORCHESTRATOR_TEXT_HEREDOC_BLOCK + "\n" + ROUND83_SELECT_PROPOSAL_BLOCK
+        )
+        spaced = (
+            ORCHESTRATOR_TEXT_HEREDOC_BLOCK
+            + "\n\n"
+            + ROUND83_SELECT_PROPOSAL_BLOCK
+        )
+        assert spaced in text
+        mutated = text.replace(spaced, joined, 1)
+        assert mutated != text
+        assert any(
+            "step-3 example fenced block" in p
+            for p in _round83_command_violations(mutated)
+        )
+
+    def test_adding_blank_line_between_select_close_and_fence_reds(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        closed = ROUND83_SELECT_PROPOSAL_BLOCK + "\n```"
+        assert closed in text
+        mutated = text.replace(
+            closed, ROUND83_SELECT_PROPOSAL_BLOCK + "\n\n```", 1
+        )
+        assert mutated != text
+        assert any(
+            "step-3 example fenced block" in p
+            for p in _round83_command_violations(mutated)
+        )
+
+    def test_duplicating_select_proposal_block_reds(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace(
+            ROUND83_SELECT_PROPOSAL_BLOCK,
+            ROUND83_SELECT_PROPOSAL_BLOCK + "\n" + ROUND83_SELECT_PROPOSAL_BLOCK,
+            1,
+        )
+        assert mutated != text
+        problems = _round83_command_violations(mutated)
+        assert any(
+            "select --proposal heredoc block count is not 1" in p
+            for p in problems
+        )
+
+    def test_duplicating_proposal_placeholder_reds(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text + f"\n{ROUND83_PROPOSAL_PLACEHOLDER}\n"
+        assert mutated != text
+        assert any(
+            "proposal placeholder count is not 1" in p
+            for p in _round83_command_violations(mutated)
+        )
+
+    def test_deleting_park_block_reds(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace(ORCHESTRATOR_TEXT_HEREDOC_BLOCK, "", 1)
+        assert mutated != text
+        problems = _round83_command_violations(mutated)
+        assert any("park heredoc block count is not 1" in p for p in problems)
+        assert any("park --tried heredoc example count is not 1" in p for p in problems)
+        assert any(
+            "park --recommendation heredoc example count is not 1" in p
+            for p in problems
+        )

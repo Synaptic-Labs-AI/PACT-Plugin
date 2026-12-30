@@ -52960,10 +52960,10 @@ class TestRound82Remediation:
         pairs, bad = auto_mode._parse_toml_content(text)
         assert bad is False
         assert pairs.markers["requests"] == {
-            "security,socks",
-            "python_version >= '3.10'",
-            "^3.10",
-            "true",
+            'extras=["security", "socks"]',
+            "markers=\"python_version >= '3.10'\"",
+            'python="^3.10"',
+            "allow-prereleases=true",
         }
 
     def test_round82_poetry_inline_version_bump_same_constraints_clean(self):
@@ -53589,10 +53589,10 @@ class TestRound82Independent:
         pairs, bad = auto_mode._parse_toml_content(text)
         assert bad is False
         assert pairs.markers["httpx"] == {
-            "brotli,http2",
-            "python_version < '3.12'",
-            ">=3.9,<4.0",
-            "true",
+            "allow-prereleases=true",
+            'extras=["brotli", "http2"]',
+            'markers="python_version < \'3.12\'"',
+            'python=">=3.9,<4.0"',
         }
 
     def test_round82_ind_pep621_marker_list_behavior_unchanged(self):
@@ -53850,3 +53850,1241 @@ class TestRound82Independent:
             ],
         )
         assert "fewer_tests" in self._classify(facts)
+
+
+class TestRound83Remediation:
+    _content_facts = staticmethod(_content_facts)
+    TOKEN = "r83tok"
+    HEAD = "a" * 40
+    BASE = "b" * 40
+    POLICY_SHA = "p" * 40
+
+    class _Ctx:
+        def __init__(self, root, policy_fn=None):
+            self._root = root
+            self._policy_fn = policy_fn
+            self.repo = Path(".")
+
+        def state_root(self):
+            return self._root
+
+        def policy(self):
+            if self._policy_fn is not None:
+                return self._policy_fn()
+            return {
+                "effective": _policy(),
+                "policy_sha": "p" * 40,
+                "policy_tip": "t" * 40,
+                "source": "test",
+            }
+
+        def repo_info(self):
+            return {"owner": "owner", "repo": "repo", "default_branch": "main"}
+
+    def _classify(self, facts):
+        return auto_mode.classify_boundary(facts, _policy())
+
+    def _line_facts(self, path, added, deleted, *, status="M"):
+        return _facts(
+            files=[
+                _file(
+                    path,
+                    status=status,
+                    old_mode="100644",
+                    new_mode="000000" if status == "D" else "100644",
+                )
+            ],
+            paths=[path],
+            numstat={
+                path: {
+                    "added": len(added),
+                    "deleted": len(deleted),
+                    "binary": False,
+                }
+            },
+            added_lines={path: list(added)},
+            deleted_lines={path: list(deleted)},
+        )
+
+    def _args(self, *argv):
+        return auto_mode.build_parser().parse_args(list(argv))
+
+    def _state(self, base, name="state"):
+        root = base / name
+        t0 = datetime(2026, 1, 1, 0, 0, 0, tzinfo=timezone.utc)
+        with auto_mode._locked(root):
+            auto_mode._write_state_unlocked(
+                root,
+                {
+                    "schema_version": 1,
+                    "lease": {
+                        "token": self.TOKEN,
+                        "run_id": "r83run",
+                        "holder": "r83-holder",
+                        "started_at": auto_mode.iso_z(t0),
+                        "updated_at": auto_mode.iso_z(t0),
+                        "expires_at": auto_mode.iso_z(t0 + auto_mode.LEASE_TTL),
+                    },
+                },
+            )
+        return root, t0
+
+    def _advancing_lock(self, monkeypatch, clock, advance):
+        real_locked = auto_mode._locked
+
+        def fake_locked(root):
+            inner = real_locked(root)
+
+            class _Advancing:
+                def __enter__(self):
+                    entered = inner.__enter__()
+                    clock[0] += advance
+                    return entered
+
+                def __exit__(self, exc_type, exc, tb):
+                    return inner.__exit__(exc_type, exc, tb)
+
+            return _Advancing()
+
+        monkeypatch.setattr(auto_mode, "_locked", fake_locked)
+
+    def _poetry(self, fields):
+        return f"[tool.poetry.dependencies]\nrequests = {{ {fields} }}\n"
+
+    def _pipfile(self, spec):
+        return f"[packages]\nfoo = {spec}\n"
+
+    def _pipfile_lock(self, spec):
+        return json.dumps({"default": {"foo": spec}, "develop": {}})
+
+    # --- R83-1: Poetry inline constraint field identity and types ---
+
+    @pytest.mark.parametrize(
+        "old_fields,new_fields",
+        [
+            ("optional = true", "allow-prereleases = true"),
+            (
+                "allow-prereleases = true, optional = false",
+                "allow-prereleases = false, optional = true",
+            ),
+            ("optional = true", 'optional = "true"'),
+            (
+                "allow-prereleases = true, optional = true",
+                "allow-prereleases = true",
+            ),
+            ('markers = "true"', "optional = true"),
+            ('markers = "linux"', 'platform = "linux"'),
+            ('extras = ["a", "b"]', 'extras = "a,b"'),
+            ('extras = ["a,b"]', 'extras = ["a", "b"]'),
+            ("markers = 123", 'markers = "123"'),
+            ('python = ["a", "b"]', "python = '[\"a\",\"b\"]'"),
+        ],
+    )
+    def test_round83_poetry_inline_field_identity_collisions(
+        self, old_fields, new_fields
+    ):
+        old = self._poetry('version = "^1.0", ' + old_fields)
+        new = self._poetry('version = "^1.0", ' + new_fields)
+        for left, right in ((old, new), (new, old)):
+            classes = self._classify(
+                self._content_facts("services/api/pyproject.toml", left, right)
+            )
+            assert "major_updates" in classes, (old_fields, new_fields)
+            assert "unclassified" not in classes, (old_fields, new_fields)
+
+    def test_round83_poetry_inline_token_serialization_types(self):
+        tokens = auto_mode._inline_constraint_tokens(
+            {
+                "allow-prereleases": "true",
+                "extras": ["b", "a"],
+                "markers": 123,
+                "optional": True,
+                "python": {"b": 1, "a": 2},
+            }
+        )
+        assert tokens == [
+            'allow-prereleases="true"',
+            'extras=["a", "b"]',
+            "markers=123",
+            "optional=true",
+            'python={"a":2,"b":1}',
+        ]
+
+    def test_round83_poetry_inline_unchanged_values_clean(self):
+        old = self._poetry(
+            'version = "^1.0", extras = ["b", "a"], '
+            'markers = "python_version >= \'3.10\'", optional = true'
+        )
+        new = self._poetry(
+            'version = "^1.1", extras = ["a", "b"], '
+            'markers = "  python_version   >=   \'3.10\'  ", optional = true'
+        )
+        assert (
+            self._classify(
+                self._content_facts("services/api/pyproject.toml", old, new)
+            )
+            == []
+        )
+
+    # --- R83-2: quote/bracket-depth-aware Rust marker scanner ---
+
+    def test_round83_rust_marker_quoted_nested_and_continuation_forms(self):
+        for lines in (
+            ['#[doc = "array [1] test"]'],
+            ["#[foo([a], test)]"],
+            ["#[foo(", "  [a],", "  test", ")]"],
+            ["#[ignore]] #[test]"],
+            ["#[cfg_attr(", "    ignore", ")] #[test]"],
+            ["#![cfg(test)]"],
+            ["#![cfg(", "    test", ")]"],
+            ["#[cfg_attr(", "    test,", "    ignore", ")]"],
+            ["#[tokio::test(", '    flavor = "multi_thread"', ")]"],
+            ['#[doc = "escaped \\"] test"]'],
+            ["#[ignore] #[test]"],
+            ["#[cfg_attr(", "    ignore", "#[test]"],
+        ):
+            assert auto_mode._has_rust_test_marker(lines) is True, lines
+        for lines in (
+            ["#[cfg_attr(", "    ignore", "fn test() {}"],
+            ["// #[test]"],
+            ["/* #[test] */"],
+            ["/*", " #[test]", "*/"],
+            ["#[ignore]"],
+            ["#[cfg(test_helper)]"],
+            ["#[rstest]"],
+            ["fn test_x() {}"],
+            ["let s = \"#[test]\";"],
+            ["#[ignore] fn test_x() {}"],
+        ):
+            assert auto_mode._has_rust_test_marker(lines) is False, lines
+
+    def test_round83_rust_quoted_array_marker_classifies_fewer_tests(self):
+        path = "src/widget.rs"
+        facts = self._line_facts(
+            path,
+            added=["fn helper() {}"],
+            deleted=[
+                '#[doc = "array [1] test"]',
+                "fn old_one() {}",
+                "fn old_two() {}",
+            ],
+        )
+        assert "fewer_tests" in self._classify(facts)
+
+    # --- R83-3: post-lock clock for helper rows and lease refresh ---
+
+    def test_round83_record_rows_with_lease_stamps_post_lock_clock(
+        self, tmp_path, monkeypatch
+    ):
+        root, t0 = self._state(tmp_path)
+        clock = [t0]
+        monkeypatch.setattr(auto_mode, "utcnow", lambda: clock[0])
+        advance = timedelta(seconds=120)
+        fresh = t0 + advance
+        self._advancing_lock(monkeypatch, clock, advance)
+        row = {
+            "v": 1,
+            "event": "receipt",
+            "recorded_at": auto_mode.iso_z(t0),
+            "at": auto_mode.iso_z(t0),
+        }
+        auto_mode._record_rows_with_lease(root, self.TOKEN, [row])
+        state = auto_mode._read_state_readonly(root)
+        assert state["lease"]["updated_at"] == auto_mode.iso_z(fresh)
+        assert state["lease"]["expires_at"] == auto_mode.iso_z(
+            fresh + auto_mode.LEASE_TTL
+        )
+        assert auto_mode.read_ledger(root) == [
+            {
+                "v": 1,
+                "event": "receipt",
+                "recorded_at": auto_mode.iso_z(fresh),
+                "at": auto_mode.iso_z(fresh),
+            }
+        ]
+
+    def test_round83_record_rows_with_lease_denies_expiry_after_lock_wait(
+        self, tmp_path, monkeypatch
+    ):
+        root, t0 = self._state(tmp_path)
+        clock = [t0]
+        monkeypatch.setattr(auto_mode, "utcnow", lambda: clock[0])
+        self._advancing_lock(
+            monkeypatch, clock, auto_mode.LEASE_TTL + timedelta(seconds=1)
+        )
+        row = {"v": 1, "event": "receipt", "at": auto_mode.iso_z(t0)}
+        with pytest.raises(auto_mode.DenyError) as excinfo:
+            auto_mode._record_rows_with_lease(root, self.TOKEN, [row])
+        assert excinfo.value.reasons == ["lease_lost"]
+        assert auto_mode.read_ledger(root) == []
+        state = auto_mode._read_state_readonly(root)
+        assert state["lease"]["updated_at"] == auto_mode.iso_z(t0)
+        assert state["lease"]["expires_at"] == auto_mode.iso_z(
+            t0 + auto_mode.LEASE_TTL
+        )
+
+    @pytest.mark.parametrize("name", ["job", "check", "review", "gate"])
+    def test_round83_caller_lock_wait_crossing_expiry_denies(
+        self, tmp_path, monkeypatch, name
+    ):
+        root, t0 = self._state(tmp_path, name=name)
+        clock = [t0]
+        monkeypatch.setattr(auto_mode, "utcnow", lambda: clock[0])
+        self._advancing_lock(
+            monkeypatch, clock, auto_mode.LEASE_TTL + timedelta(seconds=1)
+        )
+        monkeypatch.setattr(auto_mode, "_require_lease_readonly", lambda *a, **k: {})
+        if name == "job":
+            argv = [
+                "job",
+                "--token",
+                self.TOKEN,
+                "--item",
+                "issue:1",
+                "--motion",
+                "bugs",
+                "--title",
+                "t",
+            ]
+        elif name == "check":
+            argv = ["check", "--token", self.TOKEN, "--pr", "5"]
+        elif name == "review":
+            argv = [
+                "review",
+                "--token",
+                self.TOKEN,
+                "--pr",
+                "5",
+                "--verdict",
+                "merge-ready",
+                "--review-doc",
+                str(tmp_path / "review.md"),
+                "--head",
+                self.HEAD,
+                "--base",
+                self.BASE,
+            ]
+        else:
+            argv = ["gate", "--token", self.TOKEN, "--pr", "5"]
+        with pytest.raises(auto_mode.DenyError) as excinfo:
+            getattr(auto_mode, f"cmd_{name}")(
+                self._Ctx(root), self._args(*argv)
+            )
+        assert excinfo.value.reasons == ["lease_lost"]
+        assert auto_mode.read_ledger(root) == []
+        state = auto_mode._read_state_readonly(root)
+        assert state["lease"]["updated_at"] == auto_mode.iso_z(t0)
+        assert state["lease"]["expires_at"] == auto_mode.iso_z(
+            t0 + auto_mode.LEASE_TTL
+        )
+
+    def test_round83_worktree_refresh_lock_wait_expiry_denies(
+        self, tmp_path, monkeypatch
+    ):
+        root, t0 = self._state(tmp_path, name="worktree")
+        clock = [t0]
+        monkeypatch.setattr(auto_mode, "utcnow", lambda: clock[0])
+        self._advancing_lock(
+            monkeypatch, clock, auto_mode.LEASE_TTL + timedelta(seconds=1)
+        )
+
+        class _RepoCtx:
+            repo = Path(".")
+
+        with pytest.raises(auto_mode.DenyError) as excinfo:
+            auto_mode._run_checks_in_fresh_worktree(
+                _RepoCtx(),
+                self.HEAD,
+                [{"name": "only", "run": "true", "timeout_seconds": 1}],
+                self.BASE,
+                lease_root=root,
+                lease_token=self.TOKEN,
+            )
+        assert excinfo.value.reasons == ["lease_lost"]
+        assert auto_mode.read_ledger(root) == []
+        state = auto_mode._read_state_readonly(root)
+        assert state["lease"]["expires_at"] == auto_mode.iso_z(
+            t0 + auto_mode.LEASE_TTL
+        )
+
+    def test_round83_gate_row_timestamp_uses_post_lock_clock(
+        self, tmp_path, monkeypatch
+    ):
+        root, t0 = self._state(tmp_path, name="gate-success")
+        clock = [t0]
+        monkeypatch.setattr(auto_mode, "utcnow", lambda: clock[0])
+        advance = timedelta(seconds=120)
+        fresh = t0 + advance
+        self._advancing_lock(monkeypatch, clock, advance)
+        monkeypatch.setattr(auto_mode, "_require_lease_readonly", lambda *a, **k: {})
+        monkeypatch.setattr(
+            auto_mode,
+            "_gh_pr_view",
+            lambda *a, **k: {
+                "headRefOid": self.HEAD,
+                "baseRefName": "main",
+                "author": {"login": "michael-wojcik"},
+                "state": "OPEN",
+            },
+        )
+        monkeypatch.setattr(auto_mode, "_gh_base_tip", lambda *a, **k: self.BASE)
+        monkeypatch.setattr(auto_mode, "_ensure_commit_local", lambda *a, **k: None)
+        monkeypatch.setattr(auto_mode, "_merge_bases", lambda *a, **k: [self.BASE])
+        monkeypatch.setattr(
+            auto_mode, "_collect_diff_facts", lambda *a, **k: _facts()
+        )
+        monkeypatch.setattr(
+            auto_mode,
+            "gate_decision",
+            lambda *a, **k: {"decision": "allow", "reasons": []},
+        )
+        payload, rc = auto_mode.cmd_gate(
+            self._Ctx(root),
+            self._args("gate", "--token", self.TOKEN, "--pr", "5"),
+        )
+        assert rc == 0
+        rows = auto_mode.read_ledger(root)
+        gate_rows = [row for row in rows if row.get("event") == "gate"]
+        final = t0 + advance * 2
+        assert gate_rows[-1]["at"] == auto_mode.iso_z(final)
+        state = auto_mode._read_state_readonly(root)
+        assert state["lease"]["expires_at"] == auto_mode.iso_z(
+            final + auto_mode.LEASE_TTL
+        )
+
+    # --- R83-4: cmd_begin clock after holder lookup and under lock ---
+
+    def test_round83_begin_recomputes_now_after_holder_and_under_lock(
+        self, tmp_path, monkeypatch
+    ):
+        root, t0 = self._state(tmp_path, name="begin-lock")
+        clock = [t0]
+        monkeypatch.setattr(auto_mode, "utcnow", lambda: clock[0])
+        monkeypatch.setattr(
+            auto_mode, "_current_holder", lambda repo: "r83-holder"
+        )
+        advance = auto_mode.LEASE_TTL + timedelta(seconds=30)
+        fresh = t0 + advance
+        self._advancing_lock(monkeypatch, clock, advance)
+        payload, rc = auto_mode.cmd_begin(
+            self._Ctx(root), self._args("begin")
+        )
+        assert rc == 0
+        assert payload["started_at"] == auto_mode.iso_z(fresh)
+        assert payload["expires_at"] == auto_mode.iso_z(fresh + auto_mode.LEASE_TTL)
+        state = auto_mode._read_state_readonly(root)
+        assert state["lease"]["started_at"] == auto_mode.iso_z(fresh)
+        assert state["lease"]["expires_at"] == auto_mode.iso_z(
+            fresh + auto_mode.LEASE_TTL
+        )
+
+    def test_round83_begin_slow_holder_lookup_crossing_expiry_recovers(
+        self, tmp_path, monkeypatch
+    ):
+        root, t0 = self._state(tmp_path, name="begin-holder")
+        clock = [t0]
+        fresh = t0 + auto_mode.LEASE_TTL + timedelta(seconds=5)
+        monkeypatch.setattr(auto_mode, "utcnow", lambda: clock[0])
+
+        def slow_holder(repo):
+            clock[0] = fresh
+            return "r83-holder"
+
+        monkeypatch.setattr(auto_mode, "_current_holder", slow_holder)
+        payload, rc = auto_mode.cmd_begin(
+            self._Ctx(root), self._args("begin")
+        )
+        assert rc == 0
+        assert payload["started_at"] == auto_mode.iso_z(fresh)
+        assert payload["expires_at"] == auto_mode.iso_z(fresh + auto_mode.LEASE_TTL)
+        assert payload["reclaimed"] is True
+        assert payload["holder"] == "r83-holder"
+
+    def test_round83_begin_dry_run_slow_holder_uses_post_holder_time(
+        self, tmp_path, monkeypatch
+    ):
+        root, t0 = self._state(tmp_path, name="begin-dry")
+        clock = [t0]
+        fresh = t0 + auto_mode.LEASE_TTL + timedelta(seconds=5)
+        monkeypatch.setattr(auto_mode, "utcnow", lambda: clock[0])
+
+        def slow_holder(repo):
+            clock[0] = fresh
+            return "r83-holder"
+
+        monkeypatch.setattr(auto_mode, "_current_holder", slow_holder)
+        payload, rc = auto_mode.cmd_begin(
+            self._Ctx(root), self._args("begin", "--dry-run")
+        )
+        assert rc == 0
+        assert payload["would_acquire"] is True
+        assert payload["started_at"] == auto_mode.iso_z(fresh)
+        assert payload["expires_at"] == auto_mode.iso_z(fresh + auto_mode.LEASE_TTL)
+
+    @pytest.mark.parametrize("dry", [False, True])
+    def test_round83_begin_live_holder_still_denies(
+        self, tmp_path, monkeypatch, dry
+    ):
+        root, t0 = self._state(tmp_path, name=f"begin-live-{dry}")
+        clock = [t0]
+        monkeypatch.setattr(auto_mode, "utcnow", lambda: clock[0])
+        monkeypatch.setattr(
+            auto_mode, "_current_holder", lambda repo: "r83-holder"
+        )
+        argv = ["begin"] + (["--dry-run"] if dry else [])
+        with pytest.raises(auto_mode.DenyError) as excinfo:
+            auto_mode.cmd_begin(self._Ctx(root), self._args(*argv))
+        assert excinfo.value.reasons == ["lease_held"]
+
+    # --- R83-5: Pipfile and Pipfile.lock fail-closed constraints ---
+
+    def test_round83_pipfile_extras_and_markers_changes_major(self):
+        base = self._pipfile(
+            '{ version = "==1.2.3", extras = ["a", "b"], '
+            'markers = "python_version >= \'3.10\'" }'
+        )
+        reordered = self._pipfile(
+            '{ version = "==1.2.4", extras = ["b", "a"], '
+            'markers = "  python_version   >=   \'3.10\'  " }'
+        )
+        assert (
+            self._classify(self._content_facts("Pipfile", base, reordered))
+            == []
+        )
+        for changed in (
+            self._pipfile(
+                '{ version = "==1.2.3", extras = ["a", "c"], '
+                'markers = "python_version >= \'3.10\'" }'
+            ),
+            self._pipfile(
+                '{ version = "==1.2.3", extras = ["a", "b"], '
+                'markers = "python_version >= \'3.11\'" }'
+            ),
+        ):
+            for left, right in ((base, changed), (changed, base)):
+                classes = self._classify(
+                    self._content_facts("Pipfile", left, right)
+                )
+                assert "major_updates" in classes
+                assert "unclassified" not in classes
+
+    def test_round83_pipfile_lock_constraints_major_and_bump_clean(self):
+        base = self._pipfile_lock(
+            {
+                "version": "==1.0.0",
+                "hashes": ["sha256:AAA"],
+                "extras": ["a", "b"],
+                "markers": "python_version >= '3.10'",
+            }
+        )
+        reordered = self._pipfile_lock(
+            {
+                "version": "==1.0.1",
+                "hashes": ["sha256:DDD"],
+                "extras": ["b", "a"],
+                "markers": "  python_version   >=   '3.10'  ",
+            }
+        )
+        assert (
+            self._classify(
+                self._content_facts("Pipfile.lock", base, reordered)
+            )
+            == []
+        )
+        for changed in (
+            self._pipfile_lock(
+                {
+                    "version": "==1.0.0",
+                    "hashes": ["sha256:AAA"],
+                    "extras": ["a", "c"],
+                    "markers": "python_version >= '3.10'",
+                }
+            ),
+            self._pipfile_lock(
+                {
+                    "version": "==1.0.0",
+                    "hashes": ["sha256:AAA"],
+                    "extras": ["a", "b"],
+                    "markers": "python_version >= '3.11'",
+                }
+            ),
+        ):
+            for left, right in ((base, changed), (changed, base)):
+                classes = self._classify(
+                    self._content_facts("Pipfile.lock", left, right)
+                )
+                assert "major_updates" in classes
+                assert "unclassified" not in classes
+
+    def test_round83_pipfile_constraint_tokens_recorded_typed(self):
+        text = self._pipfile(
+            '{ version = "==1.2.3", extras = ["b", "a"], '
+            'markers = "  python_version   >=   \'3.10\'  " }'
+        )
+        pairs, bad = auto_mode._parse_pipfile_content(text)
+        assert bad is False
+        assert pairs.markers["foo"] == {
+            'extras=["a", "b"]',
+            'markers="python_version >= \'3.10\'"',
+        }
+        lock_text = self._pipfile_lock(
+            {
+                "version": "==1.0.0",
+                "hashes": ["sha256:AAA"],
+                "extras": ["b", "a"],
+                "markers": "  python_version   >=   '3.10'  ",
+            }
+        )
+        pairs, bad = auto_mode._parse_pipfile_lock_content(lock_text)
+        assert bad is False
+        assert pairs.markers["foo"] == {
+            'extras=["a", "b"]',
+            'markers="python_version >= \'3.10\'"',
+        }
+
+    @pytest.mark.parametrize(
+        "spec_line",
+        [
+            '{ version = "==1.2.3", bogus = "x" }',
+            '{ version = "==1.2.3", optional = true }',
+        ],
+    )
+    def test_round83_pipfile_unknown_keys_fail_closed(self, spec_line):
+        base = self._pipfile('{ version = "==1.2.3" }')
+        bad_doc = self._pipfile(spec_line)
+        _, bad = auto_mode._parse_pipfile_content(bad_doc)
+        assert bad is True
+        classes = self._classify(
+            self._content_facts("Pipfile", base, bad_doc)
+        )
+        assert "unclassified" in classes
+
+    @pytest.mark.parametrize(
+        "extra",
+        [{"bogus": "x"}, {"optional": True}],
+    )
+    def test_round83_pipfile_lock_unknown_keys_fail_closed(self, extra):
+        base_spec = {
+            "version": "==1.0.0",
+            "hashes": ["sha256:AAA"],
+        }
+        bad_spec = {**base_spec, **extra}
+        _, bad = auto_mode._parse_pipfile_lock_content(
+            self._pipfile_lock(bad_spec)
+        )
+        assert bad is True
+        classes = self._classify(
+            self._content_facts(
+                "Pipfile.lock",
+                self._pipfile_lock(base_spec),
+                self._pipfile_lock(bad_spec),
+            )
+        )
+        assert "unclassified" in classes
+
+    # --- R83-6: index-based block-comment remainder ---
+
+    def test_round83_block_comment_remainder_effectivity_matrix(self):
+        assert auto_mode._block_comment_remainder("*/ /* c */") == ""
+        assert auto_mode._block_comment_remainder("*/ */") == ""
+        assert (
+            auto_mode._block_comment_remainder("*/ /* c */ code") == "code"
+        )
+        for line, expected in (
+            ("*/ /* c */", False),
+            ("*/ */", False),
+            ("*/ /* c */ code", True),
+            ("/* c */ code", True),
+            ("*/ /* a */ */", False),
+            ("/* open", False),
+            ("*/ // note", False),
+        ):
+            assert auto_mode._is_effective_line(line) is expected, line
+
+    def test_round83_block_comment_remainder_large_line(self):
+        line = "*/ " + "/* c */ " * 20000 + "code"
+        assert auto_mode._block_comment_remainder(line) == "code"
+        assert auto_mode._is_effective_line(line) is True
+
+
+class TestRound83Independent:
+    _content_facts = staticmethod(_content_facts)
+    TOKEN = "r83indtok"
+    HEAD = "1" * 40
+    BASE = "2" * 40
+    POLICY_SHA = "3" * 40
+    POLICY_TIP = "4" * 40
+    HOLDER = "ind-holder-83"
+    LEASE_HOLDER = "held-holder-83"
+
+    class _Ctx:
+        def __init__(self, root):
+            self._root = root
+            self.repo = Path(".")
+
+        def state_root(self):
+            return self._root
+
+        def policy(self):
+            return {
+                "effective": _policy(),
+                "policy_sha": "3" * 40,
+                "policy_tip": "4" * 40,
+                "source": "test-ind",
+            }
+
+        def repo_info(self):
+            return {"owner": "ind-owner", "repo": "ind-repo", "default_branch": "main"}
+
+    def _classify(self, facts):
+        return auto_mode.classify_boundary(facts, _policy())
+
+    def _args(self, *argv):
+        return auto_mode.build_parser().parse_args(list(argv))
+
+    def _state(self, base, name="state"):
+        root = base / name
+        t0 = datetime(2026, 3, 4, 5, 6, 7, tzinfo=timezone.utc)
+        with auto_mode._locked(root):
+            auto_mode._write_state_unlocked(
+                root,
+                {
+                    "schema_version": 1,
+                    "lease": {
+                        "token": self.TOKEN,
+                        "run_id": "run-r83-ind",
+                        "holder": self.LEASE_HOLDER,
+                        "started_at": auto_mode.iso_z(t0),
+                        "updated_at": auto_mode.iso_z(t0),
+                        "expires_at": auto_mode.iso_z(t0 + auto_mode.LEASE_TTL),
+                    },
+                },
+            )
+        return root, t0
+
+    def _advancing_lock(self, monkeypatch, clock, advance):
+        real_locked = auto_mode._locked
+
+        def fake_locked(root):
+            inner = real_locked(root)
+
+            class _AdvancingLock:
+                def __enter__(self):
+                    entered = inner.__enter__()
+                    clock[0] += advance
+                    return entered
+
+                def __exit__(self, exc_type, exc, tb):
+                    return inner.__exit__(exc_type, exc, tb)
+
+            return _AdvancingLock()
+
+        monkeypatch.setattr(auto_mode, "_locked", fake_locked)
+
+    def _poetry(self, fields):
+        return f"[tool.poetry.dependencies]\nstarlette = {{ {fields} }}\n"
+
+    def _pipfile(self, spec):
+        return f"[packages]\nurllib3 = {spec}\n"
+
+    def _pipfile_lock(self, spec):
+        return json.dumps({"default": {"cryptography": spec}, "develop": {}})
+
+    # --- R83-1: Poetry inline constraint tokens ---
+
+    @pytest.mark.parametrize(
+        "old_fields,new_fields",
+        [
+            ("optional = true", "allow-prereleases = true"),
+            (
+                "allow-prereleases = true, optional = false",
+                "allow-prereleases = false, optional = true",
+            ),
+            ("optional = true", 'optional = "true"'),
+            ("allow-prereleases = true, optional = true", "allow-prereleases = true"),
+            ('markers = "true"', "optional = true"),
+            ('markers = "linux"', 'platform = "linux"'),
+            ('extras = ["a", "b"]', 'extras = "a,b"'),
+            ('extras = ["a,b"]', 'extras = ["a", "b"]'),
+            ("markers = 123", 'markers = "123"'),
+            ('python = ["a", "b"]', "python = '[\"a\",\"b\"]'"),
+        ],
+    )
+    def test_round83_ind_poetry_constraint_identity_collisions_major(
+        self, old_fields, new_fields
+    ):
+        old = self._poetry('version = "^2.0", ' + old_fields)
+        new = self._poetry('version = "^2.0", ' + new_fields)
+        for left, right in ((old, new), (new, old)):
+            classes = self._classify(
+                self._content_facts("packages/gateway/pyproject.toml", left, right)
+            )
+            assert "major_updates" in classes, (old_fields, new_fields)
+            assert "unclassified" not in classes, (old_fields, new_fields)
+
+    def test_round83_ind_poetry_constraint_reorder_and_bump_clean(self):
+        old = self._poetry(
+            'version = "^2.0", extras = ["b", "a"], '
+            'markers = "  python_version   >=   \'3.11\'  ", optional = true'
+        )
+        new = self._poetry(
+            'version = "^2.1", extras = ["a", "b"], '
+            'markers = "python_version >= \'3.11\'", optional = true'
+        )
+        assert (
+            self._classify(
+                self._content_facts("packages/gateway/pyproject.toml", old, new)
+            )
+            == []
+        )
+
+    def test_round83_ind_inline_constraint_tokens_typed_serialization(self):
+        tokens = auto_mode._inline_constraint_tokens(
+            {
+                "optional": False,
+                "extras": ["z", "y", "x"],
+                "markers": "  a   b  ",
+                "python": ">=3.8",
+                "platform": "linux",
+                "allow-prereleases": True,
+            }
+        )
+        assert tokens == [
+            "allow-prereleases=true",
+            'extras=["x", "y", "z"]',
+            'markers="a b"',
+            "optional=false",
+            'platform="linux"',
+            'python=">=3.8"',
+        ]
+
+    # --- R83-2: Rust test attribute scanner ---
+
+    def test_round83_ind_rust_marker_positive_forms(self):
+        for lines in (
+            ['#[doc = "array [1] test"]'],
+            ["#[foo([a], test)]"],
+            ["#[helper(", "    [x, y],", "    test", ")]"],
+            ["#[ignore]] #[test]"],
+            ["#[cfg_attr(", "    ignore", ")] #[test]"],
+            ["#[test]"],
+            ['#[tokio::test(flavor = "multi_thread")]'],
+            ["#![cfg(test)]"],
+        ):
+            assert auto_mode._has_rust_test_marker(lines) is True, lines
+
+    def test_round83_ind_rust_marker_negative_forms(self):
+        for lines in (
+            ["#[cfg_attr(", "    ignore", "fn test() {}"],
+            ["// #[test]"],
+            ["/* #[test] */"],
+            ["#[ignore]"],
+            ["#[cfg(test_helper)]"],
+            ["fn test_something() {}"],
+            ['let s = "#[test]";'],
+            ["#![allow(dead_code)]"],
+        ):
+            assert auto_mode._has_rust_test_marker(lines) is False, lines
+
+    def test_round83_ind_rust_quoted_attribute_classifies_fewer_tests(self):
+        path = "packages/gateway/src/handler.rs"
+        facts = _facts(
+            files=[_file(path, status="M")],
+            paths=[path],
+            numstat={path: {"added": 1, "deleted": 3, "binary": False}},
+            added_lines={path: ["fn route() {}"]},
+            deleted_lines={
+                path: ['#[doc = "array [1] test"]', "fn old_a() {}", "fn old_b() {}"]
+            },
+        )
+        assert "fewer_tests" in self._classify(facts)
+
+    def test_round83_ind_rust_comment_only_deletion_not_fewer_tests(self):
+        path = "packages/gateway/src/handler.rs"
+        facts = _facts(
+            files=[_file(path, status="M")],
+            paths=[path],
+            numstat={path: {"added": 1, "deleted": 3, "binary": False}},
+            added_lines={path: ["fn route() {}"]},
+            deleted_lines={path: ["// #[test]", "fn old_a() {}", "fn old_b() {}"]},
+        )
+        assert "fewer_tests" not in self._classify(facts)
+
+    # --- R83-3: post-lock clock for rows and lease refresh ---
+
+    def test_round83_ind_helper_stamps_rows_and_refresh_post_lock(
+        self, tmp_path, monkeypatch
+    ):
+        root, t0 = self._state(tmp_path, name="helper-ind")
+        clock = [t0]
+        monkeypatch.setattr(auto_mode, "utcnow", lambda: clock[0])
+        advance = timedelta(seconds=90)
+        fresh = t0 + advance
+        self._advancing_lock(monkeypatch, clock, advance)
+        rows = [
+            {
+                "v": 1,
+                "event": "heartbeat",
+                "at": auto_mode.iso_z(t0),
+                "recorded_at": auto_mode.iso_z(t0),
+                "note": "first",
+            },
+            {"v": 1, "event": "receipt", "seq": 2},
+        ]
+        auto_mode._record_rows_with_lease(root, self.TOKEN, rows)
+        ledger = auto_mode.read_ledger(root)
+        assert ledger == [
+            {
+                "v": 1,
+                "event": "heartbeat",
+                "at": auto_mode.iso_z(fresh),
+                "recorded_at": auto_mode.iso_z(fresh),
+                "note": "first",
+            },
+            {"v": 1, "event": "receipt", "seq": 2, "at": auto_mode.iso_z(fresh)},
+        ]
+        state = auto_mode._read_state_readonly(root)
+        assert state["lease"]["started_at"] == auto_mode.iso_z(t0)
+        assert state["lease"]["updated_at"] == auto_mode.iso_z(fresh)
+        assert state["lease"]["expires_at"] == auto_mode.iso_z(
+            fresh + auto_mode.LEASE_TTL
+        )
+
+    @pytest.mark.parametrize("name", ["job", "check", "review", "gate"])
+    def test_round83_ind_caller_lock_wait_crossing_expiry_denies(
+        self, tmp_path, monkeypatch, name
+    ):
+        root, t0 = self._state(tmp_path, name=f"caller-{name}")
+        clock = [t0]
+        monkeypatch.setattr(auto_mode, "utcnow", lambda: clock[0])
+        self._advancing_lock(
+            monkeypatch, clock, auto_mode.LEASE_TTL + timedelta(seconds=2)
+        )
+        if name == "job":
+            argv = [
+                "job",
+                "--token",
+                self.TOKEN,
+                "--item",
+                "issue:83",
+                "--motion",
+                "bugs",
+                "--title",
+                "r83 independent job",
+            ]
+        elif name == "check":
+            argv = ["check", "--token", self.TOKEN, "--pr", "83"]
+        elif name == "review":
+            argv = [
+                "review",
+                "--token",
+                self.TOKEN,
+                "--pr",
+                "83",
+                "--verdict",
+                "merge-ready",
+                "--review-doc",
+                str(tmp_path / "ind-review.md"),
+                "--head",
+                self.HEAD,
+                "--base",
+                self.BASE,
+            ]
+        else:
+            argv = ["gate", "--token", self.TOKEN, "--pr", "83"]
+        with pytest.raises(auto_mode.DenyError) as excinfo:
+            getattr(auto_mode, f"cmd_{name}")(self._Ctx(root), self._args(*argv))
+        assert excinfo.value.reasons == ["lease_lost"]
+        assert excinfo.value.payload.get("detail") == "lease expired"
+        assert auto_mode.read_ledger(root) == []
+        state = auto_mode._read_state_readonly(root)
+        assert state["lease"]["token"] == self.TOKEN
+        assert state["lease"]["updated_at"] == auto_mode.iso_z(t0)
+        assert state["lease"]["expires_at"] == auto_mode.iso_z(
+            t0 + auto_mode.LEASE_TTL
+        )
+
+    def test_round83_ind_gate_row_and_refresh_use_post_lock_time(
+        self, tmp_path, monkeypatch
+    ):
+        root, t0 = self._state(tmp_path, name="gate-ind")
+        clock = [t0]
+        monkeypatch.setattr(auto_mode, "utcnow", lambda: clock[0])
+        advance = timedelta(seconds=45)
+        fresh = t0 + advance * 2
+        self._advancing_lock(monkeypatch, clock, advance)
+        monkeypatch.setattr(
+            auto_mode,
+            "_gh_pr_view",
+            lambda *a, **k: {
+                "headRefOid": self.HEAD,
+                "baseRefName": "main",
+                "author": {"login": "michael-wojcik"},
+                "state": "OPEN",
+            },
+        )
+        monkeypatch.setattr(auto_mode, "_gh_base_tip", lambda *a, **k: self.BASE)
+        monkeypatch.setattr(auto_mode, "_ensure_commit_local", lambda *a, **k: None)
+        monkeypatch.setattr(auto_mode, "_merge_bases", lambda *a, **k: [self.BASE])
+        monkeypatch.setattr(
+            auto_mode, "_collect_diff_facts", lambda *a, **k: _facts()
+        )
+        monkeypatch.setattr(
+            auto_mode,
+            "gate_decision",
+            lambda *a, **k: {"decision": "allow", "reasons": []},
+        )
+        payload, rc = auto_mode.cmd_gate(
+            self._Ctx(root), self._args("gate", "--token", self.TOKEN, "--pr", "83")
+        )
+        assert rc == 0
+        assert payload["decision"] == "allow"
+        gate_rows = [
+            row
+            for row in auto_mode.read_ledger(root)
+            if row.get("event") == "gate"
+        ]
+        assert len(gate_rows) == 1
+        assert gate_rows[0]["at"] == auto_mode.iso_z(fresh)
+        state = auto_mode._read_state_readonly(root)
+        assert state["lease"]["started_at"] == auto_mode.iso_z(t0)
+        assert state["lease"]["updated_at"] == auto_mode.iso_z(fresh)
+        assert state["lease"]["expires_at"] == auto_mode.iso_z(
+            fresh + auto_mode.LEASE_TTL
+        )
+
+    # --- R83-4: cmd_begin clock after holder lookup and under lock ---
+
+    def test_round83_ind_begin_slow_holder_crossing_expiry_recovers(
+        self, tmp_path, monkeypatch
+    ):
+        root, t0 = self._state(tmp_path, name="begin-slow-holder")
+        clock = [t0]
+        monkeypatch.setattr(auto_mode, "utcnow", lambda: clock[0])
+        fresh = t0 + auto_mode.LEASE_TTL + timedelta(seconds=20)
+
+        def slow_holder(repo):
+            clock[0] = fresh
+            return self.HOLDER
+
+        monkeypatch.setattr(auto_mode, "_current_holder", slow_holder)
+        payload, rc = auto_mode.cmd_begin(self._Ctx(root), self._args("begin"))
+        assert rc == 0
+        assert payload["holder"] == self.HOLDER
+        assert payload["started_at"] == auto_mode.iso_z(fresh)
+        assert payload["expires_at"] == auto_mode.iso_z(
+            fresh + auto_mode.LEASE_TTL
+        )
+        assert payload["reclaimed"] is True
+        assert payload["token"] != self.TOKEN
+        state = auto_mode._read_state_readonly(root)
+        assert state["lease"]["token"] == payload["token"]
+        assert state["lease"]["holder"] == self.HOLDER
+        assert state["lease"]["started_at"] == auto_mode.iso_z(fresh)
+        assert state["lease"]["updated_at"] == auto_mode.iso_z(fresh)
+        assert state["lease"]["expires_at"] == auto_mode.iso_z(
+            fresh + auto_mode.LEASE_TTL
+        )
+        runs = [
+            row
+            for row in auto_mode.read_ledger(root)
+            if row.get("event") == "run"
+        ]
+        assert len(runs) == 1
+        assert runs[0]["at"] == auto_mode.iso_z(fresh)
+        assert runs[0]["holder"] == self.HOLDER
+        assert runs[0]["reclaimed"] is True
+
+    def test_round83_ind_begin_dry_run_slow_holder_uses_post_holder_time(
+        self, tmp_path, monkeypatch
+    ):
+        root, t0 = self._state(tmp_path, name="begin-dry-slow")
+        clock = [t0]
+        monkeypatch.setattr(auto_mode, "utcnow", lambda: clock[0])
+        fresh = t0 + auto_mode.LEASE_TTL + timedelta(seconds=30)
+
+        def slow_holder(repo):
+            clock[0] = fresh
+            return self.HOLDER
+
+        monkeypatch.setattr(auto_mode, "_current_holder", slow_holder)
+        payload, rc = auto_mode.cmd_begin(
+            self._Ctx(root), self._args("begin", "--dry-run")
+        )
+        assert rc == 0
+        assert payload["would_acquire"] is True
+        assert payload["started_at"] == auto_mode.iso_z(fresh)
+        assert payload["expires_at"] == auto_mode.iso_z(
+            fresh + auto_mode.LEASE_TTL
+        )
+        assert auto_mode.read_ledger(root) == []
+
+    def test_round83_ind_begin_under_lock_clock_recovers(self, tmp_path, monkeypatch):
+        root, t0 = self._state(tmp_path, name="begin-under-lock")
+        clock = [t0]
+        monkeypatch.setattr(auto_mode, "utcnow", lambda: clock[0])
+        monkeypatch.setattr(auto_mode, "_current_holder", lambda repo: self.HOLDER)
+        advance = auto_mode.LEASE_TTL + timedelta(seconds=40)
+        fresh = t0 + advance
+        self._advancing_lock(monkeypatch, clock, advance)
+        payload, rc = auto_mode.cmd_begin(self._Ctx(root), self._args("begin"))
+        assert rc == 0
+        assert payload["holder"] == self.HOLDER
+        assert payload["started_at"] == auto_mode.iso_z(fresh)
+        assert payload["expires_at"] == auto_mode.iso_z(
+            fresh + auto_mode.LEASE_TTL
+        )
+        assert payload["reclaimed"] is True
+
+    @pytest.mark.parametrize("dry", [False, True])
+    def test_round83_ind_begin_live_holder_denies(self, tmp_path, monkeypatch, dry):
+        root, t0 = self._state(tmp_path, name=f"begin-held-{dry}")
+        clock = [t0]
+        monkeypatch.setattr(auto_mode, "utcnow", lambda: clock[0])
+        monkeypatch.setattr(auto_mode, "_current_holder", lambda repo: self.HOLDER)
+        argv = ["begin"] + (["--dry-run"] if dry else [])
+        with pytest.raises(auto_mode.DenyError) as excinfo:
+            auto_mode.cmd_begin(self._Ctx(root), self._args(*argv))
+        assert excinfo.value.reasons == ["lease_held"]
+        assert excinfo.value.payload["holder"] == self.LEASE_HOLDER
+        assert excinfo.value.payload["expires_at"] == auto_mode.iso_z(
+            t0 + auto_mode.LEASE_TTL
+        )
+        assert auto_mode.read_ledger(root) == []
+
+    # --- R83-5: Pipfile and Pipfile.lock constraints fail-closed ---
+
+    def test_round83_ind_pipfile_constraints_and_unknown_keys(self):
+        base = self._pipfile(
+            '{ version = "==2.2.1", extras = ["socks", "brotli"], '
+            'markers = "python_version >= \'3.9\'" }'
+        )
+        reordered = self._pipfile(
+            '{ version = "==2.2.2", extras = ["brotli", "socks"], '
+            'markers = "  python_version   >=   \'3.9\'  " }'
+        )
+        assert self._classify(self._content_facts("Pipfile", base, reordered)) == []
+        for changed in (
+            self._pipfile(
+                '{ version = "==2.2.1", extras = ["socks", "zstd"], '
+                'markers = "python_version >= \'3.9\'" }'
+            ),
+            self._pipfile(
+                '{ version = "==2.2.1", extras = ["socks", "brotli"], '
+                'markers = "python_version >= \'3.10\'" }'
+            ),
+        ):
+            for left, right in ((base, changed), (changed, base)):
+                classes = self._classify(
+                    self._content_facts("Pipfile", left, right)
+                )
+                assert "major_updates" in classes
+                assert "unclassified" not in classes
+        pairs, bad = auto_mode._parse_pipfile_content(base)
+        assert bad is False
+        assert pairs.markers["urllib3"] == {
+            'extras=["brotli", "socks"]',
+            'markers="python_version >= \'3.9\'"',
+        }
+        minimal = self._pipfile('{ version = "==2.2.1" }')
+        for spec_line in (
+            '{ version = "==2.2.1", bogus = "x" }',
+            '{ version = "==2.2.1", optional = true }',
+        ):
+            bad_doc = self._pipfile(spec_line)
+            _, bad = auto_mode._parse_pipfile_content(bad_doc)
+            assert bad is True
+            classes = self._classify(
+                self._content_facts("Pipfile", minimal, bad_doc)
+            )
+            assert "unclassified" in classes
+
+    def test_round83_ind_pipfile_lock_constraints_and_unknown_keys(self):
+        base = self._pipfile_lock(
+            {
+                "version": "==42.0.5",
+                "hashes": ["sha256:AAA"],
+                "extras": ["ssh", "test"],
+                "markers": "python_version >= '3.9'",
+            }
+        )
+        reordered = self._pipfile_lock(
+            {
+                "version": "==42.0.6",
+                "hashes": ["sha256:DDD"],
+                "extras": ["test", "ssh"],
+                "markers": "  python_version   >=   '3.9'  ",
+            }
+        )
+        assert (
+            self._classify(
+                self._content_facts("Pipfile.lock", base, reordered)
+            )
+            == []
+        )
+        for changed in (
+            self._pipfile_lock(
+                {
+                    "version": "==42.0.5",
+                    "hashes": ["sha256:AAA"],
+                    "extras": ["ssh", "dev"],
+                    "markers": "python_version >= '3.9'",
+                }
+            ),
+            self._pipfile_lock(
+                {
+                    "version": "==42.0.5",
+                    "hashes": ["sha256:AAA"],
+                    "extras": ["ssh", "test"],
+                    "markers": "python_version >= '3.10'",
+                }
+            ),
+        ):
+            for left, right in ((base, changed), (changed, base)):
+                classes = self._classify(
+                    self._content_facts("Pipfile.lock", left, right)
+                )
+                assert "major_updates" in classes
+                assert "unclassified" not in classes
+        pairs, bad = auto_mode._parse_pipfile_lock_content(base)
+        assert bad is False
+        assert pairs.markers["cryptography"] == {
+            'extras=["ssh", "test"]',
+            'markers="python_version >= \'3.9\'"',
+        }
+        minimal_spec = {
+            "version": "==42.0.5",
+            "hashes": ["sha256:AAA"],
+        }
+        for extra in ({"bogus": "x"}, {"optional": True}):
+            bad_doc = self._pipfile_lock({**minimal_spec, **extra})
+            _, bad = auto_mode._parse_pipfile_lock_content(bad_doc)
+            assert bad is True
+            classes = self._classify(
+                self._content_facts(
+                    "Pipfile.lock",
+                    self._pipfile_lock(minimal_spec),
+                    bad_doc,
+                )
+            )
+            assert "unclassified" in classes
+
+    # --- R83-6: index-based block-comment remainder ---
+
+    def test_round83_ind_block_comment_remainder_effectivity_matrix(self):
+        assert auto_mode._block_comment_remainder("*/ /* a */ /* b */ code") == "code"
+        assert auto_mode._block_comment_remainder("*/ /* a */ code") == "code"
+        assert auto_mode._block_comment_remainder("*/ /* c */") == ""
+        assert auto_mode._block_comment_remainder("*/ */") == ""
+        assert auto_mode._block_comment_remainder("*/ // x") == "// x"
+        for line, expected in (
+            ("*/ /* a */ code", True),
+            ("/* a */ /* b */ code", True),
+            ("*/ /* a */ /* b */ code", True),
+            ("*/ // x", False),
+            ("*/ /* c */", False),
+            ("*/ */", False),
+            ("/* c */ code", True),
+            ("/* open", False),
+        ):
+            assert auto_mode._is_effective_line(line) is expected, line

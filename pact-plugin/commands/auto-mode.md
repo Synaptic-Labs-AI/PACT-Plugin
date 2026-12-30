@@ -71,6 +71,11 @@ PACT_AUTO_MODE_TEXT_EOF
 <what a person should do, literally>
 PACT_AUTO_MODE_TEXT_EOF
 )"
+
+python3 "{plugin_root}/scripts/auto_mode.py" select --proposal="$(cat <<'PACT_AUTO_MODE_TEXT_EOF'
+<the new item to propose, literally>
+PACT_AUTO_MODE_TEXT_EOF
+)"
 ```
 
 
