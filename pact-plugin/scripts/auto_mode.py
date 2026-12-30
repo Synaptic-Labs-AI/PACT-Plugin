@@ -722,8 +722,28 @@ def _validate_slug_segments(owner: str, name: str) -> None:
             raise FactError("gh_unreadable", f"invalid repository key segment {segment!r}")
 
 
+def _validate_slug_path_segments(owner: str, name: str) -> None:
+    """Validate an owner path (including nested groups) and repo name."""
+    if not isinstance(owner, str):
+        raise FactError("gh_unreadable", f"invalid repository key segment {owner!r}")
+    for segment in (*owner.split("/"), name):
+        if (
+            not isinstance(segment, str)
+            or segment in (".", "..")
+            or SLUG_SEGMENT_RE.match(segment) is None
+        ):
+            raise FactError(
+                "gh_unreadable",
+                f"invalid repository key segment {segment!r}",
+            )
+
+
 def _parse_remote_url(url: str):
-    """Parse host/owner/repo from an origin URL; None when unrecognized."""
+    """Parse host/owner-path/repo from an origin URL; None when unrecognized.
+
+    Nested group paths keep every owner segment joined by "/", so
+    host/group/sub/repo and host/other/sub/repo cannot share a state root.
+    """
     url = (url or "").strip()
     if not url:
         return None
@@ -745,7 +765,7 @@ def _parse_remote_url(url: str):
     segments = [s for s in path.split("/") if s]
     if len(segments) < 2:
         return None
-    return host, segments[-2], segments[-1]
+    return host, "/".join(segments[:-1]), segments[-1]
 
 
 def _remote_url(repo: Path) -> str:
@@ -769,6 +789,22 @@ def _remote_host(repo: Path) -> str:
     if parsed and HOST_RE.match(parsed[0]):
         return parsed[0]
     return "github.com"
+
+
+def _host_from_url(url) -> str | None:
+    """Host from an http(s) repository URL, or None when not a valid host."""
+    if not isinstance(url, str) or not url.strip():
+        return None
+    try:
+        parsed = urlsplit(url.strip())
+    except ValueError:
+        return None
+    if parsed.scheme.lower() not in ("http", "https"):
+        return None
+    host = (parsed.hostname or "").lower()
+    if not host or HOST_RE.match(host) is None:
+        return None
+    return host
 
 
 def _norm_labels(labels) -> list[str]:
@@ -1815,7 +1851,7 @@ def validate_policy(doc) -> tuple[dict | None, str | None]:
 def _gh_repo_info(repo: Path) -> dict:
     data = _gh_json(
         repo,
-        ["repo", "view", "--json", "nameWithOwner,defaultBranchRef"],
+        ["repo", "view", "--json", "nameWithOwner,defaultBranchRef,url"],
         code="gh_unreadable",
         timeout=30,
     )
@@ -1835,7 +1871,7 @@ def _gh_repo_info(repo: Path) -> dict:
         "repo": name,
         "slug": slug,
         "default_branch": branch,
-        "host": _remote_host(repo),
+        "host": _host_from_url(data.get("url")) or _remote_host(repo),
     }
 
 
@@ -1952,6 +1988,12 @@ def _load_policy_ref(ctx: "Context", ref: str) -> dict:
 # ---------------------------------------------------------------------------
 
 
+def _state_root_for_identity(host: str, owner: str, name: str) -> Path:
+    return get_auto_mode_dir().joinpath(
+        host.lower(), *owner.lower().split("/"), name.lower()
+    )
+
+
 def _origin_state_identity(ctx: "Context"):
     """Validate the origin URL identity used for the state root.
 
@@ -1972,7 +2014,7 @@ def _origin_state_identity(ctx: "Context"):
         return None, None
     host, owner, name = parsed
     try:
-        _validate_slug_segments(owner, name)
+        _validate_slug_path_segments(owner, name)
     except FactError:
         return None, parsed
     host = host.lower()
@@ -1996,7 +2038,7 @@ def _default_state_root_for(ctx: "Context") -> Path:
     identity, parsed = _origin_state_identity(ctx)
     if identity is not None:
         host, owner, name = identity
-        return get_auto_mode_dir() / host / owner / name
+        return _state_root_for_identity(host, owner, name)
     try:
         info = ctx.repo_info()
         host = info.get("host") or "github.com"
@@ -2009,13 +2051,15 @@ def _default_state_root_for(ctx: "Context") -> Path:
                 "(gh unavailable and no origin remote)",
             )
         host, owner, name = parsed
-    _validate_slug_segments(owner, name)
+        _validate_slug_path_segments(owner, name)
+    else:
+        _validate_slug_segments(owner, name)
     host = host.lower()
     owner = owner.lower()
     name = name.lower()
     if not HOST_RE.match(host):
         raise FactError("gh_unreadable", f"invalid repository host {host!r}")
-    return get_auto_mode_dir() / host / owner / name
+    return _state_root_for_identity(host, owner, name)
 
 
 def _state_root_for(ctx: "Context") -> Path:
@@ -2040,7 +2084,7 @@ def _remote_state_root_for(ctx: "Context") -> Path | None:
     if identity is None:
         return None
     host, owner, name = identity
-    return get_auto_mode_dir() / host / owner / name
+    return _state_root_for_identity(host, owner, name)
 
 
 def _lease_is_valid_shape(lease) -> bool:
@@ -3158,6 +3202,135 @@ def _pr_origin_answered_ineligible(
     return False
 
 
+def _owned_open_pr_for_item(
+    ledger: list[dict],
+    item_key: str,
+    owned: set[int],
+    pr_by_number: dict[int, dict],
+) -> int | None:
+    latest = latest_jobs(ledger)
+    found = None
+    for row in ledger:
+        if row.get("event") != "job":
+            continue
+        job = latest.get(row.get("job_id"))
+        if job is None or job.get("item_key") != item_key:
+            continue
+        pr = job.get("pr")
+        if (
+            isinstance(pr, int)
+            and not isinstance(pr, bool)
+            and pr > 0
+            and pr in owned
+            and pr in pr_by_number
+        ):
+            found = pr
+    return found
+
+
+def _retryable_pr_sets(
+    ledger: list[dict],
+    policy: dict,
+    main_health: dict,
+    default_tip: str | None,
+    prs,
+    *,
+    policy_sha: str | None,
+    default_branch: str | None,
+    proposal: str | None = None,
+    alerts=(),
+    gate_state: dict | None = None,
+) -> tuple[set[int], dict[str, int], set[int]]:
+    """Shared retryable PR sets for observation fetching and selection.
+
+    Returns `(retryable_prs, non_pr_retryable_pr_by_item,
+    observation_retryable_prs)`. Selection includes every PR reachable via an
+    answered non-`pr:` item (including eligible origins for cap/origin
+    handling); observation fetches files for stale, `pr:<n>`-answered,
+    ineligible-origin and answered-`issue:`-origin PRs, without refetching an
+    eligible non-issue origin's PR (that origin is selected in preference).
+    """
+    pr_by_number: dict[int, dict] = {}
+    for entry in prs or []:
+        try:
+            pr_by_number[int(entry.get("number"))] = entry
+        except (TypeError, ValueError):
+            continue
+
+    def is_non_default_base(number: int) -> bool:
+        if not default_branch:
+            return False
+        entry = pr_by_number.get(number)
+        if entry is None:
+            return False
+        base = entry.get("baseRefName")
+        return not isinstance(base, str) or not base or base != default_branch
+
+    owned = owned_pr_numbers(ledger)
+    if gate_state is None:
+        gate_state = gate_allow_open_prs(
+            ledger, prs or [], default_tip, policy_sha, default_branch
+        )
+    stale_prs = {entry["pr"] for entry in gate_state.get("stale", [])}
+    create_enabled = "create" in policy["motions"]
+    proposal_norm = normalize_title(proposal) if isinstance(proposal, str) else ""
+    open_alert_keys = {
+        key
+        for key in (alert_item_key(alert) for alert in (alerts or []))
+        if key is not None
+    }
+
+    non_pr_retryable_pr_by_item: dict[str, int] = {}
+    parked_non_pr_keys = {
+        row.get("item_key")
+        for row in ledger
+        if row.get("event") in ("park", "answer")
+        and isinstance(row.get("item_key"), str)
+        and not row["item_key"].startswith("pr:")
+    }
+    for item_key in parked_non_pr_keys:
+        if not parked_answered(item_key, ledger):
+            continue
+        pr_number = _owned_open_pr_for_item(
+            ledger, item_key, owned, pr_by_number
+        )
+        if pr_number is not None and not is_non_default_base(pr_number):
+            non_pr_retryable_pr_by_item[item_key] = pr_number
+
+    retryable_owned = (
+        set(stale_prs)
+        | {
+            number
+            for number in owned
+            if parked_answered(f"pr:{number}", ledger)
+            or _pr_origin_answered_ineligible(
+                ledger,
+                number,
+                policy=policy,
+                main_health=main_health,
+                default_tip=default_tip,
+                create_enabled=create_enabled,
+                proposal_norm=proposal_norm,
+                open_alert_keys=open_alert_keys,
+            )
+        }
+    )
+    issue_retryable_prs = {
+        number
+        for item_key, number in non_pr_retryable_pr_by_item.items()
+        if item_key.startswith("issue:")
+    }
+    observation_retryable_prs = retryable_owned | issue_retryable_prs
+    retryable_prs = retryable_owned | set(
+        non_pr_retryable_pr_by_item.values()
+    )
+    return (
+        retryable_prs,
+        non_pr_retryable_pr_by_item,
+        observation_retryable_prs,
+    )
+
+
 def build_observation(
     ctx: "Context",
     policy: dict,
@@ -3220,19 +3393,6 @@ def build_observation(
         "stack" in effective["motions"] or "backlog" in effective["motions"]
     ):
         owned = owned_pr_numbers(ledger)
-        stale_owned = {
-            entry["pr"]
-            for entry in gate_allow_open_prs(
-                ledger, observation["open_prs"], tip, policy["policy_sha"], branch
-            )["stale"]
-        }
-        create_enabled = "create" in effective["motions"]
-        proposal_norm = normalize_title(proposal) if isinstance(proposal, str) else ""
-        open_alert_keys = {
-            key
-            for key in (alert_item_key(alert) for alert in observation["alerts"])
-            if key is not None
-        }
         observation_health = evaluate_main_health(
             effective,
             policy["policy_sha"],
@@ -3240,21 +3400,20 @@ def build_observation(
             observation["check_runs"],
             ledger,
         )
-        retryable_owned = set(stale_owned) | {
-            number
-            for number in owned
-            if parked_answered(f"pr:{number}", ledger)
-            or _pr_origin_answered_ineligible(
+        _retryable_prs, _non_pr_retryable, _obs_retryable = (
+            _retryable_pr_sets(
                 ledger,
-                number,
-                policy=effective,
-                main_health=observation_health,
-                default_tip=tip,
-                create_enabled=create_enabled,
-                proposal_norm=proposal_norm,
-                open_alert_keys=open_alert_keys,
+                effective,
+                observation_health,
+                tip,
+                observation["open_prs"],
+                policy_sha=policy["policy_sha"],
+                default_branch=branch,
+                proposal=proposal,
+                alerts=observation["alerts"],
             )
-        }
+        )
+        retryable_owned = _obs_retryable
         trusted = {author.lower() for author in effective["trusted_authors"]}
         pr_files: dict[int, list[str]] = {}
         for entry in observation["open_prs"]:
@@ -3612,24 +3771,7 @@ def select_next(
         )
 
     def owned_open_pr_for_item(item_key: str) -> int | None:
-        latest = latest_jobs(ledger)
-        found = None
-        for row in ledger:
-            if row.get("event") != "job":
-                continue
-            job = latest.get(row.get("job_id"))
-            if job is None or job.get("item_key") != item_key:
-                continue
-            pr = job.get("pr")
-            if (
-                isinstance(pr, int)
-                and not isinstance(pr, bool)
-                and pr > 0
-                and pr in owned
-                and pr in pr_by_number
-            ):
-                found = pr
-        return found
+        return _owned_open_pr_for_item(ledger, item_key, owned, pr_by_number)
 
     def pr_head_sha(entry) -> str | None:
         head_sha = entry.get("headRefOid") if isinstance(entry, dict) else None
@@ -3637,30 +3779,19 @@ def select_next(
             return head_sha.lower()
         return None
 
-    non_pr_retryable_pr_by_item = {}
-    parked_non_pr_keys = {
-        row.get("item_key")
-        for row in ledger
-        if row.get("event") in ("park", "answer")
-        and isinstance(row.get("item_key"), str)
-        and not row["item_key"].startswith("pr:")
-    }
-    for item_key in parked_non_pr_keys:
-        if not parked_answered(item_key, ledger):
-            continue
-        pr_number = owned_open_pr_for_item(item_key)
-        if pr_number is not None and not is_non_default_base(pr_number):
-            non_pr_retryable_pr_by_item[item_key] = pr_number
-
-    retryable_prs = (
-        set(stale_prs)
-        | {
-            number
-            for number in owned
-            if parked_answered(f"pr:{number}", ledger)
-            or pr_origin_answered_ineligible(number)
-        }
-        | set(non_pr_retryable_pr_by_item.values())
+    retryable_prs, non_pr_retryable_pr_by_item, _obs_retryable = (
+        _retryable_pr_sets(
+            ledger,
+            policy,
+            main_health,
+            default_tip,
+            prs,
+            policy_sha=policy_sha,
+            default_branch=default_branch,
+            proposal=proposal,
+            alerts=alerts,
+            gate_state=gate_state,
+        )
     )
 
     cap_blocked = cap["open_auto_owned"] + cap["unfinished_jobs"] >= cap["limit"]
@@ -15710,81 +15841,94 @@ def classify_boundary(diff_facts: dict, policy: dict) -> list[str]:
                     _has_rust_test_marker(path_added)
                     or _has_rust_test_marker(path_deleted)
                 )
-            if not marker_found:
+            contents = diff_facts.get("manifest_contents")
+            entry = (
+                contents.get(path)
+                if isinstance(contents, dict)
+                else None
+            )
+            # Content-scope accounting runs whenever the base blob is
+            # available, even when a hunk carries a test marker: production
+            # additions must not offset deleted tests through the generic
+            # whole-diff effective-line count. Marker-only counting remains
+            # the fallback when content is unavailable (missing/new-file).
+            content_available = (
+                isinstance(entry, dict) and entry.get("old") is not None
+            )
+            if not marker_found or content_available:
                 if not path_deleted:
-                    continue
-                contents = diff_facts.get("manifest_contents")
-                entry = (
-                    contents.get(path)
-                    if isinstance(contents, dict)
-                    else None
-                )
-                if not isinstance(entry, dict):
-                    continue
-                if entry.get("old_error") or entry.get("new_error"):
-                    matched["unclassified"] = True
-                    continue
-                old_text = entry.get("old")
-                new_text = entry.get("new")
-                if old_text is None or (
-                    new_text is None and file_status.get(path) != "D"
-                ):
-                    continue
-                if not isinstance(old_text, str) or (
-                    new_text is not None and not isinstance(new_text, str)
-                ):
-                    matched["unclassified"] = True
-                    continue
-                old_lines = old_text.splitlines()
-                old_scope, old_malformed = _rust_test_scope_lines(old_lines)
-                if old_malformed:
-                    matched["unclassified"] = True
-                    continue
-                if new_text is not None:
-                    new_lines = new_text.splitlines()
-                    new_scope, new_malformed = _rust_test_scope_lines(new_lines)
-                    if new_malformed:
-                        matched["unclassified"] = True
+                    if not marker_found or file_status.get(path) != "D":
                         continue
                 else:
-                    new_lines = []
-                    new_scope = set()
-                deleted_positions = (
-                    deleted_position_map.get(path)
-                    if isinstance(deleted_position_map, dict)
-                    else None
-                )
-                added_positions = (
-                    added_position_map.get(path)
-                    if isinstance(added_position_map, dict)
-                    else None
-                )
-                (
-                    deleted_content_positions,
-                    added_content_positions,
-                ) = _rust_diff_positions(
-                    old_lines,
-                    new_lines,
-                    path_deleted,
-                    path_added,
-                    deleted_positions,
-                    added_positions,
-                )
-                deleted_test_effective = _rust_count_effective_lines_in_scope(
-                    old_lines,
-                    old_scope,
-                    path_deleted,
-                    deleted_content_positions,
-                )
-                added_test_effective = _rust_count_effective_lines_in_scope(
-                    new_lines,
-                    new_scope,
-                    path_added,
-                    added_content_positions,
-                )
-                if deleted_test_effective > added_test_effective:
-                    matched["fewer_tests"] = True
-                continue
+                    if not isinstance(entry, dict):
+                        continue
+                    if entry.get("old_error") or entry.get("new_error"):
+                        matched["unclassified"] = True
+                        continue
+                    old_text = entry.get("old")
+                    new_text = entry.get("new")
+                    if old_text is None or (
+                        new_text is None and file_status.get(path) != "D"
+                    ):
+                        continue
+                    if not isinstance(old_text, str) or (
+                        new_text is not None and not isinstance(new_text, str)
+                    ):
+                        matched["unclassified"] = True
+                        continue
+                    # Match the unified-diff parser: split on "\n" only so
+                    # CRLF/odd line separators stay in line content and line
+                    # indices agree with the hunk positions.
+                    old_lines = old_text.split("\n")
+                    old_scope, old_malformed = _rust_test_scope_lines(old_lines)
+                    if old_malformed:
+                        matched["unclassified"] = True
+                        continue
+                    if new_text is not None:
+                        new_lines = new_text.split("\n")
+                        new_scope, new_malformed = _rust_test_scope_lines(new_lines)
+                        if new_malformed:
+                            matched["unclassified"] = True
+                            continue
+                    else:
+                        new_lines = []
+                        new_scope = set()
+                    deleted_positions = (
+                        deleted_position_map.get(path)
+                        if isinstance(deleted_position_map, dict)
+                        else None
+                    )
+                    added_positions = (
+                        added_position_map.get(path)
+                        if isinstance(added_position_map, dict)
+                        else None
+                    )
+                    (
+                        deleted_content_positions,
+                        added_content_positions,
+                    ) = _rust_diff_positions(
+                        old_lines,
+                        new_lines,
+                        path_deleted,
+                        path_added,
+                        deleted_positions,
+                        added_positions,
+                    )
+                    deleted_test_effective = _rust_count_effective_lines_in_scope(
+                        old_lines,
+                        old_scope,
+                        path_deleted,
+                        deleted_content_positions,
+                    )
+                    added_test_effective = _rust_count_effective_lines_in_scope(
+                        new_lines,
+                        new_scope,
+                        path_added,
+                        added_content_positions,
+                    )
+                    if deleted_test_effective > added_test_effective:
+                        matched["fewer_tests"] = True
+                    continue
         if file_status.get(path) == "D":
             matched["fewer_tests"] = True
             break

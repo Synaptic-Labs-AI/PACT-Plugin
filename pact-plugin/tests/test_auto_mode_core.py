@@ -64181,3 +64181,592 @@ class TestRound91Independent:
         source = Path(auto_mode.__file__).read_text(encoding="utf-8")
         assert "def latest_answer_row(" not in source
         assert "def _yaml_flow_merge_key_value_bearing(" not in source
+
+class TestRound92Remediation:
+    _RUST_PATH = "src/r92_engine.rs"
+    _LIB_PATH = "src/lib.rs"
+
+    def _classify(self, facts):
+        return auto_mode.classify_boundary(facts, _policy())
+
+    def _rust_facts(
+        self,
+        path,
+        old,
+        new,
+        deleted,
+        added=(),
+        *,
+        deleted_positions=None,
+        added_positions=None,
+        contents=None,
+    ):
+        facts = _facts(
+            files=[_file(path)],
+            paths=[path],
+            numstat={
+                path: {
+                    "added": len(added),
+                    "deleted": len(deleted),
+                    "binary": False,
+                }
+            },
+            added_lines={path: list(added)},
+            deleted_lines={path: list(deleted)},
+        )
+        if contents is None:
+            contents = {
+                path: {
+                    "old": old,
+                    "new": new,
+                    "old_error": None,
+                    "new_error": None,
+                }
+            }
+        facts["manifest_contents"] = contents
+        if deleted_positions is not None:
+            facts["deleted_line_positions"] = {path: list(deleted_positions)}
+        if added_positions is not None:
+            facts["added_line_positions"] = {path: list(added_positions)}
+        return facts
+
+    def _git(self, repo, *args):
+        proc = subprocess.run(
+            ["git", "-C", str(repo), *args],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=60,
+        )
+        assert proc.returncode == 0, (args, proc.stdout, proc.stderr)
+        return proc.stdout.strip()
+
+    def _isolated_git_env(self, tmp_path, monkeypatch):
+        home = tmp_path / "r92-git-home"
+        home.mkdir(exist_ok=True)
+        config = tmp_path / "r92-gitconfig"
+        config.write_text("", encoding="utf-8")
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+        monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
+        monkeypatch.setenv("GIT_TERMINAL_PROMPT", "0")
+        for key in (
+            "GIT_CONFIG_COUNT",
+            "GIT_CONFIG_KEY_0",
+            "GIT_CONFIG_VALUE_0",
+            "GIT_CONFIG_PARAMETERS",
+        ):
+            monkeypatch.delenv(key, raising=False)
+
+    # --- R92-7: content scope runs regardless of marker_found ---
+
+    def test_round92_r7_content_scope_precedence_over_marker(self):
+        old = (
+            "fn prod() -> i32 {\n"
+            "    1\n"
+            "}\n"
+            "#[test] fn checks() { assert_eq!(prod(), 1); }\n"
+        )
+        added = [
+            f"pub fn added_{i}() -> i32 {{ {i} }}" for i in range(4)
+        ]
+        new = (
+            "fn prod() -> i32 {\n"
+            "    1\n"
+            "}\n"
+            + "".join(line + "\n" for line in added)
+        )
+        classes = self._classify(
+            self._rust_facts(
+                self._RUST_PATH,
+                old,
+                new,
+                ["#[test] fn checks() { assert_eq!(prod(), 1); }"],
+                added,
+            )
+        )
+        assert "fewer_tests" in classes, classes
+        assert "unclassified" not in classes, classes
+
+        marker_old = (
+            "fn prod() -> i32 { 1 }\n"
+            "#[test]\n"
+            "fn checks() {\n"
+            "    assert!(true);\n"
+            "}\n"
+        )
+        marker_new = marker_old + "".join(
+            line + "\n" for line in added
+        )
+        assert self._classify(
+            self._rust_facts(
+                self._RUST_PATH, marker_old, marker_new, [], added
+            )
+        ) == []
+
+        attr_old = (
+            "fn prod() {}\n"
+            "#[test]\n"
+            "fn checks() {\n"
+            "    assert!(true);\n"
+            "}\n"
+        )
+        attr_new = "fn prod() {}\n" + "".join(
+            line + "\n" for line in added
+        )
+        classes = self._classify(
+            self._rust_facts(
+                self._RUST_PATH,
+                attr_old,
+                attr_new,
+                [
+                    "#[test]",
+                    "fn checks() {",
+                    "    assert!(true);",
+                    "}",
+                ],
+                added,
+            )
+        )
+        assert "fewer_tests" in classes, classes
+        assert "unclassified" not in classes, classes
+
+        prod_old = (
+            "fn prod() -> i32 {\n"
+            "    let a = 1;\n"
+            "    let b = 2;\n"
+            "    a + b\n"
+            "}\n"
+        )
+        marker_added = "#[test] fn added_check() { assert!(true); }"
+        prod_new = (
+            "fn prod() -> i32 {\n"
+            "    a + b\n"
+            "}\n"
+            + marker_added
+            + "\n"
+        )
+        assert self._classify(
+            self._rust_facts(
+                self._RUST_PATH,
+                prod_old,
+                prod_new,
+                ["    let a = 1;", "    let b = 2;"],
+                [marker_added],
+            )
+        ) == []
+
+    # --- R92-8: newline splitting aligned with the diff parser ---
+
+    def test_round92_r8_newline_splitting_and_crlf_parity(self):
+        lf_old = (
+            "fn prod() -> i32 {\n"
+            "    1\n"
+            "}\n"
+            "#[test]\n"
+            "fn checks() {\n"
+            "    assert_eq!(prod(), 1);\n"
+            "    assert_eq!(prod(), 1);\n"
+            "}\n"
+        )
+        lf_new = (
+            "fn prod() -> i32 {\n"
+            "    1\n"
+            "}\n"
+            "#[test]\n"
+            "fn checks() {\n"
+            "}\n"
+        )
+        deleted_lf = [
+            "    assert_eq!(prod(), 1);",
+            "    assert_eq!(prod(), 1);",
+        ]
+        assert "fewer_tests" in self._classify(
+            self._rust_facts(self._LIB_PATH, lf_old, lf_new, deleted_lf)
+        )
+
+        crlf_old = lf_old.replace("\n", "\r\n")
+        crlf_new = lf_new.replace("\n", "\r\n")
+        deleted_crlf = [
+            "    assert_eq!(prod(), 1);\r",
+            "    assert_eq!(prod(), 1);\r",
+        ]
+        assert "fewer_tests" in self._classify(
+            self._rust_facts(
+                self._LIB_PATH, crlf_old, crlf_new, deleted_crlf
+            )
+        )
+        assert "fewer_tests" in self._classify(
+            self._rust_facts(
+                self._LIB_PATH,
+                crlf_old,
+                crlf_new,
+                deleted_crlf,
+                deleted_positions=[5, 6],
+            )
+        )
+        lines_crlf = crlf_old.split("\n")
+        assert auto_mode._rust_validate_line_positions(
+            lines_crlf, deleted_crlf, [5, 6]
+        ) == [5, 6]
+        assert (
+            auto_mode._rust_validate_line_positions(
+                crlf_old.splitlines(), deleted_crlf, [5, 6]
+            )
+            is None
+        )
+
+        prod_old = (
+            "fn prod() -> i32 {\r\n"
+            "    1\r\n"
+            "}\r\n"
+            "#[test]\r\n"
+            "fn checks() {\r\n"
+            "    assert_eq!(prod(), 1);\r\n"
+            "}\r\n"
+        )
+        prod_new = prod_old.replace("    1\r\n", "    2\r\n", 1)
+        assert self._classify(
+            self._rust_facts(
+                self._LIB_PATH, prod_old, prod_new, ["    1\r"]
+            )
+        ) == []
+
+        for sep in ("\f", "\u2028"):
+            sep_old = (
+                "fn prod() {}\n"
+                "#[test]\n"
+                "fn checks() {\n"
+                f"    assert_eq!(prod(), 1);{sep}\n"
+                "}\n"
+            )
+            sep_new = (
+                "fn prod() {}\n"
+                "#[test]\n"
+                "fn checks() {\n"
+                "}\n"
+            )
+            assert "fewer_tests" in self._classify(
+                self._rust_facts(
+                    self._LIB_PATH,
+                    sep_old,
+                    sep_new,
+                    [f"    assert_eq!(prod(), 1);{sep}"],
+                )
+            ), sep
+
+    def test_round92_r8_collect_diff_facts_crlf_positions(
+        self, tmp_path, monkeypatch
+    ):
+        self._isolated_git_env(tmp_path, monkeypatch)
+        repo = tmp_path / "r92-crlf"
+        repo.mkdir()
+        self._git(repo, "init", "-q")
+        self._git(repo, "config", "user.name", "test")
+        self._git(repo, "config", "user.email", "test@example.com")
+        self._git(repo, "config", "commit.gpgsign", "false")
+        old = (
+            "fn prod() -> i32 {\r\n"
+            "    1\r\n"
+            "}\r\n"
+            "#[test]\r\n"
+            "fn checks() {\r\n"
+            "    assert_eq!(prod(), 1);\r\n"
+            "    assert_eq!(prod(), 1);\r\n"
+            "}\r\n"
+        ).encode("utf-8")
+        new = (
+            "fn prod() -> i32 {\r\n"
+            "    1\r\n"
+            "}\r\n"
+            "#[test]\r\n"
+            "fn checks() {\r\n"
+            "}\r\n"
+        ).encode("utf-8")
+        target = repo / "src" / "lib.rs"
+        target.parent.mkdir(parents=True)
+        target.write_bytes(old)
+        self._git(repo, "add", "src/lib.rs")
+        self._git(repo, "commit", "-q", "-m", "base")
+        base = self._git(repo, "rev-parse", "HEAD")
+        target.write_bytes(new)
+        self._git(repo, "add", "src/lib.rs")
+        self._git(repo, "commit", "-q", "-m", "head")
+        head = self._git(repo, "rev-parse", "HEAD")
+
+        facts = auto_mode._collect_diff_facts(repo, base, head)
+        assert facts["deleted_line_positions"]["src/lib.rs"] == [5, 6]
+        classes = self._classify(facts)
+        assert "fewer_tests" in classes, classes
+        assert "unclassified" not in classes, classes
+
+    # --- R92-9: shared retryable PR set for non-pr answered origins ---
+
+    def test_round92_r9_build_observation_and_select_share_retryable_prs(
+        self, monkeypatch
+    ):
+        class Ctx:
+            repo = Path(".")
+
+            def repo_info(self):
+                return {
+                    "owner": "owner",
+                    "repo": "repo",
+                    "default_branch": "main",
+                    "slug": "owner/repo",
+                    "host": "github.com",
+                }
+
+        tip = "b" * 40
+        pr = {
+            "number": 5,
+            "title": "PR 5",
+            "author": "michael-wojcik",
+            "headRefOid": "h" * 40,
+            "baseRefName": "main",
+        }
+        monkeypatch.setattr(auto_mode, "_gh_base_tip", lambda *a, **k: tip)
+        monkeypatch.setattr(auto_mode, "_fetch_check_runs", lambda *a, **k: [])
+        monkeypatch.setattr(auto_mode, "_fetch_open_issues", lambda *a, **k: [])
+        calls = []
+        current = {"prs": [pr], "files": ["package.json"]}
+        monkeypatch.setattr(
+            auto_mode, "_fetch_open_prs", lambda *a, **k: current["prs"]
+        )
+        monkeypatch.setattr(
+            auto_mode,
+            "_fetch_pr_files",
+            lambda *a, **k: calls.append(a[3]) or current["files"],
+        )
+
+        def run(ledger, motions=("stack",), limit=10):
+            calls.clear()
+            effective = _policy(motions=list(motions), open_pr_cap=limit)
+            policy = {"effective": effective, "policy_sha": "p" * 40}
+            observation = auto_mode.build_observation(Ctx(), policy, ledger)
+            health = auto_mode.evaluate_main_health(
+                effective, "p" * 40, tip, observation["check_runs"], ledger
+            )
+            selection = auto_mode.select_next(
+                effective,
+                health,
+                tip,
+                observation["open_issues"],
+                observation["open_prs"],
+                observation["alerts"],
+                observation["pr_files"],
+                ledger,
+                policy_sha="p" * 40,
+                default_branch="main",
+                pr_states=observation.get("pr_states"),
+            )
+            return observation, selection
+
+        base_ledger = [
+            _job(job_id="j1", item_key="issue:1", motion="bugs", pr=5),
+            _row("job-end", job_id="j1", outcome="parked"),
+            _row(
+                "park",
+                item_key="issue:1",
+                needs="owner",
+                tried="t",
+                recommendation="r",
+                at=T0,
+            ),
+        ]
+        answered = base_ledger + [
+            _row("answer", item_key="issue:1", text="retry", at=T1)
+        ]
+
+        observation, selection = run(answered)
+        assert calls == [5]
+        assert observation["pr_files"] == {5: ["package.json"]}
+        assert selection["action"] == "start", selection
+        assert selection["item"]["item_key"] == "pr:5", selection
+        assert selection["item"]["motion"] == "stack", selection
+
+        observation, selection = run(answered, limit=1)
+        assert observation["pr_files"] == {5: ["package.json"]}
+        assert selection["action"] == "start", selection
+        assert selection["item"]["item_key"] == "pr:5", selection
+        assert selection["item"]["motion"] == "stack", selection
+
+        observation, selection = run(base_ledger)
+        assert calls == []
+        assert observation["pr_files"] == {}
+        assert selection["action"] == "none", selection
+
+        current["prs"] = []
+        observation, selection = run(answered)
+        assert calls == []
+        assert observation["pr_files"] == {}
+        assert selection["action"] == "none", selection
+        current["prs"] = [pr]
+
+        current["files"] = []
+        observation, selection = run(answered)
+        assert calls == [5]
+        assert observation["pr_files"] == {5: []}
+        assert selection["action"] == "none", selection
+
+    # --- R92-11: nested remote paths and gh URL digest host ---
+
+    def test_round92_r11_nested_remote_paths_and_state_roots(
+        self, tmp_path, monkeypatch
+    ):
+        assert auto_mode._parse_remote_url(
+            "https://github.com/Group/Sub/Repo.git"
+        ) == ("github.com", "Group/Sub", "Repo")
+        assert auto_mode._parse_remote_url(
+            "git@github.com:Group/Sub/Repo.git"
+        ) == ("github.com", "Group/Sub", "Repo")
+        assert auto_mode._parse_remote_url(
+            "ssh://git@gitlab.example.com/group/sub/repo"
+        ) == ("gitlab.example.com", "group/sub", "repo")
+        assert auto_mode._parse_remote_url(
+            "git://github.com/group/sub/repo.git"
+        ) == ("github.com", "group/sub", "repo")
+        assert auto_mode._parse_remote_url(
+            "https://host.example/owner/repo"
+        ) == ("host.example", "owner", "repo")
+
+        state_dir = tmp_path / "state"
+        monkeypatch.setattr(auto_mode, "get_auto_mode_dir", lambda: state_dir)
+
+        class Ctx:
+            repo = tmp_path
+            state_dir_override = None
+
+            def repo_info(self):
+                raise AssertionError("origin identity must win")
+
+        cases = [
+            (
+                "git@github.com:Group/Sub/Repo.git",
+                state_dir / "github.com" / "group" / "sub" / "repo",
+            ),
+            (
+                "ssh://git@gitlab.example.com/group/sub/repo",
+                state_dir / "gitlab.example.com" / "group" / "sub" / "repo",
+            ),
+            (
+                "https://github.com/other/sub/repo.git",
+                state_dir / "github.com" / "other" / "sub" / "repo",
+            ),
+            (
+                "https://github.com/owner/repo.git",
+                state_dir / "github.com" / "owner" / "repo",
+            ),
+            (
+                "https://host.example/owner/repo",
+                state_dir / "host.example" / "owner" / "repo",
+            ),
+        ]
+        roots = []
+        for url, expected in cases:
+            monkeypatch.setattr(
+                auto_mode, "_remote_url", lambda repo, url=url: url
+            )
+            assert auto_mode._remote_state_root_for(Ctx()) == expected
+            assert auto_mode._default_state_root_for(Ctx()) == expected
+            roots.append(expected)
+        assert len(set(roots)) == len(roots)
+
+        monkeypatch.setattr(
+            auto_mode,
+            "_remote_url",
+            lambda repo: "https://github.com/group/../repo.git",
+        )
+        class OfflineCtx(Ctx):
+            def repo_info(self):
+                raise auto_mode.FactError("gh_unreadable", "offline")
+
+        assert auto_mode._remote_state_root_for(OfflineCtx()) is None
+        with pytest.raises(auto_mode.FactError) as excinfo:
+            auto_mode._default_state_root_for(OfflineCtx())
+        assert "invalid repository key segment" in excinfo.value.detail
+
+    def test_round92_r11_origin_alias_digest_uses_gh_repo_url_host(
+        self, tmp_path, monkeypatch
+    ):
+        calls = []
+        gh_data = {
+            "nameWithOwner": "owner/repo",
+            "defaultBranchRef": {"name": "main"},
+            "url": "https://gh.example.com/owner/repo",
+        }
+
+        def fake_gh_json(repo, args, code=None, timeout=None):
+            calls.append(list(args))
+            return dict(gh_data)
+
+        monkeypatch.setattr(auto_mode, "_gh_json", fake_gh_json)
+        monkeypatch.setattr(
+            auto_mode,
+            "_remote_url",
+            lambda repo: "git@ssh-alias.example.com:owner/repo.git",
+        )
+        info = auto_mode._gh_repo_info(tmp_path)
+        assert info["host"] == "gh.example.com", info
+        assert calls == [
+            ["repo", "view", "--json", "nameWithOwner,defaultBranchRef,url"]
+        ]
+
+        gh_data.pop("url")
+        info = auto_mode._gh_repo_info(tmp_path)
+        assert info["host"] == "ssh-alias.example.com", info
+        gh_data["url"] = "not a valid url"
+        info = auto_mode._gh_repo_info(tmp_path)
+        assert info["host"] == "ssh-alias.example.com", info
+        gh_data["url"] = "https://gh.example.com/owner/repo"
+
+        tip = "b" * 40
+        head = "h" * 40
+        policy_sha = "p" * 40
+        pr = {
+            "number": 12,
+            "title": "PR 12",
+            "author": "michael-wojcik",
+            "headRefOid": head,
+            "baseRefName": "main",
+        }
+        ledger = [
+            _row(
+                "gate",
+                pr=12,
+                decision="allow",
+                head_sha=head,
+                base_sha=tip,
+                policy_sha=policy_sha,
+            )
+        ]
+        monkeypatch.setattr(auto_mode, "_gh_base_tip", lambda *a, **k: tip)
+        monkeypatch.setattr(auto_mode, "_fetch_check_runs", lambda *a, **k: [])
+        monkeypatch.setattr(auto_mode, "_fetch_open_issues", lambda *a, **k: [])
+        monkeypatch.setattr(auto_mode, "_fetch_open_prs", lambda *a, **k: [pr])
+        monkeypatch.setattr(auto_mode, "read_ledger", lambda root: ledger)
+        effective = _policy(motions=["bugs"], security_source="issues")
+
+        class Ctx:
+            repo = tmp_path
+            state_dir_override = None
+
+            def repo_info(self):
+                return auto_mode._gh_repo_info(tmp_path)
+
+            def state_root(self):
+                return tmp_path / "state"
+
+            def policy(self):
+                return {
+                    "effective": effective,
+                    "policy_sha": policy_sha,
+                    "policy_tip": tip,
+                    "source": "live",
+                }
+
+        digest, rc = auto_mode.cmd_digest(Ctx(), None)
+        assert rc == 0
+        assert digest["merge_ready"][0]["url"] == (
+            "https://gh.example.com/owner/repo/pull/12"
+        )
