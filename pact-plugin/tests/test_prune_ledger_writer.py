@@ -737,6 +737,24 @@ def test_a_failed_write_keeps_the_folder_and_writes_no_line(tmp_path, monkeypatc
     assert len(_lines(slug_dir)) == 1
 
 
+def test_a_stop_after_the_ledger_is_closed_is_not_lost(tmp_path, monkeypatch):
+    """The lock stays held, so the ledger is closed, and a stop arrives right after.
+    RED WHEN the cleanup closes the descriptor again: that OSError replaces the stop."""
+    monkeypatch.setattr(session_end, "_lock_ledger_bounded", lambda fd, wait: False)
+    real_close, closed = os.close, []
+
+    def close_then_stop(fd):
+        real_close(fd)
+        closed.append(fd)
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patched:
+        patched.setattr(session_end.os, "close", close_then_stop)
+        with pytest.raises(KeyboardInterrupt):
+            session_end._open_locked_ledger(tmp_path / LEDGER)
+    assert len(closed) == 1
+
+
 # The exact-text pins this module keeps, each with why a behaviour check
 # cannot stand in for it (`fixtures.code_readers.source_text_pins` lists the
 # functions that look a literal up in Python source).

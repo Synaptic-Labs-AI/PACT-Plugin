@@ -450,6 +450,25 @@ def test_a_component_swapped_after_the_check_appends_nothing(tmp_path, monkeypat
     assert list((outside / "inboxes").iterdir()) == [], "the append followed the swapped link"
 
 
+def test_a_stop_after_a_close_in_the_walk_is_not_lost(tmp_path, monkeypatch):
+    """RED WHEN the walk still holds the closed descriptor: its cleanup then closes
+    it a second time, and that OSError replaces the exit."""
+    root, team, _ = _team_and_outside(tmp_path)
+    real_close, closed = os.close, []
+
+    def close_then_stop(fd):
+        real_close(fd)
+        closed.append(fd)
+        if len(closed) == 1:
+            raise SystemExit(143)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(state_file.os, "close", close_then_stop)
+        with pytest.raises(SystemExit):
+            state_file.open_contained_directory(team / "inboxes" / "w.json", root)
+    assert len(set(closed)) == len(closed) == 2, "the walk leaked a descriptor or closed one twice"
+
+
 def _swap_after_walk(monkeypatch, component: Path, target: Path) -> None:
     """Let the walk open its directory, then replace `component` with a symlink."""
     real_walk = state_file.open_contained_directory
