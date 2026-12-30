@@ -58504,3 +58504,1175 @@ class TestRound87Independent:
             None,
         )
         assert auto_mode._resolve_pr_base([], 12) == (None, None)
+
+
+class TestRound88Remediation:
+    TOKEN = "r88tok"
+    RUN_ID = "r88run"
+
+    class _Ctx:
+        def __init__(self, root):
+            self._root = root
+
+        def state_root(self):
+            return self._root
+
+    def _args(self, *argv):
+        return auto_mode.build_parser().parse_args(list(argv))
+
+    def _state(self, base, name="state"):
+        root = base / name
+        t0 = datetime(2026, 12, 30, 12, 0, 0, tzinfo=timezone.utc)
+        with auto_mode._locked(root):
+            auto_mode._write_state_unlocked(
+                root,
+                {
+                    "schema_version": 1,
+                    "lease": {
+                        "token": self.TOKEN,
+                        "run_id": self.RUN_ID,
+                        "holder": "r88-holder",
+                        "started_at": auto_mode.iso_z(t0),
+                        "updated_at": auto_mode.iso_z(t0),
+                        "expires_at": auto_mode.iso_z(
+                            t0 + timedelta(seconds=auto_mode.LEASE_TTL_SECONDS)
+                        ),
+                    },
+                },
+            )
+        return root, t0
+
+    def _pr9(self, title="Add widget"):
+        return {
+            "number": 9,
+            "title": title,
+            "author": "michael-wojcik",
+            "labels": [],
+            "headRefOid": "a" * 40,
+            "headRefName": "f",
+            "baseRefName": "main",
+        }
+
+    def _classify_line(self, line, path="src/config.py"):
+        facts = _facts(
+            files=[_file(path)],
+            paths=[path],
+            numstat={path: {"added": 1, "deleted": 0, "binary": False}},
+            added_lines={path: [line]},
+        )
+        return auto_mode.classify_boundary(facts, _policy())
+
+    # --- R88-1: glued secret keywords and PASS/PW/PWD segment family ---
+
+    def test_round88_r1_glued_and_pass_keys_match(self):
+        glued_keys = (
+            "APIKEY",
+            "APIKEY2",
+            "MY_SECRET2",
+            "PASSWORDHASH",
+            "DBPASSWORD",
+            "SECRETKEY",
+            "AUTHTOKEN",
+            "ACCESSTOKEN",
+            "PRIVATEKEY",
+        )
+        segment_keys = (
+            "DB_PASS",
+            "MYSQL_PASS",
+            "REDIS_PASS",
+            "SMTP_PASS",
+            "PASS",
+            "DB_PW",
+            "DB_PWD",
+        )
+        for key in glued_keys + segment_keys:
+            line = key + "=abcdefghijklmnop"
+            assert auto_mode._line_has_secret(line) is True, key
+            assert self._classify_line(line) == ["secrets"], key
+
+    def test_round88_r1_exclusions_and_cold_prose_stay_clean(self):
+        for key in (
+            "MONKEY",
+            "KEYRING",
+            "TOKENIZER",
+            "SECRETSAUCE",
+            "PASSWORDLESS",
+            "CREDENTIALSX",
+        ):
+            line = key + "=abcdefghijklmnop"
+            assert auto_mode._line_has_secret(line) is False, key
+            assert auto_mode._SECRET_PATTERNS[3].search(line) is None, key
+        for line in (
+            "COMPASS=abcdefghijklmnop",
+            "PASSPORT=abcdefghijklmnop",
+            "DBPASS=abcdefghijklmnop",
+        ):
+            assert auto_mode._line_has_secret(line) is False, line
+
+        cold = (
+            "# NOTE: Configuration changed",
+            "# CORRECT: Transforming array",
+            "ROLE: orchestrator",
+            "HTTP_STATUS = NotImplemented",
+            "DEFAULT_MODE = autoModeEnabled",
+            "ERROR_MESSAGE=SomethingWentWrong",
+        )
+        for line in cold:
+            assert auto_mode._line_has_secret(line) is False, line
+        for path in ("src/app.py", "docs/guide.md"):
+            facts = _facts(
+                files=[_file(path)],
+                paths=[path],
+                numstat={
+                    path: {"added": len(cold), "deleted": 0, "binary": False}
+                },
+                added_lines={path: list(cold)},
+            )
+            assert auto_mode.classify_boundary(facts, _policy()) == [], path
+
+    def test_round88_r1_preserved_controls_bounds_and_negatives(self):
+        positives = (
+            "API_KEY=abcdefghijklmnop",
+            "API_KEY: abcdefghijklmnop",
+            "SECRET_KEY=abcdefghijklmnop",
+            "PRIVATE_KEY=abcdefghijklmnop",
+            "MY_KEY_X=abcdefghijklmnop",
+            "TOKENS=abcdefghijklmnop",
+            "PASSWORD=abcdefghijklmnop",
+            "KEYS=abcdefghijklmnop",
+            "KEY=abcdefghijklmnop",
+            "CREDENTIALS=abcdefghijklmnop",
+            "CREDENTIAL=abcdefghijklmnop",
+            "SECRETS=abcdefghijklmnop",
+            "SECRET=abcdefghijklmnop",
+            "TOKEN=abcdefghijklmnop",
+            "PASSWD=abcdefghijklmnop",
+            "AWS_ACCESS_KEY_ID=abcdefghijklmnop",
+        )
+        for line in positives:
+            assert auto_mode._line_has_secret(line) is True, line
+        quoted_private = (
+            'MY_PRIVATE_KEY_BASE64 = "' + "abcdefghijkl" + '"'
+        )
+        quoted_api = "API_KEY = " + '"' + "abcdefghijkl" + '"'
+        quoted_db_env = (
+            "DB" + "PASS" + "WORD" + "=" + '"' + "abcdefghijklmnop" + '"'
+        )
+        assert auto_mode._line_has_secret(quoted_private) is True
+        assert auto_mode._line_has_secret(quoted_api) is True
+        assert auto_mode._line_has_secret(quoted_db_env) is True
+        assert auto_mode._line_has_secret(
+            "APIKEY=abc123def456ghi789"
+        ) is True
+
+        for line in (
+            "API_KEY=abcdefghij",
+            "api_key = environment_variable",
+            'token = "abcdefgh1234"',
+            "API_KEY=fetchsecretvalue()",
+            'API_KEY=settings["key"]',
+            "api_key=abcdefghijklmnop",
+            "MONKEY=abcdefghijklmnop",
+            "KEYRING=abcdefghijklmnop",
+            "TOKENIZER=abcdefghijklmnop",
+            "SECRETSAUCE=abcdefghijklmnop",
+            "PASSWORDLESS=abcdefghijklmnop",
+            "CREDENTIALSX=abcdefghijklmnop",
+        ):
+            assert auto_mode._line_has_secret(line) is False, line
+
+        assert auto_mode._line_has_secret(
+            "APIKEY" + "A" * 59 + "=abcdefghijklmnop"
+        ) is True
+        assert auto_mode._line_has_secret(
+            "APIKEY" + "A" * 60 + "=abcdefghijklmnop"
+        ) is False
+        assert auto_mode._line_has_secret(
+            "APIKEY" + " " * 64 + "=abcdefghijklmnop"
+        ) is True
+        assert auto_mode._line_has_secret(
+            "APIKEY" + " " * 65 + "=abcdefghijklmnop"
+        ) is False
+        assert auto_mode._line_has_secret(
+            "APIKEY=" + " " * 64 + "abcdefghijklmnop"
+        ) is True
+        assert auto_mode._line_has_secret(
+            "APIKEY=" + " " * 65 + "abcdefghijklmnop"
+        ) is False
+        assert auto_mode._line_has_secret(
+            "APIKEY=" + "a" * 11
+        ) is False
+        assert auto_mode._line_has_secret(
+            "APIKEY=" + "a" * 12
+        ) is True
+        assert auto_mode._line_has_secret(
+            "APIKEY=" + "a" * 1024
+        ) is True
+        assert auto_mode._line_has_secret(
+            "APIKEY=" + "a" * 1025
+        ) is False
+
+    # --- R88-2: answered create items resume without re-supplying proposal ---
+
+    def _create_ledger(
+        self,
+        title="Add widget",
+        *,
+        pr=None,
+        answer="go ahead",
+        job_title=None,
+        park_title=None,
+        gate=None,
+        answered=True,
+    ):
+        key = auto_mode.create_item_key(title)
+        rows = [
+            _job(
+                job_id="j1",
+                item_key=key,
+                motion="create",
+                title=title if job_title is None else job_title,
+                stage="reviewed" if pr else "planned",
+                pr=pr,
+            ),
+            _row("job-end", job_id="j1", outcome="parked"),
+        ]
+        if gate is not None:
+            rows.append(gate)
+        park_fields = {
+            "item_key": key,
+            "needs": "owner",
+            "tried": "t",
+            "recommendation": "r",
+        }
+        if park_title is not None:
+            park_fields["title"] = park_title
+        rows.append(_row("park", **park_fields))
+        if answered:
+            rows.append(_row("answer", item_key=key, text=answer, at=T1))
+        return key, rows
+
+    def test_round88_r2_answered_create_resumes_without_proposal(self):
+        key, ledger = self._create_ledger()
+        result = auto_mode.select_next(
+            _policy(motions=["create"]),
+            _main_health(),
+            "tip1",
+            [],
+            [],
+            [],
+            {},
+            ledger,
+            proposal=None,
+            policy_sha="p" * 40,
+            default_branch="main",
+        )
+        assert result["action"] == "start", result
+        assert result["item"]["item_key"] == key, result
+        assert result["item"]["title"] == "Add widget", result
+        assert result["item"]["pr_number"] is None, result
+        assert result["item"]["owner_answer"] == {
+            "text": "go ahead",
+            "at": T1,
+        }
+
+    def test_round88_r2_answered_create_with_open_pr_prefers_origin(self):
+        key, ledger = self._create_ledger(pr=9)
+        result = auto_mode.select_next(
+            _policy(motions=["backlog", "stack", "create"]),
+            _main_health(),
+            "tip1",
+            [],
+            [self._pr9()],
+            [],
+            {9: ["src/app.py"]},
+            ledger,
+            proposal=None,
+            policy_sha="p" * 40,
+            default_branch="main",
+        )
+        assert result["action"] == "start", result
+        assert result["item"]["item_key"] == key, result
+        assert result["item"]["pr_number"] == 9, result
+        assert result["item"]["owner_answer"] == {
+            "text": "go ahead",
+            "at": T1,
+        }
+        assert result["skipped"] == [], result
+
+    def test_round88_r2_stale_gate_allow_does_not_preempt_answered_create(self):
+        gate = _row(
+            "gate",
+            pr=9,
+            decision="allow",
+            head_sha="a" * 40,
+            base_sha="o" * 40,
+            policy_sha="p" * 40,
+            reasons=[],
+        )
+        key, ledger = self._create_ledger(pr=9, gate=gate)
+        result = auto_mode.select_next(
+            _policy(motions=["backlog", "stack", "create"]),
+            _main_health(),
+            "tip1",
+            [],
+            [self._pr9()],
+            [],
+            {9: ["src/app.py"]},
+            ledger,
+            proposal=None,
+            policy_sha="p" * 40,
+            default_branch="main",
+        )
+        assert result["action"] == "start", result
+        assert result["item"]["item_key"] == key, result
+        assert result["item"]["pr_number"] == 9, result
+        assert result["item"]["owner_answer"]["text"] == "go ahead"
+
+    def test_round88_r2_create_disabled_selects_pr_with_origin_answer(self):
+        _, ledger = self._create_ledger(pr=9)
+        result = auto_mode.select_next(
+            _policy(motions=["backlog"]),
+            _main_health(),
+            "tip1",
+            [],
+            [self._pr9()],
+            [],
+            {9: ["src/app.py"]},
+            ledger,
+            proposal=None,
+            policy_sha="p" * 40,
+            default_branch="main",
+        )
+        assert result["action"] == "start", result
+        assert result["item"]["item_key"] == "pr:9", result
+        assert result["item"]["owner_answer"]["text"] == "go ahead"
+
+    def test_round88_r2_title_recovery_from_park_row_and_fail_closed(self):
+        key, ledger = self._create_ledger(
+            job_title="stale title",
+            park_title="Add widget",
+        )
+        result = auto_mode.select_next(
+            _policy(motions=["create"]),
+            _main_health(),
+            "tip1",
+            [],
+            [],
+            [],
+            {},
+            ledger,
+            proposal=None,
+            policy_sha="p" * 40,
+            default_branch="main",
+        )
+        assert result["action"] == "start", result
+        assert result["item"]["item_key"] == key, result
+
+        _, bad = self._create_ledger(job_title="stale title")
+        result = auto_mode.select_next(
+            _policy(motions=["create"]),
+            _main_health(),
+            "tip1",
+            [],
+            [],
+            [],
+            {},
+            bad,
+            proposal=None,
+            policy_sha="p" * 40,
+            default_branch="main",
+        )
+        assert result["action"] == "none", result
+        assert result["reason"] == "nothing_actionable", result
+
+    def test_round88_r2_unanswered_create_without_proposal_unchanged(self):
+        _, ledger = self._create_ledger(answered=False)
+        result = auto_mode.select_next(
+            _policy(motions=["create"]),
+            _main_health(),
+            "tip1",
+            [],
+            [],
+            [],
+            {},
+            ledger,
+            proposal=None,
+            policy_sha="p" * 40,
+            default_branch="main",
+        )
+        assert result["action"] == "none", result
+        assert result["reason"] == "nothing_actionable", result
+        assert result["create_ready"] is True, result
+
+    # --- R88-3: pr:<n> carries answers recorded under its origin keys ---
+
+    def _main_red_ledger(
+        self,
+        tip,
+        *,
+        answer="proceed",
+        own_answer=None,
+        own_first=False,
+        answered=True,
+    ):
+        key = f"main-red:{tip}"
+        rows = [
+            _job(
+                job_id="j1",
+                item_key=key,
+                motion="main-red",
+                title="main red",
+                opens_pr=False,
+                stage="reviewed",
+                pr=9,
+            ),
+            _row("job-end", job_id="j1", outcome="parked"),
+            _row(
+                "park",
+                item_key=key,
+                needs="owner",
+                tried="t",
+                recommendation="r",
+            ),
+        ]
+        if answered and own_answer is not None and own_first:
+            rows.append(
+                _row("answer", item_key="pr:9", text=own_answer, at=T0)
+            )
+        if answered:
+            rows.append(
+                _row("answer", item_key=key, text=answer, at=T0)
+            )
+        if answered and own_answer is not None and not own_first:
+            rows.append(
+                _row("answer", item_key="pr:9", text=own_answer, at=T1)
+            )
+        return key, rows
+
+    def test_round88_r3_origin_answer_surfaced_on_pr_item(self):
+        tip = "b" * 40
+        _, ledger = self._main_red_ledger(tip)
+        result = auto_mode.select_next(
+            _policy(motions=["main-red", "backlog"]),
+            _main_health(state="green", tip=tip),
+            tip,
+            [],
+            [self._pr9("Fix main")],
+            [],
+            {9: ["src/app.py"]},
+            ledger,
+            proposal=None,
+            policy_sha="p" * 40,
+            default_branch="main",
+        )
+        assert result["action"] == "start", result
+        assert result["item"]["item_key"] == "pr:9", result
+        assert result["item"]["owner_answer"] == {
+            "text": "proceed",
+            "at": T0,
+        }
+
+    def test_round88_r3_latest_answer_across_pr_and_origin_keys(self):
+        tip = "b" * 40
+        _, ledger = self._main_red_ledger(tip, own_answer="own answer")
+        result = auto_mode.select_next(
+            _policy(motions=["main-red", "backlog"]),
+            _main_health(state="green", tip=tip),
+            tip,
+            [],
+            [self._pr9("Fix main")],
+            [],
+            {9: ["src/app.py"]},
+            ledger,
+            proposal=None,
+            policy_sha="p" * 40,
+            default_branch="main",
+        )
+        assert result["item"]["owner_answer"]["text"] == "own answer"
+
+        _, reversed_ledger = self._main_red_ledger(
+            tip,
+            answer="newer origin answer",
+            own_answer="older own answer",
+            own_first=True,
+        )
+        # own_first puts both at T0; the later ledger row wins.
+        result = auto_mode.select_next(
+            _policy(motions=["main-red", "backlog"]),
+            _main_health(state="green", tip=tip),
+            tip,
+            [],
+            [self._pr9("Fix main")],
+            [],
+            {9: ["src/app.py"]},
+            reversed_ledger,
+            proposal=None,
+            policy_sha="p" * 40,
+            default_branch="main",
+        )
+        assert result["item"]["owner_answer"]["text"] == "newer origin answer"
+
+    def test_round88_r3_resume_pr_job_carries_origin_answer(self):
+        tip = "b" * 40
+        origin = f"main-red:{tip}"
+        ledger = [
+            _job(
+                job_id="j-old",
+                item_key=origin,
+                motion="main-red",
+                opens_pr=False,
+                stage="reviewed",
+                pr=9,
+            ),
+            _row("job-end", job_id="j-old", outcome="parked"),
+            _row("answer", item_key=origin, text="resume answer", at=T0),
+            _job(
+                job_id="j-open",
+                item_key="pr:9",
+                motion="backlog",
+                pr=9,
+                stage="implemented",
+            ),
+        ]
+        result = auto_mode.select_next(
+            _policy(motions=["main-red", "backlog"]),
+            _main_health(state="green", tip=tip),
+            tip,
+            [],
+            [self._pr9("Fix main")],
+            [],
+            {9: ["src/app.py"]},
+            ledger,
+            proposal=None,
+            policy_sha="p" * 40,
+            default_branch="main",
+        )
+        assert result["action"] == "resume", result
+        assert result["job"]["item_key"] == "pr:9", result
+        assert result["job"]["owner_answer"]["text"] == "resume answer"
+
+    def test_round88_r3_unanswered_controls(self):
+        tip = "b" * 40
+        _, unanswered = self._main_red_ledger(tip, answered=False)
+        result = auto_mode.select_next(
+            _policy(motions=["main-red", "backlog"]),
+            _main_health(state="green", tip=tip),
+            tip,
+            [],
+            [self._pr9("Fix main")],
+            [],
+            {9: ["src/app.py"]},
+            unanswered,
+            proposal=None,
+            policy_sha="p" * 40,
+            default_branch="main",
+        )
+        assert result["action"] == "none", result
+        assert result["reason"] == "nothing_actionable", result
+        assert result["item"] is None, result
+
+        gate = _row(
+            "gate",
+            pr=9,
+            decision="allow",
+            head_sha="a" * 40,
+            base_sha="o" * 40,
+            policy_sha="p" * 40,
+            reasons=[],
+        )
+        stale_ledger = [
+            _job(
+                job_id="j1",
+                item_key=f"main-red:{tip}",
+                motion="main-red",
+                opens_pr=False,
+                stage="reviewed",
+                pr=9,
+            ),
+            _row("job-end", job_id="j1", outcome="merge-ready"),
+            gate,
+        ]
+        result = auto_mode.select_next(
+            _policy(motions=["main-red", "backlog"]),
+            _main_health(state="green", tip=tip),
+            tip,
+            [],
+            [self._pr9("Fix main")],
+            [],
+            {9: ["src/app.py"]},
+            stale_ledger,
+            proposal=None,
+            policy_sha="p" * 40,
+            default_branch="main",
+        )
+        assert result["action"] == "start", result
+        assert result["item"]["item_key"] == "pr:9", result
+        assert "owner_answer" not in result["item"], result
+
+    # --- R88-4: cmd_end appends run-end before persisting lease-cleared state ---
+
+    def test_round88_r4_cmd_end_append_failure_keeps_lease(
+        self, tmp_path, monkeypatch
+    ):
+        root, t0 = self._state(tmp_path)
+        monkeypatch.setattr(auto_mode, "utcnow", lambda: t0)
+        before = auto_mode._read_state_readonly(root)
+
+        def boom(*args, **kwargs):
+            raise OSError("ledger append failed")
+
+        monkeypatch.setattr(auto_mode, "_append_ledger_unlocked", boom)
+        with pytest.raises(OSError):
+            auto_mode.cmd_end(
+                self._Ctx(root), self._args("end", "--token", self.TOKEN)
+            )
+        after = auto_mode._read_state_readonly(root)
+        assert after["lease"] == before["lease"]
+        assert after["lease"]["token"] == self.TOKEN
+        ledger_path = root / "ledger.jsonl"
+        rows = auto_mode.read_ledger(root) if ledger_path.exists() else []
+        assert not any(row.get("event") == "run-end" for row in rows)
+
+    def test_round88_r4_cmd_end_append_before_state_write(
+        self, tmp_path, monkeypatch
+    ):
+        root, t0 = self._state(tmp_path)
+        monkeypatch.setattr(auto_mode, "utcnow", lambda: t0)
+        calls = []
+        real_append = auto_mode._append_ledger_unlocked
+        real_write = auto_mode._write_state_unlocked
+
+        def append(*args, **kwargs):
+            calls.append("append")
+            return real_append(*args, **kwargs)
+
+        def write(*args, **kwargs):
+            calls.append("write")
+            return real_write(*args, **kwargs)
+
+        monkeypatch.setattr(auto_mode, "_append_ledger_unlocked", append)
+        monkeypatch.setattr(auto_mode, "_write_state_unlocked", write)
+        payload, rc = auto_mode.cmd_end(
+            self._Ctx(root), self._args("end", "--token", self.TOKEN)
+        )
+        assert rc == 0
+        assert payload == {"released": True}
+        assert calls == ["append", "write"]
+        state = auto_mode._read_state_readonly(root)
+        assert state["lease"] is None
+        rows = [
+            row
+            for row in auto_mode.read_ledger(root)
+            if row.get("event") == "run-end"
+        ]
+        assert len(rows) == 1
+        assert rows[0]["run_id"] == self.RUN_ID
+        assert rows[0]["at"] == auto_mode.iso_z(t0)
+
+
+class TestRound88Independent:
+    _CREATE_TITLE = "Refactor parser pipeline"
+    _POLICY_SHA = "q" * 40
+    _TIP = "tip-r88-ind"
+    _MAIN_TIP = "e" * 40
+    _TOKEN = "ind_r88_token"
+    _RUN_ID = "ind_r88_run"
+
+    class _Ctx:
+        def __init__(self, root):
+            self._root = root
+
+        def state_root(self):
+            return self._root
+
+    def _args(self, *argv):
+        return auto_mode.build_parser().parse_args(list(argv))
+
+    def _select(
+        self,
+        ledger,
+        motions,
+        *,
+        prs=None,
+        main_health=None,
+        pr_files=None,
+        proposal=None,
+        tip=None,
+    ):
+        tip = self._TIP if tip is None else tip
+        return auto_mode.select_next(
+            _policy(motions=motions),
+            main_health or _main_health(),
+            tip,
+            [],
+            prs or [],
+            [],
+            pr_files or {},
+            ledger,
+            proposal=proposal,
+            policy_sha=self._POLICY_SHA,
+            default_branch="main",
+        )
+
+    def _line_facts(self, line, path="deploy/settings.py"):
+        return _facts(
+            files=[_file(path)],
+            paths=[path],
+            numstat={path: {"added": 1, "deleted": 0, "binary": False}},
+            added_lines={path: [line]},
+        )
+
+    # --- R88-1: glued secret keywords and underscore PASS/PW/PWD segments ---
+
+    def test_round88_ind_glued_and_pass_keys_match(self):
+        glued = (
+            "APIKEY",
+            "DBPASSWORD",
+            "SECRETKEY",
+            "AUTHTOKEN",
+            "ACCESSTOKEN",
+            "PRIVATEKEY",
+            "PASSWORDHASH",
+            "APIKEY2",
+            "MY_SECRET2",
+        )
+        segments = (
+            "DB_PASS",
+            "MYSQL_PASS",
+            "REDIS_PASS",
+            "SMTP_PASS",
+            "PASS",
+            "DB_PW",
+            "DB_PWD",
+        )
+        value = "abcdefghijklmnop"
+        for key in glued + segments:
+            line = key + "=" + value
+            assert auto_mode._line_has_secret(line) is True, key
+            assert (
+                auto_mode.classify_boundary(
+                    self._line_facts(line), _policy()
+                )
+                == ["secrets"]
+            ), key
+
+    def test_round88_ind_exclusions_and_cold_prose_clean(self):
+        value = "abcdefghijklmnop"
+        for key in (
+            "MONKEY",
+            "KEYRING",
+            "TOKENIZER",
+            "SECRETSAUCE",
+            "PASSWORDLESS",
+            "CREDENTIALSX",
+            "COMPASS",
+            "PASSPORT",
+            "DBPASS",
+        ):
+            line = key + "=" + value
+            assert auto_mode._line_has_secret(line) is False, key
+            assert auto_mode._SECRET_PATTERNS[3].search(line) is None, key
+
+        cold = (
+            "# NOTE: Configuration changed",
+            "# CORRECT: Transforming array",
+            "ROLE: orchestrator",
+            "HTTP_STATUS = NotImplemented",
+            "DEFAULT_MODE = autoModeEnabled",
+            "ERROR_MESSAGE=SomethingWentWrong",
+        )
+        for line in cold:
+            assert auto_mode._line_has_secret(line) is False, line
+        for path in ("deploy/settings.py", "docs/runbook.md"):
+            facts = _facts(
+                files=[_file(path)],
+                paths=[path],
+                numstat={
+                    path: {"added": len(cold), "deleted": 0, "binary": False}
+                },
+                added_lines={path: list(cold)},
+            )
+            assert (
+                auto_mode.classify_boundary(facts, _policy()) == []
+            ), path
+
+    def test_round88_ind_preserved_positives_and_bounds(self):
+        value = "abcdefghijklmnop"
+        for key in ("API" + "_KEY", "SECRET" + "_KEY", "PRIVATE" + "_KEY"):
+            line = key + "=" + value
+            assert auto_mode._line_has_secret(line) is True, key
+        quoted_private = (
+            "MY_PRIVATE_" + "KEY_BASE64" + " = " + '"' + "abcdefghijkl" + '"'
+        )
+        quoted_aws = (
+            "AWS_ACCESS_" + "KEY_ID = " + '"' + "AKIA" + "IOSFODNN7EXAMPLE" + '"'
+        )
+        assert auto_mode._line_has_secret(quoted_private) is True
+        assert auto_mode._line_has_secret(quoted_aws) is True
+
+        assert auto_mode._line_has_secret(
+            "APIKEY" + "A" * 59 + "=" + value
+        ) is True
+        assert auto_mode._line_has_secret(
+            "APIKEY" + "A" * 60 + "=" + value
+        ) is False
+        assert auto_mode._line_has_secret("APIKEY=" + "a" * 11) is False
+        assert auto_mode._line_has_secret("APIKEY=" + "a" * 12) is True
+        assert auto_mode._line_has_secret("APIKEY=" + "a" * 1024) is True
+        assert auto_mode._line_has_secret("APIKEY=" + "a" * 1025) is False
+
+    # --- R88-2: answered create items resume without re-supplying proposal ---
+
+    def _pr9(self, title="Repair scheduler"):
+        return {
+            "number": 9,
+            "title": title,
+            "author": "michael-wojcik",
+            "labels": [],
+            "headRefOid": "c" * 40,
+            "headRefName": "fix/scheduler",
+            "baseRefName": "main",
+        }
+
+    def _create_ledger(
+        self,
+        *,
+        job_title=None,
+        park_title=None,
+        answer="ship the refactor",
+        pr=None,
+        gate=False,
+        answered=True,
+    ):
+        title = self._CREATE_TITLE
+        key = auto_mode.create_item_key(title)
+        if job_title is None:
+            job_title = "  " + title.replace(" ", "   ") + "  "
+        rows = [
+            _job(
+                job_id="cj1",
+                item_key=key,
+                motion="create",
+                title=job_title,
+                stage="reviewed" if pr else "planned",
+                pr=pr,
+            ),
+            _row("job-end", job_id="cj1", outcome="parked"),
+        ]
+        if gate:
+            rows.append(
+                _row(
+                    "gate",
+                    pr=9,
+                    decision="allow",
+                    head_sha="c" * 40,
+                    base_sha="0" * 40,
+                    policy_sha=self._POLICY_SHA,
+                    reasons=[],
+                )
+            )
+        park_fields = {
+            "item_key": key,
+            "needs": "owner",
+            "tried": "plan",
+            "recommendation": "ready",
+        }
+        if park_title is not None:
+            park_fields["title"] = park_title
+        rows.append(_row("park", **park_fields))
+        if answered:
+            rows.append(_row("answer", item_key=key, text=answer, at=T1))
+        return key, rows
+
+    def test_round88_ind_answered_create_resumes_without_proposal(self):
+        key, ledger = self._create_ledger()
+        result = self._select(ledger, ["create"])
+        assert result["action"] == "start", result
+        assert result["item"]["item_key"] == key, result
+        assert result["item"]["title"] == self._CREATE_TITLE, result
+        assert result["item"]["pr_number"] is None, result
+        assert result["item"]["owner_answer"] == {
+            "text": "ship the refactor",
+            "at": T1,
+        }
+        assert result["skipped"] == [], result
+
+    def test_round88_ind_answered_create_with_open_pr_keeps_origin(self):
+        key, ledger = self._create_ledger(pr=9, answer="go ahead with it")
+        result = self._select(
+            ledger,
+            ["backlog", "stack", "create"],
+            prs=[self._pr9()],
+            pr_files={9: ["src/engine.py"]},
+        )
+        assert result["action"] == "start", result
+        assert result["item"]["item_key"] == key, result
+        assert result["item"]["pr_number"] == 9, result
+        assert result["item"]["owner_answer"] == {
+            "text": "go ahead with it",
+            "at": T1,
+        }
+        assert result["skipped"] == [], result
+
+    def test_round88_ind_stale_gate_allow_does_not_preempt_answered_create(self):
+        key, ledger = self._create_ledger(
+            pr=9, gate=True, answer="go ahead with it"
+        )
+        result = self._select(
+            ledger,
+            ["backlog", "stack", "create"],
+            prs=[self._pr9()],
+            pr_files={9: ["src/engine.py"]},
+        )
+        assert result["action"] == "start", result
+        assert result["item"]["item_key"] == key, result
+        assert result["item"]["pr_number"] == 9, result
+        assert result["item"]["owner_answer"]["text"] == "go ahead with it"
+
+    def test_round88_ind_create_disabled_falls_through_to_pr_with_answer(self):
+        key, ledger = self._create_ledger(pr=9, answer="ship the refactor")
+        result = self._select(
+            ledger,
+            ["backlog"],
+            prs=[self._pr9()],
+            pr_files={9: ["src/engine.py"]},
+        )
+        assert result["action"] == "start", result
+        assert result["item"]["item_key"] == "pr:9", result
+        assert result["item"]["pr_number"] == 9, result
+        assert result["item"]["title"] == "Repair scheduler", result
+        assert result["item"]["owner_answer"] == {
+            "text": "ship the refactor",
+            "at": T1,
+        }
+        assert key != "pr:9"
+
+    def test_round88_ind_create_title_recovery_and_fail_closed(self):
+        key, recovered = self._create_ledger(
+            job_title="stale draft", park_title=self._CREATE_TITLE
+        )
+        result = self._select(recovered, ["create"])
+        assert result["action"] == "start", result
+        assert result["item"]["item_key"] == key, result
+        assert result["item"]["title"] == self._CREATE_TITLE, result
+        assert result["item"]["owner_answer"]["text"] == "ship the refactor"
+
+        _, bad = self._create_ledger(job_title="stale draft", park_title=None)
+        result = self._select(bad, ["create"])
+        assert result["action"] == "none", result
+        assert result["reason"] == "nothing_actionable", result
+        assert result["item"] is None, result
+        assert result["create_ready"] is True, result
+
+    # --- R88-3: pr:<n> surfaces answers recorded under origin item keys ---
+
+    def _main_red_ledger(
+        self,
+        *,
+        origin_answer="retry after triage",
+        origin_at=T0,
+        own_answer=None,
+        own_at=T1,
+        own_first=False,
+        answered=True,
+        gate=False,
+        park=True,
+    ):
+        tip = self._MAIN_TIP
+        origin = f"main-red:{tip}"
+        rows = [
+            _job(
+                job_id="mr-x",
+                item_key=origin,
+                motion="main-red",
+                title="main red",
+                opens_pr=False,
+                stage="reviewed",
+                pr=9,
+            ),
+            _row(
+                "job-end",
+                job_id="mr-x",
+                outcome="parked" if park else "merge-ready",
+            ),
+        ]
+        if gate:
+            rows.append(
+                _row(
+                    "gate",
+                    pr=9,
+                    decision="allow",
+                    head_sha="c" * 40,
+                    base_sha="2" * 40,
+                    policy_sha=self._POLICY_SHA,
+                    reasons=[],
+                )
+            )
+        if park:
+            rows.append(
+                _row(
+                    "park",
+                    item_key=origin,
+                    needs="owner",
+                    tried="triage",
+                    recommendation="retry",
+                )
+            )
+        if answered and own_answer is not None and own_first:
+            rows.append(
+                _row("answer", item_key="pr:9", text=own_answer, at=own_at)
+            )
+        if answered:
+            rows.append(
+                _row("answer", item_key=origin, text=origin_answer, at=origin_at)
+            )
+        if answered and own_answer is not None and not own_first:
+            rows.append(
+                _row("answer", item_key="pr:9", text=own_answer, at=own_at)
+            )
+        return rows
+
+    def _select_main_red(self, ledger):
+        return self._select(
+            ledger,
+            ["main-red", "backlog"],
+            prs=[self._pr9()],
+            main_health=_main_health(state="green", tip=self._MAIN_TIP),
+            pr_files={9: ["src/engine.py"]},
+            tip=self._MAIN_TIP,
+        )
+
+    def test_round88_ind_main_red_origin_answer_surfaced_on_pr(self):
+        ledger = self._main_red_ledger(origin_answer="retry after triage")
+        result = self._select_main_red(ledger)
+        assert result["action"] == "start", result
+        assert result["item"]["item_key"] == "pr:9", result
+        assert result["item"]["owner_answer"] == {
+            "text": "retry after triage",
+            "at": T0,
+        }
+
+    def test_round88_ind_latest_answer_across_pr_and_origin(self):
+        ledger = self._main_red_ledger(
+            origin_answer="early origin answer",
+            origin_at=T0,
+            own_answer="later own answer",
+            own_at=T1,
+        )
+        result = self._select_main_red(ledger)
+        assert result["item"]["owner_answer"] == {
+            "text": "later own answer",
+            "at": T1,
+        }
+
+        ledger = self._main_red_ledger(
+            origin_answer="later origin answer",
+            origin_at=T1,
+            own_answer="early own answer",
+            own_at=T0,
+            own_first=True,
+        )
+        result = self._select_main_red(ledger)
+        assert result["item"]["owner_answer"] == {
+            "text": "later origin answer",
+            "at": T1,
+        }
+
+    def test_round88_ind_unanswered_origin_controls(self):
+        ledger = self._main_red_ledger(answered=False)
+        result = self._select_main_red(ledger)
+        assert result["action"] == "none", result
+        assert result["reason"] == "nothing_actionable", result
+        assert result["item"] is None, result
+
+        gate_ledger = self._main_red_ledger(
+            answered=False, gate=True, park=False
+        )
+        result = self._select_main_red(gate_ledger)
+        assert result["action"] == "start", result
+        assert result["item"]["item_key"] == "pr:9", result
+        assert "owner_answer" not in result["item"], result
+
+    # --- R88-4: cmd_end appends run-end before persisting lease-cleared state ---
+
+    def _state(self, base, name):
+        root = base / name
+        t0 = datetime(2026, 12, 30, 13, 0, 0, tzinfo=timezone.utc)
+        with auto_mode._locked(root):
+            auto_mode._write_state_unlocked(
+                root,
+                {
+                    "schema_version": 1,
+                    "lease": {
+                        "token": self._TOKEN,
+                        "run_id": self._RUN_ID,
+                        "holder": "ind88-holder",
+                        "started_at": auto_mode.iso_z(t0),
+                        "updated_at": auto_mode.iso_z(t0),
+                        "expires_at": auto_mode.iso_z(
+                            t0 + timedelta(seconds=auto_mode.LEASE_TTL_SECONDS)
+                        ),
+                    },
+                },
+            )
+        return root, t0
+
+    def test_round88_ind_cmd_end_append_failure_keeps_lease(
+        self, tmp_path, monkeypatch
+    ):
+        root, t0 = self._state(tmp_path, "ind_state_fail")
+        monkeypatch.setattr(auto_mode, "utcnow", lambda: t0)
+        before = auto_mode._read_state_readonly(root)
+
+        def boom(*args, **kwargs):
+            raise OSError("ledger append failed")
+
+        monkeypatch.setattr(auto_mode, "_append_ledger_unlocked", boom)
+        with pytest.raises(OSError):
+            auto_mode.cmd_end(
+                self._Ctx(root), self._args("end", "--token", self._TOKEN)
+            )
+        after = auto_mode._read_state_readonly(root)
+        assert after["lease"] == before["lease"]
+        assert after["lease"]["token"] == self._TOKEN
+        ledger_path = root / "ledger.jsonl"
+        rows = auto_mode.read_ledger(root) if ledger_path.exists() else []
+        assert not any(row.get("event") == "run-end" for row in rows)
+
+    def test_round88_ind_cmd_end_appends_run_end_before_state_write(
+        self, tmp_path, monkeypatch
+    ):
+        root, t0 = self._state(tmp_path, "ind_state_ok")
+        monkeypatch.setattr(auto_mode, "utcnow", lambda: t0)
+        calls = []
+        real_append = auto_mode._append_ledger_unlocked
+        real_write = auto_mode._write_state_unlocked
+
+        def append(*args, **kwargs):
+            calls.append("append")
+            return real_append(*args, **kwargs)
+
+        def write(*args, **kwargs):
+            calls.append("write")
+            return real_write(*args, **kwargs)
+
+        monkeypatch.setattr(auto_mode, "_append_ledger_unlocked", append)
+        monkeypatch.setattr(auto_mode, "_write_state_unlocked", write)
+        payload, rc = auto_mode.cmd_end(
+            self._Ctx(root), self._args("end", "--token", self._TOKEN)
+        )
+        assert rc == 0
+        assert payload == {"released": True}
+        assert calls == ["append", "write"]
+        state = auto_mode._read_state_readonly(root)
+        assert state["lease"] is None
+        rows = [
+            row
+            for row in auto_mode.read_ledger(root)
+            if row.get("event") == "run-end"
+        ]
+        assert len(rows) == 1
+        assert rows[0]["run_id"] == self._RUN_ID
+        assert rows[0]["at"] == auto_mode.iso_z(t0)
+

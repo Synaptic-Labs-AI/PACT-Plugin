@@ -441,9 +441,18 @@ _SECRET_PATTERNS = (
     re.compile(
         r"\b"
         r"(?=[A-Z][A-Z0-9_]{0,64}[\"']?\s{0,64}[:=])"
-        r"(?=(?:[A-Z0-9_]{0,63}_)?"
-        r"(?:CREDENTIALS|CREDENTIAL|PASSWORD|PASSWD|SECRETS|SECRET|TOKENS|TOKEN|KEYS|KEY)"
-        r"(?:_[A-Z0-9_]{0,63})?[\"']?\s{0,64}[:=])"
+        r"(?=(?:"
+        r"[A-Z0-9_]*?(?:"
+        r"CREDENTIALS(?!X)|CREDENTIAL(?!S)|"
+        r"PASSWORD(?!LESS)|PASSWD|"
+        r"SECRETS(?!AUCE)|SECRET(?!SAUCE)|"
+        r"TOKENS|TOKEN(?!IZER)|"
+        r"(?<!MON)(?:KEYS|KEY(?!RING))"
+        r")[A-Z0-9_]*?[\"']?\s{0,64}[:=]"
+        r"|"
+        r"[A-Z0-9_]*?(?<![A-Z0-9])(?:PASS|PW|PWD)"
+        r"(?:_|[\"']?\s{0,64}[:=])"
+        r"))"
         r"[A-Z][A-Z0-9_]{0,64}[\"']?\s{0,64}[:=]\s{0,64}"
         r"(?!(?:[A-Za-z_][A-Za-z0-9_]{0,64}\.){0,64}[A-Za-z_][A-Za-z0-9_]{0,64}\s{0,64}[\(\[{])"
         r"[A-Za-z]{12,1024}(?![A-Za-z0-9_])"
@@ -2366,6 +2375,16 @@ def latest_answer_row(item_key: str, ledger: list[dict]):
     return found
 
 
+def latest_answer_row_for_keys(item_keys, ledger: list[dict]):
+    """The latest `answer` row across a set of item keys, or None."""
+    wanted = {key for key in item_keys if isinstance(key, str)}
+    found = None
+    for row in ledger:
+        if row.get("event") == "answer" and row.get("item_key") in wanted:
+            found = row
+    return found
+
+
 def latest_plan_path(item_key: str, ledger: list[dict]):
     """The latest non-empty job plan_path recorded for an item, or None."""
     path = None
@@ -2829,6 +2848,36 @@ def _pr_origin_item_keys(ledger: list[dict], number: int) -> set[str]:
     return keys
 
 
+def _selection_answer_row(item_key: str, ledger: list[dict]):
+    """Latest answer for an item key, including a pr:<n> item's origin keys."""
+    keys = {item_key} if isinstance(item_key, str) else set()
+    if isinstance(item_key, str) and item_key.startswith("pr:"):
+        try:
+            number = int(item_key.split(":", 1)[1])
+        except ValueError:
+            number = None
+        if number is not None and number > 0:
+            keys |= _pr_origin_item_keys(ledger, number)
+    return latest_answer_row_for_keys(keys, ledger)
+
+
+def _create_proposal_norm_from_ledger(item_key: str, ledger: list[dict]) -> str:
+    """Recover and validate a create:<hash> item's title from its ledger rows."""
+    if not isinstance(item_key, str) or not item_key.startswith("create:"):
+        return ""
+    for row in reversed(ledger):
+        if not isinstance(row, dict) or row.get("item_key") != item_key:
+            continue
+        for field in ("title", "proposal_norm", "proposal"):
+            candidate = row.get(field)
+            if not isinstance(candidate, str) or not candidate.strip():
+                continue
+            normalized = normalize_title(candidate)
+            if normalized and create_item_key(normalized) == item_key:
+                return normalized
+    return ""
+
+
 def _origin_item_eligible(
     item_key: str,
     policy: dict,
@@ -2884,13 +2933,18 @@ def _pr_origin_answered_ineligible(
             continue
         if not parked_answered(key, ledger):
             continue
+        effective_proposal_norm = proposal_norm
+        if key.startswith("create:") and not effective_proposal_norm:
+            effective_proposal_norm = _create_proposal_norm_from_ledger(
+                key, ledger
+            )
         if not _origin_item_eligible(
             key,
             policy,
             main_health,
             default_tip,
             create_enabled=create_enabled,
-            proposal_norm=proposal_norm,
+            proposal_norm=effective_proposal_norm,
             open_alert_keys=open_alert_keys,
         ):
             return True
@@ -3240,7 +3294,7 @@ def select_next(
             prior_plan = latest_plan_path(in_flight_key, ledger)
             if prior_plan is not None:
                 job_view["plan_path"] = prior_plan
-        answer = latest_answer_row(in_flight_key, ledger)
+        answer = _selection_answer_row(in_flight_key, ledger)
         if answer is not None:
             job_view["owner_answer"] = {"text": answer.get("text"), "at": answer.get("at")}
         return {
@@ -3293,6 +3347,25 @@ def select_next(
             for key in pr_origin_item_keys(number)
         )
 
+    recovered_create_norms: dict[str, str] = {}
+    if not proposal_norm:
+        seen_create_keys: set[str] = set()
+        for row in ledger:
+            key = row.get("item_key") if isinstance(row, dict) else None
+            if not isinstance(key, str) or not key.startswith("create:"):
+                continue
+            if key in seen_create_keys:
+                continue
+            seen_create_keys.add(key)
+            recovered = _create_proposal_norm_from_ledger(key, ledger)
+            if recovered:
+                recovered_create_norms[key] = recovered
+
+    def effective_proposal_norm(item_key: str) -> str:
+        if not proposal_norm and item_key in recovered_create_norms:
+            return recovered_create_norms[item_key]
+        return proposal_norm
+
     def origin_item_eligible(item_key: str) -> bool:
         return _origin_item_eligible(
             item_key,
@@ -3300,13 +3373,21 @@ def select_next(
             main_health,
             default_tip,
             create_enabled=create_enabled,
-            proposal_norm=proposal_norm,
+            proposal_norm=effective_proposal_norm(item_key),
             open_alert_keys=open_alert_keys,
         )
 
     def pr_origin_parked_answered(number: int) -> bool:
         return any(
             not key.startswith(("issue:", "pr:"))
+            and origin_item_eligible(key)
+            and parked_answered(key, ledger)
+            for key in pr_origin_item_keys(number)
+        )
+
+    def pr_origin_parked_answered_create(number: int) -> bool:
+        return any(
+            key.startswith("create:")
             and origin_item_eligible(key)
             and parked_answered(key, ledger)
             for key in pr_origin_item_keys(number)
@@ -3438,6 +3519,8 @@ def select_next(
             if is_non_default_base(number):
                 return "non_default_base"
             if number in stale_allow_prs:
+                if pr_origin_parked_answered_create(number):
+                    return "origin_answered"
                 # A stale gate allow re-gates as pr:<n>, even when a
                 # non-issue origin item was park-answered while eligible.
                 return None
@@ -3523,7 +3606,7 @@ def select_next(
                     pr_by_number.get(existing_pr)
                 )
         item["plan_path"] = latest_plan_path(item["item_key"], ledger)
-        answer = latest_answer_row(item["item_key"], ledger)
+        answer = _selection_answer_row(item["item_key"], ledger)
         if answer is not None:
             item["owner_answer"] = {"text": answer.get("text"), "at": answer.get("at")}
         return {
@@ -3713,36 +3796,53 @@ def select_next(
             continue
 
         if motion == "create":
-            if not proposal_norm:
-                continue
-            key = create_item_key(proposal_norm)
-            reason = skip_reason(key)
-            if reason in ("parked_skip", "non_default_base", "untrusted_author"):
-                record_skip(key, motion, reason)
-            if not cap_allows_item(key):
-                continue
-            if reason:
-                continue
-            if (
-                key in all_job_keys
-                and not parked_answered(key, ledger)
-                and key not in merge_ready_job_keys
-            ):
-                continue
-            return started(
-                {
-                    "item_key": key,
-                    "motion": "create",
-                    "source": "proposal",
-                    "title": proposal_norm,
-                    "url": None,
-                    "issue_number": None,
-                    "pr_number": None,
-                    "tip_sha": None,
-                    "target_id": None,
-                    "head_sha": None,
-                }
-            )
+            if proposal_norm:
+                create_candidates = [(create_item_key(proposal_norm), proposal_norm)]
+            else:
+                create_candidates = []
+                seen_create_keys: set[str] = set()
+                for row in ledger:
+                    key = row.get("item_key") if isinstance(row, dict) else None
+                    if not isinstance(key, str) or not key.startswith("create:"):
+                        continue
+                    if key in seen_create_keys:
+                        continue
+                    seen_create_keys.add(key)
+                    if not parked_answered(key, ledger):
+                        continue
+                    recovered = recovered_create_norms.get(key) or (
+                        _create_proposal_norm_from_ledger(key, ledger)
+                    )
+                    if recovered:
+                        create_candidates.append((key, recovered))
+            for key, candidate_title in create_candidates:
+                reason = skip_reason(key)
+                if reason in ("parked_skip", "non_default_base", "untrusted_author"):
+                    record_skip(key, motion, reason)
+                if not cap_allows_item(key):
+                    continue
+                if reason:
+                    continue
+                if (
+                    key in all_job_keys
+                    and not parked_answered(key, ledger)
+                    and key not in merge_ready_job_keys
+                ):
+                    continue
+                return started(
+                    {
+                        "item_key": key,
+                        "motion": "create",
+                        "source": "proposal",
+                        "title": candidate_title,
+                        "url": None,
+                        "issue_number": None,
+                        "pr_number": None,
+                        "tip_sha": None,
+                        "target_id": None,
+                        "head_sha": None,
+                    }
+                )
 
     parked_skipped = any(entry.get("reason") == "parked_skip" for entry in skipped)
     if cap_blocked:
@@ -16065,8 +16165,8 @@ def cmd_end(ctx: Context, args):
         now = utcnow()
         lease = _lease_guard(state, args.token, now)
         run_id = lease.get("run_id")
-        state["lease"] = None
-        _write_state_unlocked(root, state)
+        # Append the run-end row before persisting the lease-cleared state so a
+        # failed append cannot leave the lease cleared with no run-end row.
         _append_ledger_unlocked(
             root,
             {
@@ -16077,6 +16177,8 @@ def cmd_end(ctx: Context, args):
                 "at": iso_z(now),
             },
         )
+        state["lease"] = None
+        _write_state_unlocked(root, state)
     return {"released": True}, 0
 
 
