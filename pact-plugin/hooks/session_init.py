@@ -2431,7 +2431,7 @@ def main():
                         "secretary. Only when it decides to reuse the secretary, re-engage "
                         "it: SendMessage(to='secretary', "
                         "message='Post-compaction: deliver session briefing with current state.'). "
-                        "A teammate that was stopped must be spawned again before you message it."
+                        "Any other teammate that was stopped must be spawned again before you message it."
                     )
                 # The compact-summary path is single-use: the secretary ARCHIVES
                 # it after processing, so a lead that reads even slightly later
@@ -2551,7 +2551,8 @@ def main():
                     f'(2) read the task files of in-progress tasks (TaskGet does not surface metadata). '
                     f"When /PACT:bootstrap reused the secretary instead of spawning it, "
                     f"re-engage it: SendMessage(to='secretary', "
-                    f"message='Context cleared: deliver fresh briefing with current project state.')."
+                    f"message='Context cleared: deliver fresh briefing with current project state.'). "
+                    f"Any other teammate that was stopped must be spawned again before you message it."
                 ))
             elif source in ("resume", "fork"):
                 # A fork continues its parent's conversation under a NEW session

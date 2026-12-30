@@ -955,7 +955,8 @@ def test_deny_when_name_already_in_team_members(tmp_path, monkeypatch, capsys):
         "Task B (work) under a distinct new name first, then spawn the "
         "reviewer under that name; do not re-task the existing teammate. "
         "A verify-only re-review or reviewer-to-fixer work reuses the "
-        "reviewer by SendMessage."
+        "reviewer by SendMessage, unless you stopped it; then give its open "
+        "tasks a new owner name and spawn it under that name."
     )
     assert hint in reason, (
         f"the duplicate-name denial lost or reworded its freshness hint: "

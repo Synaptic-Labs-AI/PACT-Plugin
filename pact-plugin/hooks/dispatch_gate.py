@@ -506,7 +506,9 @@ def evaluate_dispatch(
                 "(teachback) and Task B (work) under a distinct new name "
                 "first, then spawn the reviewer under that name; do not "
                 "re-task the existing teammate. A verify-only re-review or "
-                "reviewer-to-fixer work reuses the reviewer by SendMessage.",
+                "reviewer-to-fixer work reuses the reviewer by SendMessage, "
+                "unless you stopped it; then give its open tasks a new owner "
+                "name and spawn it under that name.",
                 "name_not_unique")
 
     # ⑧ Task assignment — TaskCreate must precede Agent spawn so the

@@ -921,7 +921,7 @@ class TestRefreshSurfacingMatrix:
             "decides, before any message to the secretary. Only when it decides to reuse the "
             "secretary, re-engage it: SendMessage(to='secretary', "
             "message='Post-compaction: deliver session briefing with current state.'). "
-            "A teammate that was stopped must be spawned again before you message it."
+            "Any other teammate that was stopped must be spawned again before you message it."
         ) in additional
         assert additional.count("SendMessage(to='secretary'") == 1
         assert "stopped by" not in additional
@@ -3465,7 +3465,8 @@ class TestRecoveryFrameNamesAReadableSurface:
                 r"\(TaskGet does not surface metadata\)\. "
                 r"When /PACT:bootstrap reused the secretary instead of spawning it, "
                 r"re-engage it: SendMessage\(to='secretary', message='Context "
-                r"cleared: deliver fresh briefing with current project state\.'\)\."
+                r"cleared: deliver fresh briefing with current project state\.'\)\. "
+                r"Any other teammate that was stopped must be spawned again before you message it\."
             ),
         ),
     ]
