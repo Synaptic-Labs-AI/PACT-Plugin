@@ -58721,7 +58721,6 @@ class TestRound88Remediation:
         pr=None,
         answer="go ahead",
         job_title=None,
-        park_title=None,
         gate=None,
         answered=True,
     ):
@@ -58745,8 +58744,6 @@ class TestRound88Remediation:
             "tried": "t",
             "recommendation": "r",
         }
-        if park_title is not None:
-            park_fields["title"] = park_title
         rows.append(_row("park", **park_fields))
         if answered:
             rows.append(_row("answer", item_key=key, text=answer, at=T1))
@@ -58848,10 +58845,9 @@ class TestRound88Remediation:
         assert result["item"]["item_key"] == "pr:9", result
         assert result["item"]["owner_answer"]["text"] == "go ahead"
 
-    def test_round88_r2_title_recovery_from_park_row_and_fail_closed(self):
+    def test_round88_r2_title_recovery_from_job_row_and_fail_closed(self):
         key, ledger = self._create_ledger(
-            job_title="stale title",
-            park_title="Add widget",
+            job_title="  Add   widget  ",
         )
         result = auto_mode.select_next(
             _policy(motions=["create"]),
@@ -59339,7 +59335,6 @@ class TestRound88Independent:
         self,
         *,
         job_title=None,
-        park_title=None,
         answer="ship the refactor",
         pr=None,
         gate=False,
@@ -59378,8 +59373,6 @@ class TestRound88Independent:
             "tried": "plan",
             "recommendation": "ready",
         }
-        if park_title is not None:
-            park_fields["title"] = park_title
         rows.append(_row("park", **park_fields))
         if answered:
             rows.append(_row("answer", item_key=key, text=answer, at=T1))
@@ -59450,7 +59443,7 @@ class TestRound88Independent:
 
     def test_round88_ind_create_title_recovery_and_fail_closed(self):
         key, recovered = self._create_ledger(
-            job_title="stale draft", park_title=self._CREATE_TITLE
+            job_title="  " + self._CREATE_TITLE.replace(" ", "   ") + "  "
         )
         result = self._select(recovered, ["create"])
         assert result["action"] == "start", result
@@ -59458,7 +59451,7 @@ class TestRound88Independent:
         assert result["item"]["title"] == self._CREATE_TITLE, result
         assert result["item"]["owner_answer"]["text"] == "ship the refactor"
 
-        _, bad = self._create_ledger(job_title="stale draft", park_title=None)
+        _, bad = self._create_ledger(job_title="stale draft")
         result = self._select(bad, ["create"])
         assert result["action"] == "none", result
         assert result["reason"] == "nothing_actionable", result
@@ -59676,3 +59669,1240 @@ class TestRound88Independent:
         assert rows[0]["run_id"] == self._RUN_ID
         assert rows[0]["at"] == auto_mode.iso_z(t0)
 
+
+class TestRound89Remediation:
+    _VALUE = "abcdefghijklmnop"
+    _TITLE = "Add widget"
+    _POLICY_SHA = "p" * 40
+
+    def _line_facts(self, line, path="src/config.py"):
+        return _facts(
+            files=[_file(path)],
+            paths=[path],
+            numstat={path: {"added": 1, "deleted": 0, "binary": False}},
+            added_lines={path: [line]},
+        )
+
+    def _classify_line(self, line, path="src/config.py"):
+        return auto_mode.classify_boundary(
+            self._line_facts(line, path), _policy()
+        )
+
+    def _content_classes(self, path, old, new):
+        return auto_mode.classify_boundary(
+            _content_facts(path, old, new), _policy()
+        )
+
+    def _pair(self, kind, old, new):
+        return auto_mode._analyse_manifest_content_pair(
+            kind, old, new, False, False
+        )
+
+    def _pr9(self, title="Add widget"):
+        return {
+            "number": 9,
+            "title": title,
+            "author": "michael-wojcik",
+            "labels": [],
+            "headRefOid": "a" * 40,
+            "headRefName": "f",
+            "baseRefName": "main",
+        }
+
+    # --- R89-1: ordinary-word keys and prose stay clean ---
+
+    def test_round89_r1_ordinary_words_and_prose_clean(self):
+        ordinary = (
+            "KEYBOARD",
+            "KEYWORD",
+            "KEYWORDS",
+            "KEYNOTE",
+            "KEYSTONE",
+            "KEYFRAME",
+            "KEYFRAMES",
+            "KEYCHAIN",
+            "KEYVALUE",
+            "KEYSET",
+            "KEYPRESS",
+            "SECRETARY",
+            "SECRETION",
+            "SECRETARIAT",
+            "SECRETIVE",
+            "TOKENIZE",
+            "TOKENIZED",
+            "TOKENISM",
+            "CREDENTIALX",
+            "PASSWORDED",
+            "ACCESSKEYID",
+            "MONKEY",
+            "KEYRING",
+            "TOKENIZER",
+            "SECRETSAUCE",
+            "PASSWORDLESS",
+            "CREDENTIALSX",
+            "COMPASS",
+            "PASSPORT",
+            "DBPASS",
+            "BY_PASS",
+            "KEYPAD",
+            "KEYSTROKE",
+            "KEYSPACE",
+            "DONKEY",
+            "TURKEY",
+            "HOCKEY",
+            "JOCKEY",
+            "WHISKEY",
+            "TURNKEY",
+            "HOTKEY",
+            "LOWKEY",
+            "PASSKEY",
+            "SORTKEY",
+            "PRIMARYKEY",
+            "FOREIGNKEY",
+            "PUBLICKEY",
+            "SUPERKEY",
+            "UNIQUEKEY",
+        )
+        for key in ordinary:
+            line = key + "=" + self._VALUE
+            assert auto_mode._line_has_secret(line) is False, key
+            assert auto_mode._SECRET_PATTERNS[3].search(line) is None, key
+            assert self._classify_line(line) == [], key
+
+        prose = (
+            "SECRETARY: administrative",
+            "KEYBOARD: mechanicalKeyboard",
+            "TOKENIZED: authentication",
+            "KEYWORD = alphabeticalValue",
+        )
+        for line in prose:
+            assert auto_mode._line_has_secret(line) is False, line
+        for path in ("docs/guide.md", "src/app.py"):
+            facts = _facts(
+                files=[_file(path)],
+                paths=[path],
+                numstat={
+                    path: {"added": len(prose), "deleted": 0, "binary": False}
+                },
+                added_lines={path: list(prose)},
+            )
+            assert auto_mode.classify_boundary(facts, _policy()) == [], path
+
+    # --- R89-1/R89-3: preserved positives, bounds, and value shapes ---
+
+    def test_round89_r1_preserved_positives_bounds_and_cold(self):
+        glued = (
+            "APIKEY",
+            "APIKEY2",
+            "MY_SECRET2",
+            "PASSWORDHASH",
+            "DBPASSWORD",
+            "SECRETKEY",
+            "AUTHTOKEN",
+            "ACCESSTOKEN",
+            "PRIVATEKEY",
+            "PRIVATEKEYBASE64",
+        )
+        segments = (
+            "DB_PASS",
+            "MYSQL_PASS",
+            "REDIS_PASS",
+            "SMTP_PASS",
+            "PASS",
+            "DB_PW",
+            "DB_PWD",
+        )
+        for key in glued + segments:
+            line = key + "=" + self._VALUE
+            assert auto_mode._line_has_secret(line) is True, key
+            assert self._classify_line(line) == ["secrets"], key
+
+        quotes = '"'
+        r86_5 = (
+            "API_KEY=" + self._VALUE,
+            "SECRET_KEY=" + self._VALUE,
+            "AWS_ACCESS_KEY_ID = " + quotes + "AKIA" + "IOSFODNN7EXAMPLE" + quotes,
+            "access_key = " + quotes + "abcdefghijkl" + quotes,
+            "private_key = " + quotes + "abcdefghijkl" + quotes,
+            "MY_PRIVATE_KEY_BASE64 = " + quotes + "abcdefghijkl" + quotes,
+            "API_KEY: " + self._VALUE,
+            "api_key = abcdefgh1234",
+            "api_key = " + quotes + "abcdefgh1234" + quotes,
+            quotes + "password" + quotes + ": " + quotes + "hunter22" + quotes,
+            "pass" "word: " + quotes + "abcdefghij" + quotes,
+            "secret=abcdefgh1234",
+            "access_token: " + quotes + "abcdefghij" + quotes,
+            "API_KEY=abcdefgh12345",
+            "ghp_" + "a" * 12,
+        )
+        for line in r86_5:
+            assert auto_mode._line_has_secret(line) is True, line
+
+        for line in (
+            "# NOTE: Configuration changed",
+            "# CORRECT: Transforming array",
+            "ROLE: orchestrator",
+            "HTTP_STATUS = NotImplemented",
+            "DEFAULT_MODE = autoModeEnabled",
+            "ERROR_MESSAGE=SomethingWentWrong",
+            "API_KEY=abcdefghij",
+            "api_key = environment_variable",
+            "API_KEY=fetchsecretvalue()",
+            'API_KEY=settings["key"]',
+            "api_key=abcdefghijklmnop",
+            "token = " + quotes + "abcdefgh1234" + quotes,
+        ):
+            assert auto_mode._line_has_secret(line) is False, line
+        for line in (
+            "# NOTE: Configuration changed",
+            "# CORRECT: Transforming array",
+            "ROLE: orchestrator",
+            "HTTP_STATUS = NotImplemented",
+            "DEFAULT_MODE = autoModeEnabled",
+            "ERROR_MESSAGE=SomethingWentWrong",
+        ):
+            assert self._classify_line(line, "docs/guide.md") == [], line
+
+        assert auto_mode._line_has_secret(
+            "APIKEY" + "A" * 59 + "=" + self._VALUE
+        ) is True
+        assert auto_mode._line_has_secret(
+            "APIKEY" + "A" * 60 + "=" + self._VALUE
+        ) is False
+        for count, expected in ((64, True), (65, False)):
+            assert auto_mode._line_has_secret(
+                "APIKEY" + " " * count + "=" + self._VALUE
+            ) is expected
+            assert auto_mode._line_has_secret(
+                "APIKEY=" + " " * count + self._VALUE
+            ) is expected
+        for count, expected in ((11, False), (12, True), (1024, True), (1025, False)):
+            assert auto_mode._line_has_secret("APIKEY=" + "a" * count) is expected
+        for count, expected in ((7, False), (8, True), (1024, True), (1025, False)):
+            assert (
+                auto_mode._line_has_secret(
+                    "TOKEN=" + quotes + "a" * count + quotes
+                )
+                is expected
+            )
+
+    def test_round89_r3_value_shapes_and_family_coverage(self):
+        quotes = '"'
+        single = "'"
+        mixed = "abc123def456ghi789"
+        for line in (
+            "TOKEN=" + quotes + self._VALUE + quotes,
+            "TOKEN=" + single + self._VALUE + single,
+            "TOKEN=" + mixed,
+            "KEY=" + mixed,
+            "CREDENTIALS=" + mixed,
+            "APIKEY=" + mixed,
+            "APIKEY=" + quotes + mixed + quotes,
+            "CREDENTIALS=" + single + self._VALUE + single,
+            "TOKEN=" + "abcdefgh1234",
+            "KEY=" + "abc123def456",
+        ):
+            assert auto_mode._line_has_secret(line) is True, line
+            assert self._classify_line(line) == ["secrets"], line
+
+        for line in (
+            "token = " + quotes + "abcdefgh1234" + quotes,
+            "token=" + self._VALUE,
+            "TOKEN=" + quotes + "abcdefg" + quotes,
+            "TOKEN=" + single + "abcdefg" + single,
+            "KEY=" + "abc123def45",
+            "TOKEN=fetchsecretvalue()",
+            'TOKEN=settings["key"]',
+            "TOKEN=" + quotes + "a" * 1025 + quotes,
+        ):
+            assert auto_mode._line_has_secret(line) is False, line
+
+        for key in (
+            "PASSPHRASE",
+            "PASSPHRASES",
+            "SSH_PASSPHRASE",
+            "GPG_PASSPHRASE",
+            "PASS2",
+            "DB_PASS2",
+            "PWD2",
+            "PW2",
+            "MY_PASSPHRASE2",
+        ):
+            line = key + "=" + self._VALUE
+            assert auto_mode._line_has_secret(line) is True, key
+            assert self._classify_line(line) == ["secrets"], key
+        for line in (
+            "PASSWORDLESS=" + self._VALUE,
+            "PASSPORT=" + self._VALUE,
+            "COMPASS=" + self._VALUE,
+            "DBPASS=" + self._VALUE,
+        ):
+            assert auto_mode._line_has_secret(line) is False, line
+
+    def test_round89_r1_remaining_fail_closed_compounds(self):
+        for key in (
+            "MASTERKEY",
+            "SESSIONKEY",
+            "SIGNINGKEY",
+            "ENCRYPTIONKEY",
+            "APIKEYS",
+            "MYSECRETS",
+            "MYTOKENS",
+            "MYCREDENTIALS",
+            "PASS_PHRASE",
+        ):
+            assert auto_mode._line_has_secret(key + "=" + self._VALUE) is True, key
+
+    # --- R89-2: registry index sources are not non-registry sources ---
+
+    def test_round89_r2_registry_sources_stay_clean(self):
+        pipfile_source = (
+            '[[source]]\nname = "pypi"\nurl = "https://pypi.org/simple"\n'
+            'verify_ssl = true\n\n[packages]\ndjango = "==4.2"\n'
+        )
+        pipfile_source_new = pipfile_source + 'requests = "==2.31.0"\n'
+        pipfile_mirror_old = (
+            '[[source]]\nname = "corp"\n'
+            'url = "https://mirror.example.com/simple"\n'
+            'verify_ssl = true\n\n[packages]\ndjango = "==4.2"\n'
+        )
+        pipfile_mirror_new = pipfile_mirror_old + 'requests = "==2.31.0"\n'
+        pipfile_inline_old = (
+            '[packages]\ndjango = { version = "==4.2", index = "corp" }\n'
+        )
+        pipfile_inline_new = pipfile_inline_old + (
+            'requests = { version = "==2.31.0", index = "corp" }\n'
+        )
+        uv_index_old = (
+            '[project]\nname = "x"\ndependencies = ["django==4.2"]\n'
+            '[[tool.uv.index]]\nname = "corp"\n'
+            'url = "https://mirror.example.com/simple"\n'
+        )
+        uv_index_new = uv_index_old + (
+            '[tool.uv.sources]\nrequests = { index = "pypi" }\n'
+        )
+        uv_plain_old = '[project]\nname = "x"\ndependencies = ["django==4.2"]\n'
+        uv_plain_new = (
+            '[project]\nname = "x"\n'
+            'dependencies = ["django==4.2", "requests==2.31.0"]\n'
+            '[tool.uv.sources]\nrequests = { index = "pypi" }\n'
+        )
+        cases = (
+            ("pipfile", "Pipfile", pipfile_source, pipfile_source_new),
+            ("pipfile", "Pipfile", pipfile_mirror_old, pipfile_mirror_new),
+            (
+                "pipfile",
+                "Pipfile",
+                '[packages]\ndjango = "==4.2"\n',
+                '[packages]\ndjango = "==4.2"\nrequests = "==2.31.0"\n',
+            ),
+            (
+                "pipfile",
+                "Pipfile",
+                pipfile_inline_old,
+                pipfile_inline_new,
+            ),
+            (
+                "npm",
+                "package.json",
+                json.dumps({"dependencies": {"django": "4.2"}}),
+                json.dumps({"dependencies": {"django": "4.2", "requests": "2.31.0"}}),
+            ),
+            (
+                "toml",
+                "app/pyproject.toml",
+                uv_plain_old,
+                '[project]\nname = "x"\n'
+                'dependencies = ["django==4.2", "requests==2.31.0"]\n',
+            ),
+            (
+                "requirements",
+                "requirements.txt",
+                "django==4.2\n",
+                "django==4.2\nrequests==2.31.0\n",
+            ),
+            ("toml", "app/pyproject.toml", uv_index_old, uv_index_new),
+            ("toml", "app/pyproject.toml", uv_plain_old, uv_plain_new),
+        )
+        for kind, path, old, new in cases:
+            assert self._pair(kind, old, new) == (False, False), (kind, old)
+            assert self._content_classes(path, old, new) == [], (kind, old)
+
+    def test_round89_r2_non_registry_sources_still_major(self):
+        pipfile_source = (
+            '[[source]]\nname = "pypi"\nurl = "https://pypi.org/simple"\n'
+            'verify_ssl = true\n\n[packages]\ndjango = "==4.2"\n'
+        )
+        pipfile_old = '[packages]\ndjango = "==4.2"\n'
+        uv_old = '[project]\nname = "x"\ndependencies = ["django==4.2"]\n'
+        uv_prefix = (
+            '[project]\nname = "x"\n'
+            'dependencies = ["django==4.2", "requests==2.31.0"]\n'
+            "[tool.uv.sources]\n"
+        )
+        cases = (
+            (
+                "pipfile",
+                "Pipfile",
+                pipfile_source,
+                pipfile_source
+                + 'requests = { git = "https://example/requests.git" }\n',
+            ),
+            (
+                "pipfile",
+                "Pipfile",
+                pipfile_old,
+                pipfile_old + 'requests = { path = "./requests" }\n',
+            ),
+            (
+                "pipfile",
+                "Pipfile",
+                pipfile_old,
+                pipfile_old + 'requests = { url = "https://example/requests.whl" }\n',
+            ),
+            (
+                "toml",
+                "pyproject.toml",
+                uv_old,
+                uv_prefix + 'requests = { git = "https://example/requests.git" }\n',
+            ),
+            (
+                "toml",
+                "pyproject.toml",
+                uv_old,
+                uv_prefix + 'requests = { path = "../requests" }\n',
+            ),
+            (
+                "toml",
+                "pyproject.toml",
+                uv_old,
+                uv_prefix + "requests = { workspace = true }\n",
+            ),
+            (
+                "toml",
+                "pyproject.toml",
+                uv_old,
+                uv_prefix + 'requests = { url = "https://example/requests.whl" }\n',
+            ),
+        )
+        for kind, path, old, new in cases:
+            assert self._pair(kind, old, new) == (True, False), (kind, new)
+            classes = self._content_classes(path, old, new)
+            assert "major_updates" in classes, (kind, new, classes)
+            assert "unclassified" not in classes, (kind, new, classes)
+
+    # --- R89-4: supplied --proposal keeps ledger-recovered create origin ---
+
+    def _cold_ledger(self, *, answered=True, job_title=None):
+        key = auto_mode.create_item_key(self._TITLE)
+        rows = [
+            _job(
+                job_id="j1",
+                item_key=key,
+                motion="create",
+                title=self._TITLE if job_title is None else job_title,
+                stage="reviewed",
+                pr=9,
+            ),
+            _row("job-end", job_id="j1", outcome="merge-ready"),
+            _row(
+                "gate",
+                pr=9,
+                decision="allow",
+                head_sha="a" * 40,
+                base_sha="o" * 40,
+                policy_sha=self._POLICY_SHA,
+                reasons=[],
+            ),
+            _row(
+                "park",
+                item_key=key,
+                needs="owner",
+                tried="t",
+                recommendation="r",
+            ),
+        ]
+        if answered:
+            rows.append(_row("answer", item_key=key, text="go ahead", at=T1))
+        return key, rows
+
+    def _select_cold(self, ledger, proposal):
+        return auto_mode.select_next(
+            _policy(motions=["backlog", "create"]),
+            _main_health(),
+            "tip1",
+            [],
+            [self._pr9()],
+            [],
+            {9: ["src/app.py"]},
+            ledger,
+            proposal=proposal,
+            policy_sha=self._POLICY_SHA,
+            default_branch="main",
+        )
+
+    def test_round89_r4_proposal_keeps_answered_create_origin(self):
+        key, ledger = self._cold_ledger()
+        new_key = auto_mode.create_item_key("New thing")
+        result = self._select_cold(ledger, "New thing")
+        assert result["action"] == "start", result
+        assert result["item"]["item_key"] == new_key, result
+        assert result["item"]["title"] == "New thing", result
+        assert result["item"]["pr_number"] is None, result
+        assert result["item"]["item_key"] != key, result
+        assert not any(
+            entry.get("item_key") == "pr:9" for entry in result["skipped"]
+        ), result
+
+        assert auto_mode._pr_origin_answered_ineligible(
+            ledger,
+            9,
+            policy=_policy(motions=["backlog", "create"]),
+            main_health=_main_health(),
+            default_tip="tip1",
+            create_enabled=True,
+            proposal_norm="New thing",
+            open_alert_keys=set(),
+        ) is False
+        assert auto_mode._pr_origin_answered_ineligible(
+            ledger,
+            9,
+            policy=_policy(motions=["backlog"]),
+            main_health=_main_health(),
+            default_tip="tip1",
+            create_enabled=False,
+            proposal_norm="New thing",
+            open_alert_keys=set(),
+        ) is True
+
+    def test_round89_r4_controls_unchanged(self):
+        _, ledger = self._cold_ledger()
+        for proposal in (None, self._TITLE):
+            result = self._select_cold(ledger, proposal)
+            assert result["action"] == "none", (proposal, result)
+            assert result["reason"] == "nothing_actionable", (proposal, result)
+            assert result["create_ready"] is True, (proposal, result)
+            assert result["skipped"] == [], (proposal, result)
+
+        new_key = auto_mode.create_item_key("New thing")
+        _, unanswered = self._cold_ledger(answered=False)
+        result = self._select_cold(unanswered, "New thing")
+        assert result["action"] == "start", result
+        assert result["item"]["item_key"] == new_key, result
+        assert any(
+            entry.get("item_key") == "pr:9"
+            and entry.get("reason") == "parked_skip"
+            for entry in result["skipped"]
+        ), result
+        result = self._select_cold(unanswered, None)
+        assert result["action"] == "none", result
+        assert result["reason"] == "parked_skip", result
+
+        _, wrong = self._cold_ledger(job_title="stale title")
+        result = self._select_cold(wrong, "New thing")
+        assert result["action"] == "start", result
+        assert result["item"]["item_key"] == "pr:9", result
+
+    # --- R89-5: ledger title recovery reads job-row title only ---
+
+    def test_round89_r5_ledger_recovery_reads_job_title_only(self):
+        title = self._TITLE
+        key = auto_mode.create_item_key(title)
+        assert auto_mode._create_proposal_norm_from_ledger(key, []) == ""
+        assert auto_mode._create_proposal_norm_from_ledger(
+            key,
+            [_row("park", item_key=key, title=title)],
+        ) == ""
+        assert auto_mode._create_proposal_norm_from_ledger(
+            key,
+            [
+                _job(
+                    job_id="j1",
+                    item_key=key,
+                    motion="create",
+                    title="stale title",
+                    proposal_norm=title,
+                    proposal=title,
+                ),
+            ],
+        ) == ""
+        assert auto_mode._create_proposal_norm_from_ledger(
+            key,
+            [
+                _row("answer", item_key=key, title=title, text="go ahead", at=T1),
+                _job(
+                    job_id="j1",
+                    item_key=key,
+                    motion="create",
+                    title="  Add   widget  ",
+                ),
+                _row("park", item_key=key, title="stale"),
+            ],
+        ) == title
+        wrong_hash = auto_mode.create_item_key("Other thing")
+        assert auto_mode._create_proposal_norm_from_ledger(
+            wrong_hash,
+            [
+                _job(
+                    job_id="j1",
+                    item_key=wrong_hash,
+                    motion="create",
+                    title="stale title",
+                ),
+            ],
+        ) == ""
+
+
+class TestRound89Independent:
+    _VALUE = "qazwsxedcrfvtgby"
+    _TITLE = "Refresh operator guide"
+    _PROPOSAL = "Adopt build cache"
+    _POLICY_SHA = "w" * 40
+    _TIP = "tip-r89-rem"
+    _CONFIG_PATH = "ops/config.py"
+    _DOC_PATH = "guides/operator.md"
+    _PACKAGE_PATH = "src/ingest.py"
+    _QUOTE = '"'
+    _SINGLE = "'"
+
+    def _line_facts(self, line, path=None):
+        path = path or self._CONFIG_PATH
+        return _facts(
+            files=[_file(path)],
+            paths=[path],
+            numstat={path: {"added": 1, "deleted": 0, "binary": False}},
+            added_lines={path: [line]},
+        )
+
+    def _classify(self, line, path=None):
+        return auto_mode.classify_boundary(
+            self._line_facts(line, path), _policy()
+        )
+
+    def _content(self, path, old, new):
+        return auto_mode.classify_boundary(
+            _content_facts(path, old, new), _policy()
+        )
+
+    def _pair(self, kind, old, new):
+        return auto_mode._analyse_manifest_content_pair(
+            kind, old, new, False, False
+        )
+
+    @staticmethod
+    def _assign(key, value, *, sep="=", quote=None):
+        rendered = value if quote is None else quote + value + quote
+        return key + sep + rendered
+
+    def _pr27(self, title="Repair ingest pipeline"):
+        return {
+            "number": 27,
+            "title": title,
+            "author": "michael-wojcik",
+            "labels": [],
+            "headRefOid": "b" * 40,
+            "headRefName": "fix/ingest",
+            "baseRefName": "main",
+        }
+
+    def test_round89_ind_ordinary_words_and_prose_clean(self):
+        ordinary = (
+            "KEYBOARD",
+            "KEYWORD",
+            "KEYWORDS",
+            "KEYNOTE",
+            "KEYSTONE",
+            "KEYFRAME",
+            "KEYFRAMES",
+            "KEYCHAIN",
+            "KEYVALUE",
+            "KEYSET",
+            "KEYPRESS",
+            "SECRETARY",
+            "SECRETION",
+            "SECRETARIAT",
+            "SECRETIVE",
+            "TOKENIZE",
+            "TOKENIZED",
+            "TOKENISM",
+            "CREDENTIALX",
+            "PASSWORDED",
+            "ACCESSKEYID",
+            "KEYPAD",
+            "KEYSTROKE",
+            "KEYSPACE",
+            "DONKEY",
+            "TURKEY",
+            "HOCKEY",
+            "JOCKEY",
+            "WHISKEY",
+            "TURNKEY",
+            "HOTKEY",
+            "LOWKEY",
+            "PASSKEY",
+            "SORTKEY",
+            "PRIMARYKEY",
+            "FOREIGNKEY",
+            "PUBLICKEY",
+            "SUPERKEY",
+            "UNIQUEKEY",
+            "BY_PASS",
+        )
+        for key in ordinary:
+            line = self._assign(key, self._VALUE)
+            assert auto_mode._line_has_secret(line) is False, key
+            assert auto_mode._SECRET_PATTERNS[3].search(line) is None, key
+            assert self._classify(line) == [], key
+
+        prose = (
+            "SECRETARY: administrative",
+            "KEYBOARD: mechanicalKeyboard",
+            "TOKENIZED: authentication",
+            "KEYWORD = alphabeticalValue",
+        )
+        for line in prose:
+            assert auto_mode._line_has_secret(line) is False, line
+        for path in (self._DOC_PATH, self._CONFIG_PATH):
+            facts = _facts(
+                files=[_file(path)],
+                paths=[path],
+                numstat={
+                    path: {"added": len(prose), "deleted": 0, "binary": False}
+                },
+                added_lines={path: list(prose)},
+            )
+            assert auto_mode.classify_boundary(facts, _policy()) == [], path
+
+    def test_round89_ind_preserved_positives_exclusions_and_cold(self):
+        q = self._QUOTE
+        s = self._SINGLE
+        glued = (
+            "APIKEY",
+            "APIKEY2",
+            "MY_SECRET2",
+            "PASSWORDHASH",
+            "DBPASSWORD",
+            "SECRETKEY",
+            "AUTHTOKEN",
+            "ACCESSTOKEN",
+            "PRIVATEKEY",
+            "DB_PASS",
+            "MYSQL_PASS",
+            "REDIS_PASS",
+            "SMTP_PASS",
+            "PASS",
+            "DB_PW",
+            "DB_PWD",
+        )
+        for key in glued:
+            line = self._assign(key, self._VALUE)
+            assert auto_mode._line_has_secret(line) is True, key
+            assert self._classify(line) == ["secrets"], key
+
+        r86_5 = (
+            self._assign("API_KEY", self._VALUE),
+            self._assign("API_KEY", self._VALUE, sep=": "),
+            self._assign("API_KEY", self._VALUE, quote=q),
+            self._assign("SECRET_KEY", self._VALUE),
+            self._assign("SECRET_KEY", self._VALUE, sep=": "),
+            self._assign("PRIVATE_KEY", self._VALUE),
+            self._assign("PRIVATE_KEY", self._VALUE, sep=": "),
+            self._assign("MY_PRIVATE_KEY_BASE64", self._VALUE),
+            self._assign("AWS_ACCESS_KEY_ID", q + self._VALUE + q),
+            self._assign("AWS_ACCESS_KEY_ID", s + self._VALUE + s),
+            self._assign("AWS_ACCESS_KEY_ID", self._VALUE),
+            self._assign("API_KEY", self._VALUE[:12]),
+            self._assign("access_key", self._VALUE, quote=q, sep=" = "),
+            self._assign("access_key", self._VALUE + "1"),
+            self._assign("private_key", self._VALUE, quote=q, sep=" = "),
+            "pass" + "word = " + q + self._VALUE + q,
+            self._assign("MY_KEY_X", self._VALUE),
+            self._assign("TOKENS", self._VALUE),
+            self._assign("PASSWORD", self._VALUE),
+            self._assign("KEYS", self._VALUE),
+            self._assign("CREDENTIALS", self._VALUE),
+        )
+        for line in r86_5:
+            assert auto_mode._line_has_secret(line) is True, line
+
+        for key in (
+            "MONKEY",
+            "KEYRING",
+            "TOKENIZER",
+            "SECRETSAUCE",
+            "PASSWORDLESS",
+            "CREDENTIALSX",
+            "COMPASS",
+            "PASSPORT",
+            "DBPASS",
+        ):
+            line = self._assign(key, self._VALUE)
+            assert auto_mode._line_has_secret(line) is False, key
+            assert self._classify(line) == [], key
+
+        cold = (
+            "# NOTE: Configuration changed",
+            "# CORRECT: Transforming array",
+            "ROLE: orchestrator",
+            "HTTP_STATUS = NotImplemented",
+            "DEFAULT_MODE = autoModeEnabled",
+            "ERROR_MESSAGE=SomethingWentWrong",
+        )
+        for line in cold:
+            assert auto_mode._line_has_secret(line) is False, line
+        for path in (self._DOC_PATH, self._CONFIG_PATH):
+            facts = _facts(
+                files=[_file(path)],
+                paths=[path],
+                numstat={
+                    path: {"added": len(cold[:5]), "deleted": 0, "binary": False}
+                },
+                added_lines={path: list(cold[:5])},
+            )
+            assert auto_mode.classify_boundary(facts, _policy()) == [], path
+
+        for line in (
+            "API_KEY = fetchsecretvalue()",
+            'API_KEY = settings["key"]',
+            "API_KEY = helper.get_value()",
+            "api_key = environment_variable",
+            self._assign("API_KEY", self._VALUE[:11]),
+        ):
+            assert auto_mode._line_has_secret(line) is False, line
+
+    def test_round89_ind_secret_bounds_and_call_index(self):
+        q = self._QUOTE
+        for line, expected in (
+            ("APIKEY" + "A" * 59 + "=" + self._VALUE, True),
+            ("APIKEY" + "A" * 60 + "=" + self._VALUE, False),
+            ("APIKEY" + " " * 64 + "=" + self._VALUE, True),
+            ("APIKEY" + " " * 65 + "=" + self._VALUE, False),
+            ("APIKEY=" + " " * 64 + self._VALUE, True),
+            ("APIKEY=" + " " * 65 + self._VALUE, False),
+            ("APIKEY=" + "a" * 11, False),
+            ("APIKEY=" + "a" * 12, True),
+            ("APIKEY=" + "a" * 1024, True),
+            ("APIKEY=" + "a" * 1025, False),
+            ("TOKEN=" + q + "a" * 7 + q, False),
+            ("TOKEN=" + q + "a" * 8 + q, True),
+            ("TOKEN=" + q + "a" * 1024 + q, True),
+            ("TOKEN=" + q + "a" * 1025 + q, False),
+        ):
+            assert auto_mode._line_has_secret(line) is expected, line
+
+        for line in (
+            self._assign("TOKEN", "fetchsecretvalue()"),
+            self._assign("TOKEN", 'settings["key"]'),
+            self._assign("KEY", "helper.get_value()"),
+            self._assign("TOKEN", "abc123def45"),
+        ):
+            assert auto_mode._line_has_secret(line) is False, line
+
+    def test_round89_ind_value_shapes_and_passphrase_family(self):
+        q = self._QUOTE
+        s = self._SINGLE
+        mixed = "abc123def456ghi789"
+        for line in (
+            self._assign("TOKEN", self._VALUE, quote=q),
+            self._assign("TOKEN", self._VALUE, quote=s),
+            self._assign("TOKEN", mixed),
+            self._assign("KEY", mixed),
+            self._assign("CREDENTIALS", mixed),
+            self._assign("APIKEY", mixed),
+            self._assign("APIKEY", mixed, quote=q),
+            self._assign("CREDENTIALS", self._VALUE, quote=s),
+            self._assign("TOKEN", self._VALUE),
+        ):
+            assert auto_mode._line_has_secret(line) is True, line
+            assert self._classify(line) == ["secrets"], line
+
+        for line in (
+            "token = " + q + "abcdefgh1234" + q,
+            "token=" + self._VALUE,
+            self._assign("TOKEN", "abcdefg", quote=q),
+            self._assign("TOKEN", "abcdefg", quote=s),
+            self._assign("KEY", "abc123def45"),
+            self._assign("TOKEN", "fetchsecretvalue()"),
+            self._assign("TOKEN", 'settings["key"]'),
+            self._assign("TOKEN", "a" * 1025, quote=q),
+        ):
+            assert auto_mode._line_has_secret(line) is False, line
+
+        for key in (
+            "PASSPHRASE",
+            "PASSPHRASES",
+            "SSH_PASSPHRASE",
+            "GPG_PASSPHRASE",
+            "MY_PASSPHRASE2",
+            "PASS2",
+            "DB_PASS2",
+            "PWD2",
+            "PW2",
+        ):
+            line = self._assign(key, self._VALUE)
+            assert auto_mode._line_has_secret(line) is True, key
+            assert self._classify(line) == ["secrets"], key
+
+    def test_round89_ind_accepted_fail_closed_compounds(self):
+        for key in (
+            "MASTERKEY",
+            "SESSIONKEY",
+            "SIGNINGKEY",
+            "ENCRYPTIONKEY",
+            "APIKEYS",
+            "MYSECRETS",
+            "MYTOKENS",
+            "MYCREDENTIALS",
+            "PASS_PHRASE",
+            "PRIVATEKEYBASE64",
+        ):
+            line = self._assign(key, self._VALUE)
+            assert auto_mode._line_has_secret(line) is True, key
+            assert self._classify(line) == ["secrets"], key
+
+    def test_round89_ind_r2_registry_sources_stay_clean(self):
+        pipfile_pypi = (
+            '[[source]]\nname = "pypi"\nurl = "https://pypi.org/simple"\n'
+            'verify_ssl = true\n\n[packages]\nflask = "==3.0.0"\n'
+        )
+        pipfile_pypi_new = pipfile_pypi + 'httpx = "==0.27.0"\n'
+        pipfile_mirror = (
+            '[[source]]\nname = "internal"\n'
+            'url = "https://packages.internal.example/simple"\n'
+            'verify_ssl = true\n\n[packages]\nflask = "==3.0.0"\n'
+        )
+        pipfile_mirror_new = pipfile_mirror + 'httpx = "==0.27.0"\n'
+        pipfile_inline = (
+            '[packages]\nflask = { version = "==3.0.0", index = "internal" }\n'
+        )
+        pipfile_inline_new = pipfile_inline + (
+            'httpx = { version = "==0.27.0", index = "internal" }\n'
+        )
+        uv_index = (
+            '[project]\nname = "svc"\ndependencies = ["flask==3.0.0"]\n'
+            '[[tool.uv.index]]\nname = "internal"\n'
+            'url = "https://packages.internal.example/simple"\n'
+        )
+        uv_index_new = uv_index + (
+            '[tool.uv.sources]\nhttpx = { index = "pypi" }\n'
+        )
+        uv_plain = '[project]\nname = "svc"\ndependencies = ["flask==3.0.0"]\n'
+        uv_plain_new = (
+            '[project]\nname = "svc"\n'
+            'dependencies = ["flask==3.0.0", "httpx==0.27.0"]\n'
+            '[tool.uv.sources]\nhttpx = { index = "pypi" }\n'
+        )
+        cases = (
+            ("pipfile", "Pipfile", pipfile_pypi, pipfile_pypi_new),
+            ("pipfile", "Pipfile", pipfile_mirror, pipfile_mirror_new),
+            (
+                "pipfile",
+                "Pipfile",
+                '[packages]\nflask = "==3.0.0"\n',
+                '[packages]\nflask = "==3.0.0"\nhttpx = "==0.27.0"\n',
+            ),
+            ("pipfile", "Pipfile", pipfile_inline, pipfile_inline_new),
+            (
+                "npm",
+                "package.json",
+                json.dumps({"dependencies": {"flask": "3.0.0"}}),
+                json.dumps(
+                    {"dependencies": {"flask": "3.0.0", "httpx": "0.27.0"}}
+                ),
+            ),
+            (
+                "toml",
+                "service/pyproject.toml",
+                uv_plain,
+                '[project]\nname = "svc"\n'
+                'dependencies = ["flask==3.0.0", "httpx==0.27.0"]\n',
+            ),
+            (
+                "requirements",
+                "requirements.txt",
+                "flask==3.0.0\n",
+                "flask==3.0.0\nhttpx==0.27.0\n",
+            ),
+            ("toml", "service/pyproject.toml", uv_index, uv_index_new),
+            ("toml", "service/pyproject.toml", uv_plain, uv_plain_new),
+        )
+        for kind, path, old, new in cases:
+            assert self._pair(kind, old, new) == (False, False), (kind, old)
+            assert self._content(path, old, new) == [], (kind, old)
+
+    def test_round89_ind_r2_non_registry_sources_still_major(self):
+        pipfile_pypi = (
+            '[[source]]\nname = "pypi"\nurl = "https://pypi.org/simple"\n'
+            'verify_ssl = true\n\n[packages]\nflask = "==3.0.0"\n'
+        )
+        pipfile_plain = '[packages]\nflask = "==3.0.0"\n'
+        uv_plain = '[project]\nname = "svc"\ndependencies = ["flask==3.0.0"]\n'
+        uv_prefix = (
+            '[project]\nname = "svc"\n'
+            'dependencies = ["flask==3.0.0", "httpx==0.27.0"]\n'
+            "[tool.uv.sources]\n"
+        )
+        cases = (
+            (
+                "pipfile",
+                "Pipfile",
+                pipfile_pypi,
+                pipfile_pypi
+                + 'httpx = { git = "https://example/httpx.git" }\n',
+            ),
+            (
+                "pipfile",
+                "Pipfile",
+                pipfile_plain,
+                pipfile_plain + 'httpx = { path = "./httpx" }\n',
+            ),
+            (
+                "pipfile",
+                "Pipfile",
+                pipfile_plain,
+                pipfile_plain + 'httpx = { url = "https://example/httpx.whl" }\n',
+            ),
+            (
+                "toml",
+                "service/pyproject.toml",
+                uv_plain,
+                uv_prefix + 'httpx = { git = "https://example/httpx.git" }\n',
+            ),
+            (
+                "toml",
+                "service/pyproject.toml",
+                uv_plain,
+                uv_prefix + 'httpx = { path = "../httpx" }\n',
+            ),
+            (
+                "toml",
+                "service/pyproject.toml",
+                uv_plain,
+                uv_prefix + "httpx = { workspace = true }\n",
+            ),
+            (
+                "toml",
+                "service/pyproject.toml",
+                uv_plain,
+                uv_prefix + 'httpx = { url = "https://example/httpx.whl" }\n',
+            ),
+        )
+        for kind, path, old, new in cases:
+            assert self._pair(kind, old, new) == (True, False), (kind, new)
+            classes = self._content(path, old, new)
+            assert "major_updates" in classes, (kind, new, classes)
+            assert "unclassified" not in classes, (kind, new, classes)
+
+    def _cold_ledger(self, *, answered=True, job_title=None):
+        key = auto_mode.create_item_key(self._TITLE)
+        rows = [
+            _job(
+                job_id="rj27",
+                item_key=key,
+                motion="create",
+                title=self._TITLE if job_title is None else job_title,
+                stage="reviewed",
+                pr=27,
+            ),
+            _row("job-end", job_id="rj27", outcome="merge-ready"),
+            _row(
+                "gate",
+                pr=27,
+                decision="allow",
+                head_sha="b" * 40,
+                base_sha="2" * 40,
+                policy_sha=self._POLICY_SHA,
+                reasons=[],
+            ),
+            _row(
+                "park",
+                item_key=key,
+                needs="owner",
+                tried="plan",
+                recommendation="ready",
+            ),
+        ]
+        if answered:
+            rows.append(
+                _row(
+                    "answer",
+                    item_key=key,
+                    text="proceed with rollout",
+                    at=T1,
+                )
+            )
+        return key, rows
+
+    def _select_cold(self, ledger, proposal, *, policy=None):
+        return auto_mode.select_next(
+            policy or _policy(motions=["backlog", "create"]),
+            _main_health(),
+            self._TIP,
+            [],
+            [self._pr27()],
+            [],
+            {27: [self._PACKAGE_PATH]},
+            ledger,
+            proposal=proposal,
+            policy_sha=self._POLICY_SHA,
+            default_branch="main",
+        )
+
+    def test_round89_ind_r4_proposal_keeps_answered_create_origin(self):
+        key, ledger = self._cold_ledger()
+        new_key = auto_mode.create_item_key(self._PROPOSAL)
+        result = self._select_cold(ledger, self._PROPOSAL)
+        assert result["action"] == "start", result
+        assert result["item"]["item_key"] == new_key, result
+        assert result["item"]["title"] == self._PROPOSAL, result
+        assert result["item"]["pr_number"] is None, result
+        assert result["item"]["item_key"] != key, result
+        assert not any(
+            entry.get("item_key") == "pr:27" for entry in result["skipped"]
+        ), result
+
+        assert auto_mode._pr_origin_answered_ineligible(
+            ledger,
+            27,
+            policy=_policy(motions=["backlog", "create"]),
+            main_health=_main_health(),
+            default_tip=self._TIP,
+            create_enabled=True,
+            proposal_norm=self._PROPOSAL,
+            open_alert_keys=set(),
+        ) is False
+        assert auto_mode._pr_origin_answered_ineligible(
+            ledger,
+            27,
+            policy=_policy(motions=["backlog"]),
+            main_health=_main_health(),
+            default_tip=self._TIP,
+            create_enabled=False,
+            proposal_norm=self._PROPOSAL,
+            open_alert_keys=set(),
+        ) is True
+
+    def test_round89_ind_r4_controls_unchanged(self):
+        _, ledger = self._cold_ledger()
+        for proposal in (None, self._TITLE):
+            result = self._select_cold(ledger, proposal)
+            assert result["action"] == "none", (proposal, result)
+            assert result["reason"] == "nothing_actionable", (proposal, result)
+            assert result["create_ready"] is True, (proposal, result)
+            assert result["skipped"] == [], (proposal, result)
+
+        new_key = auto_mode.create_item_key(self._PROPOSAL)
+        _, unanswered = self._cold_ledger(answered=False)
+        result = self._select_cold(unanswered, self._PROPOSAL)
+        assert result["action"] == "start", result
+        assert result["item"]["item_key"] == new_key, result
+        assert any(
+            entry.get("item_key") == "pr:27"
+            and entry.get("reason") == "parked_skip"
+            for entry in result["skipped"]
+        ), result
+
+        result = self._select_cold(unanswered, None)
+        assert result["action"] == "none", result
+        assert result["reason"] == "parked_skip", result
+
+        _, wrong = self._cold_ledger(job_title="wrong heading")
+        result = self._select_cold(wrong, self._PROPOSAL)
+        assert result["action"] == "start", result
+        assert result["item"]["item_key"] == "pr:27", result
+
+    def test_round89_ind_r5_job_row_only_recovery(self):
+        key = auto_mode.create_item_key(self._TITLE)
+        assert auto_mode._create_proposal_norm_from_ledger(key, []) == ""
+        assert (
+            auto_mode._create_proposal_norm_from_ledger(
+                key, [_row("park", item_key=key, title=self._TITLE)]
+            )
+            == ""
+        )
+        assert (
+            auto_mode._create_proposal_norm_from_ledger(
+                key,
+                [
+                    _job(
+                        job_id="rj27",
+                        item_key=key,
+                        motion="create",
+                        title="wrong heading",
+                        proposal_norm=self._TITLE,
+                        proposal=self._TITLE,
+                    ),
+                ],
+            )
+            == ""
+        )
+        assert (
+            auto_mode._create_proposal_norm_from_ledger(
+                key,
+                [
+                    _row(
+                        "park",
+                        item_key=key,
+                        title=self._TITLE,
+                    ),
+                    _job(
+                        job_id="rj27",
+                        item_key=key,
+                        motion="create",
+                        title="wrong heading",
+                    ),
+                ],
+            )
+            == ""
+        )
+        assert (
+            auto_mode._create_proposal_norm_from_ledger(
+                key,
+                [
+                    _row(
+                        "answer",
+                        item_key=key,
+                        title=self._TITLE,
+                        text="proceed with rollout",
+                        at=T1,
+                    ),
+                    _job(
+                        job_id="rj27",
+                        item_key=key,
+                        motion="create",
+                        title="  Refresh   operator   guide  ",
+                    ),
+                    _row("park", item_key=key, title="stale heading"),
+                ],
+            )
+            == self._TITLE
+        )
+        other = auto_mode.create_item_key("Different heading")
+        assert (
+            auto_mode._create_proposal_norm_from_ledger(
+                other,
+                [
+                    _job(
+                        job_id="rj27",
+                        item_key=other,
+                        motion="create",
+                        title="wrong heading",
+                    ),
+                ],
+            )
+            == ""
+        )
+        assert (
+            auto_mode._create_proposal_norm_from_ledger(
+                "issue:27",
+                [
+                    _job(
+                        job_id="rj27",
+                        item_key=key,
+                        motion="create",
+                        title=self._TITLE,
+                    ),
+                ],
+            )
+            == ""
+        )

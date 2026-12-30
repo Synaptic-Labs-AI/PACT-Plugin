@@ -443,19 +443,34 @@ _SECRET_PATTERNS = (
         r"(?=[A-Z][A-Z0-9_]{0,64}[\"']?\s{0,64}[:=])"
         r"(?=(?:"
         r"[A-Z0-9_]*?(?:"
-        r"CREDENTIALS(?!X)|CREDENTIAL(?!S)|"
-        r"PASSWORD(?!LESS)|PASSWD|"
-        r"SECRETS(?!AUCE)|SECRET(?!SAUCE)|"
-        r"TOKENS|TOKEN(?!IZER)|"
-        r"(?<!MON)(?:KEYS|KEY(?!RING))"
+        r"CREDENTIALS(?!X)|CREDENTIAL(?!S|X)|"
+        r"PASSWORD(?!LESS|ED|ING)|PASSWD|"
+        r"SECRETS(?!AUCE)|SECRET(?!SAUCE|AR|ION|IVE|ED|ING|LY)|"
+        r"TOKENS|TOKEN(?!I)|"
+        r"PASSPHRASE|"
+        r"(?:"
+        r"(?<![A-Z])(?:KEYS|KEY)(?![A-Z])"
+        r"|"
+        r"(?<=[A-Z])(?<!MON)(?<!DON)(?<!TUR)(?<!HOC)(?<!JOC)"
+        r"(?<!WHIS)(?<!TURN)(?<!HOT)(?<!LOW)(?<!PASS)(?<!SORT)"
+        r"(?<!PRIMARY)(?<!FOREIGN)(?<!PUBLIC)(?<!SUPER)(?<!UNIQUE)"
+        r"(?:KEYS|KEY(?!ID))"
+        r")"
         r")[A-Z0-9_]*?[\"']?\s{0,64}[:=]"
         r"|"
-        r"[A-Z0-9_]*?(?<![A-Z0-9])(?:PASS|PW|PWD)"
+        r"[A-Z0-9_]*?(?<![A-Z0-9])(?<!BY_)(?:PASS|PWD|PW)[0-9]*"
         r"(?:_|[\"']?\s{0,64}[:=])"
         r"))"
         r"[A-Z][A-Z0-9_]{0,64}[\"']?\s{0,64}[:=]\s{0,64}"
+        r"(?:"
+        r"[\"'][^\"']{8,1024}[\"']|"
         r"(?!(?:[A-Za-z_][A-Za-z0-9_]{0,64}\.){0,64}[A-Za-z_][A-Za-z0-9_]{0,64}\s{0,64}[\(\[{])"
-        r"[A-Za-z]{12,1024}(?![A-Za-z0-9_])"
+        r"(?:"
+        r"[A-Za-z]{12,1024}(?![A-Za-z0-9_])|"
+        r"(?=[A-Za-z0-9_+/=.!@#$%^&*~?|:\-]{0,1024}[0-9+/=!@#$%^&*~?|:\-])"
+        r"[A-Za-z0-9_+/=.!@#$%^&*~?|:\-]{12,1024}(?![A-Za-z0-9_])"
+        r")"
+        r")"
     ),
 )
 
@@ -2862,19 +2877,22 @@ def _selection_answer_row(item_key: str, ledger: list[dict]):
 
 
 def _create_proposal_norm_from_ledger(item_key: str, ledger: list[dict]) -> str:
-    """Recover and validate a create:<hash> item's title from its ledger rows."""
+    """Recover and validate a create:<hash> item's title from its job rows."""
     if not isinstance(item_key, str) or not item_key.startswith("create:"):
         return ""
     for row in reversed(ledger):
-        if not isinstance(row, dict) or row.get("item_key") != item_key:
+        if (
+            not isinstance(row, dict)
+            or row.get("event") != "job"
+            or row.get("item_key") != item_key
+        ):
             continue
-        for field in ("title", "proposal_norm", "proposal"):
-            candidate = row.get(field)
-            if not isinstance(candidate, str) or not candidate.strip():
-                continue
-            normalized = normalize_title(candidate)
-            if normalized and create_item_key(normalized) == item_key:
-                return normalized
+        candidate = row.get("title")
+        if not isinstance(candidate, str) or not candidate.strip():
+            continue
+        normalized = normalize_title(candidate)
+        if normalized and create_item_key(normalized) == item_key:
+            return normalized
     return ""
 
 
@@ -2934,10 +2952,10 @@ def _pr_origin_answered_ineligible(
         if not parked_answered(key, ledger):
             continue
         effective_proposal_norm = proposal_norm
-        if key.startswith("create:") and not effective_proposal_norm:
-            effective_proposal_norm = _create_proposal_norm_from_ledger(
-                key, ledger
-            )
+        if key.startswith("create:"):
+            recovered = _create_proposal_norm_from_ledger(key, ledger)
+            if recovered:
+                effective_proposal_norm = recovered
         if not _origin_item_eligible(
             key,
             policy,
@@ -3348,21 +3366,20 @@ def select_next(
         )
 
     recovered_create_norms: dict[str, str] = {}
-    if not proposal_norm:
-        seen_create_keys: set[str] = set()
-        for row in ledger:
-            key = row.get("item_key") if isinstance(row, dict) else None
-            if not isinstance(key, str) or not key.startswith("create:"):
-                continue
-            if key in seen_create_keys:
-                continue
-            seen_create_keys.add(key)
-            recovered = _create_proposal_norm_from_ledger(key, ledger)
-            if recovered:
-                recovered_create_norms[key] = recovered
+    seen_create_keys: set[str] = set()
+    for row in ledger:
+        key = row.get("item_key") if isinstance(row, dict) else None
+        if not isinstance(key, str) or not key.startswith("create:"):
+            continue
+        if key in seen_create_keys:
+            continue
+        seen_create_keys.add(key)
+        recovered = _create_proposal_norm_from_ledger(key, ledger)
+        if recovered:
+            recovered_create_norms[key] = recovered
 
     def effective_proposal_norm(item_key: str) -> str:
-        if not proposal_norm and item_key in recovered_create_norms:
+        if item_key.startswith("create:") and item_key in recovered_create_norms:
             return recovered_create_norms[item_key]
         return proposal_norm
 
@@ -15157,6 +15174,52 @@ _LOCKFILE_MANIFEST_KINDS = frozenset(
 )
 
 
+_UV_NON_REGISTRY_SOURCE_KEYS = frozenset({"git", "url", "path", "workspace"})
+
+
+def _is_registry_index_source(source, kind: str) -> bool:
+    """True when a provenance source identity is a registry index source."""
+    if not isinstance(source, str):
+        return False
+    try:
+        parsed = json.loads(source)
+    except (TypeError, ValueError):
+        return False
+    if kind == "pipfile":
+        if isinstance(parsed, list):
+            return bool(parsed) and all(
+                isinstance(entry, dict)
+                and not (set(entry) - _PIPFILE_SOURCE_TABLE_KEYS)
+                and isinstance(entry.get("name"), str)
+                and bool(entry["name"].strip())
+                and isinstance(entry.get("url"), str)
+                and bool(entry["url"].strip())
+                for entry in parsed
+            )
+        return (
+            isinstance(parsed, dict)
+            and set(parsed) == {"index"}
+            and isinstance(parsed.get("index"), str)
+            and bool(parsed["index"].strip())
+        )
+    if kind == "toml":
+        if isinstance(parsed, list):
+            return bool(parsed) and all(
+                isinstance(item, str)
+                and _is_registry_index_source(item, kind)
+                for item in parsed
+            )
+        return (
+            isinstance(parsed, dict)
+            and "index" in parsed
+            and not (set(parsed) & _UV_NON_REGISTRY_SOURCE_KEYS)
+            and not (set(parsed) - _UV_PYPROJECT_SOURCE_KEYS)
+            and isinstance(parsed.get("index"), str)
+            and bool(parsed["index"].strip())
+        )
+    return False
+
+
 def _new_non_registry_source_major(
     old_pairs, new_pairs, kind: str
 ) -> bool:
@@ -15167,8 +15230,10 @@ def _new_non_registry_source_major(
     for name in new_pairs:
         if name in old_pairs:
             continue
-        if new_sources.get(name):
-            return True
+        for sources in (new_sources.get(name) or {}).values():
+            for source in sources or ():
+                if not _is_registry_index_source(source, kind):
+                    return True
     return False
 
 
