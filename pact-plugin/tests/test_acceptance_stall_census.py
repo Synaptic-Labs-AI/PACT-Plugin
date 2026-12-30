@@ -539,6 +539,7 @@ COVERED = {
         "**Inter-teammate messages always go individually by name.**": "OR-466",
         "Each message lands at the teammate's next idle boundary": None,
         "**AGENTS MUST HAVE TANDEM TRACKING TASKS**": "CA-150/create",
+        "**Stamp follow-up tasks**": "CA-150/create",
         "| Before dispatching agent |": "CA-150/create",
         "| After dispatching agent |": None,
         "| Teachback submitted (Task A) |": "CA-27",

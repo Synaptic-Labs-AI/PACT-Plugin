@@ -1,15 +1,14 @@
 #!/usr/bin/env python3
 """
 Location: pact-plugin/hooks/task_lifecycle_gate.py
-Summary: PostToolUse hook (matcher='TaskCreate|TaskUpdate') enforcing PACT
+Summary: PostToolUse hook (matcher='Agent|TaskCreate|TaskUpdate') enforcing PACT
          lifecycle invariants. Cannot DENY (post-action); emits structural
          advisory via additionalContext, plus a metadata writeback for
          self-completion violations. On a claim (TaskUpdate to
          in_progress) it also adds the claimed task to its owner's live
-         background-work launch records.
-Used by: hooks.json PostToolUse matcher='TaskCreate|TaskUpdate' (per the
-         unified Task-mutating-tool matcher convention shared with
-         agent_handoff_emitter).
+         background-work launch records. On a spawn (Agent) it only
+         records the first dispatches that the spawn completes.
+Used by: hooks.json PostToolUse matcher='Agent|TaskCreate|TaskUpdate'.
 
 Self-completion writeback recursion mitigation: the metadata writeback marks
 metadata.gate_writeback=true. The gate's first check skips on this marker
@@ -54,6 +53,9 @@ Rule coverage:
     resolvable variety total. (The ABSENT-stamp arm was moved to the
     dispatch-boundary gate in handoff_ordering_gate.py per the #865 surgical
     split — this PostToolUse rule keeps only the present-but-malformed checks.)
+  - variety_missing_on_recorded_dispatch — a dispatch_site was just recorded
+    (at the spawn or at an owner write) and the task's metadata.variety is
+    absent or invalid. Lead frame only, once per task
   - variety_acknowledgment_missing — Teachback submitted without
     variety_acknowledgment field (D10 teammate verification)
   - variety_acknowledgment_schema_invalid_at_write_time — Teachback
@@ -289,18 +291,20 @@ try:
         valid_name,
     )
     from shared.agent_handoff_marker import (
-        already_emitted,
+        claim_pending,
         emit_side_subject,
         handoff_already_emitted,
         handoff_content_key,
         handoff_unclaim,
         is_signal_task,
         journal_task_id,
+        mark_done,
         occupant_hash,
         sanitize_path_component,
         unclaim,
     )
     from shared.dispatch_helpers import (
+        is_dispatchable_specialist_type,
         is_owner_bearing_write,
         is_pact_specialist_owner,
         variety_stamp_as_of_write,
@@ -310,7 +314,11 @@ try:
         HANDOFF_SCHEMA_ECHO,
         validate_handoff_schema,
     )
-    from shared.intentional_wait import is_self_complete_exempt, is_teachback_exempt
+    from shared.intentional_wait import (
+        TEACHBACK_EXEMPT_AGENT_TYPES,
+        is_self_complete_exempt,
+        is_teachback_exempt,
+    )
     from shared.session_journal import (
         append_event,
         append_event_checked,
@@ -329,15 +337,16 @@ try:
         open_blocker_ids,
         read_task_json,
         resolve_task_dir,
+        task_dir_for,
         task_store_name,
     )
     from shared.teachback_schema import (
-        DISPATCH_VARIETY_KEYS,
         TEACHBACK_RECOMMENDED_BAND_MIN,
         TEACHBACK_REASONING_RECONSTRUCTION_REQUIRED_MIN,
         TEACHBACK_REQUIRED_SUBKEYS,
         TEACHBACK_SCHEMA_ECHO,
         TEACHBACK_VARIETY_ACK_VALID_VALUES,
+        project_dispatch_variety,
         resolve_variety_total,
         validate_reasoning_reconstruction,
         validate_teachback_submit,
@@ -360,7 +369,8 @@ except BaseException as _module_load_error:  # noqa: BLE001 — fail-closed catc
 # is_self_complete_exempt(task, team_name) in shared.intentional_wait
 # (the SSOT). The predicate keys on team-config agentType (NOT owner
 # name) — secretaries spawned under any name reach the carve-out as
-# long as the team-config records agentType=pact-secretary. team_name
+# long as the team-config records agentType=pact-secretary, with or
+# without the `PACT:` prefix. team_name
 # is resolved via pact_context at the call site below. The dispatch_gate
 # RESERVED_NAMES set still reserves the `secretary`/`pact-secretary`
 # literals as a defense-in-depth name perimeter — see
@@ -692,10 +702,10 @@ DISPATCH_SITE_MARKER_NAMESPACE: str = ".dispatch_site_emitted"
 # them are visible from the value, so they are written here rather than left to
 # be re-derived:
 #
-# 1. IT MUST BE NON-EMPTY. An empty occupant hits already_emitted's degenerate
+# 1. IT MUST BE NON-EMPTY. An empty occupant hits the marker module's degenerate
 #    guard, which FAIL-OPENS: no marker is written, nothing raises, and dedup
 #    silently never fires while appearing to work. Measured: an empty third arg
-#    returns False on both of two consecutive calls, so both writes emit. That
+#    lets both of two consecutive calls claim, so both writes emit. That
 #    is the repeat-write over-count this claim exists to collapse, arriving
 #    through the claim itself.
 # 2. IT MUST BE A CONSTANT, NOT occupant_hash(owner, subject). The dedup has to
@@ -711,21 +721,29 @@ DISPATCH_SITE_MARKER_NAMESPACE: str = ".dispatch_site_emitted"
 _DISPATCH_SITE_MARKER_KEY: str = "dispatch_site"
 
 
-def _dispatch_site_already_emitted(team_name: str, task_id: str) -> bool:
-    """Test-and-set the dispatch_site marker — hard-bound to its namespace.
+def _claim_dispatch_site(team_name: str, task_id: str) -> int | None:
+    """Claim the dispatch_site marker — hard-bound to its namespace. None when
+    another process has the claim; otherwise this one has to write the row, then
+    pass the result to ``mark_done`` or ``_dispatch_site_unclaim``.
 
-    Thin wrapper over ``agent_handoff_marker.already_emitted`` that HARD-BINDS
+    A process killed between the claim and the row leaves the marker pending, and
+    a later witness takes it over (see ``claim_pending``). A row of another team
+    is not this claim's row: a resumed session can hold two teams in one journal,
+    each with this task id. A row without a team, from an older version, counts.
+
+    Thin wrapper over ``agent_handoff_marker.claim_pending`` that HARD-BINDS
     both the namespace and the fixed key slot, mirroring
     ``task_metadata_snapshot.snapshot_already_emitted``. The emit path calls
     ONLY this wrapper and its ``_dispatch_site_unclaim`` twin, never the raw
-    marker functions: a forgotten namespace argument would claim in one dir and
-    no-op-unclaim against the other, leaving a marker that suppresses every
-    future emit for that task with no journal entry to show for it. The wrapper
-    makes that impossible by construction rather than by discipline.
+    ``claim_pending`` and ``unclaim``: a
+    forgotten namespace argument would claim in one dir and no-op-unclaim
+    against the other, leaving a marker that suppresses every future emit for
+    that task with no journal entry to show for it. The wrapper makes that
+    impossible by construction rather than by discipline.
 
     ROUTING IS LOAD-BEARING, not stylistic. The ``str()`` coercion that makes a
     non-str ``task_id`` safe lives inside ``_resolve_marker_target``, so it is
-    inherited ONLY by ``already_emitted``/``unclaim``. A direct
+    inherited ONLY by the marker module's own functions. A direct
     ``sanitize_path_component`` call is deliberately still non-coercing (it is
     half of a security pair with ``read_task_json``, and coercion in a path
     sanitizer is the fail-open direction). Reaching the marker path by any
@@ -752,21 +770,27 @@ def _dispatch_site_already_emitted(team_name: str, task_id: str) -> bool:
     residual, NOT a solved problem: it shrinks N invisibly and nothing reports
     it.
     """
-    return already_emitted(
+    return claim_pending(
         team_name,
         task_id,
         _DISPATCH_SITE_MARKER_KEY,
         namespace=DISPATCH_SITE_MARKER_NAMESPACE,
+        recorded=lambda: any(
+            str(row.get("task_id")) == str(task_id)
+            and str(row.get("team", team_name)).lower() == team_name.lower()
+            for row in read_events("dispatch_site")
+        ),
     )
 
 
-def _dispatch_site_unclaim(team_name: str, task_id: str) -> None:
+def _dispatch_site_unclaim(team_name: str, task_id: str, claim: int) -> None:
     """Compensating rollback for a claim whose journal write failed.
 
-    Hard-bound twin of ``_dispatch_site_already_emitted`` — same namespace
+    Hard-bound twin of ``_claim_dispatch_site`` — same namespace
     constant, same fixed key, same default root — so the claim and the
     rollback can never derive divergent paths. Without it an optimistic claim
     whose write then failed would permanently suppress that task's site.
+    The marker goes before its lock does, so nobody can take it over in between.
     """
     unclaim(
         team_name,
@@ -774,15 +798,16 @@ def _dispatch_site_unclaim(team_name: str, task_id: str) -> None:
         _DISPATCH_SITE_MARKER_KEY,
         namespace=DISPATCH_SITE_MARKER_NAMESPACE,
     )
+    if claim >= 0:
+        os.close(claim)
 
 
 def _dispatch_site_variety(tool_input: dict, task: dict) -> dict:
     """Project the dispatched Task-B's variety stamp for a dispatch_site
     payload: the four dimensions + total, WITHOUT the ``*_rationale`` strings.
 
-    Keys come from the canonical ``DISPATCH_VARIETY_KEYS`` (the same list the
-    dispatch_variety emit projects through), so a dimension rename cannot drift
-    the two streams apart. ``if k in`` keeps it tolerant of a partial stamp.
+    The projection is ``project_dispatch_variety``, which the dispatch_variety
+    emit also uses, so the two streams cannot drift apart.
     An empty result means "no resolvable stamp", which the caller renders as
     an ABSENT ``variety`` key — the coverage gap itself, and a legal event.
 
@@ -800,15 +825,17 @@ def _dispatch_site_variety(tool_input: dict, task: dict) -> dict:
     them would mean the gate enforcing one stamp while this emit records
     another.
 
-    ONLY THE PROJECTION IS LOCAL, and it must stay that way: the enforcement
-    gate resolves a TOTAL from the unfiltered stamp, where a non-canonical
-    ``score`` key is a legal candidate that this projection deliberately drops.
+    The enforcement gate resolves a TOTAL from the unfiltered stamp, where a
+    non-canonical ``score`` key is a legal candidate. The projection drops
+    ``score`` and writes the total it resolves to under ``total``, so a stamp keyed
+    that way is not recorded as missing. A task whose only total is the
+    ``metadata.variety_score`` sibling has no stamp to project: the gate accepts
+    it, the event carries no variety, and the lead is told.
 
     READ-ONLY on every input: builds new dicts only, never mutates ``task``,
     ``tool_input`` or either metadata mapping.
     """
-    post_write = variety_stamp_as_of_write(tool_input, task)
-    return {k: post_write[k] for k in DISPATCH_VARIETY_KEYS if k in post_write}
+    return project_dispatch_variety(variety_stamp_as_of_write(tool_input, task))
 
 
 def _emit_dispatch_site(
@@ -817,22 +844,40 @@ def _emit_dispatch_site(
     task_id: str,
     tool_input: dict,
     task: dict,
-) -> None:
-    """Emit ONE ``dispatch_site`` event per dispatched Task-B, at the
-    owner-WITNESSING TaskUpdate — any write naming a pact-specialist ``owner``
-    on a non-teachback, non-exempt task. The event's EXISTENCE is a dispatch
-    site; the OPTIONAL ``variety`` within it carries that dispatch's stamp.
-    Both come from one stream, so the distribution and the site count can
+    *,
+    spawned: bool = False,
+) -> str:
+    """Emit ONE ``dispatch_site`` event per dispatched Task-B, when a
+    non-teachback, non-exempt task is in a pact specialist's hands. The event's
+    EXISTENCE is a dispatch site; the OPTIONAL ``variety`` within it carries that
+    dispatch's stamp. Returns what is wrong with the stamp of a site it recorded
+    for the lead, otherwise "".
+
+    THREE WITNESSES, one ladder and one marker:
+
+      * The owner write (``spawned=False``): a TaskUpdate naming an ``owner``
+        who is already a member. This is how a reused teammate gets work.
+      * The claim, from the same caller: a write that sets ``in_progress`` and
+        names no owner stands for the owner on disk. It records a dispatch that
+        the other two missed, for example when the spawn's append failed.
+      * The spawn (``spawned=True``, from ``_record_spawned_dispatches``). The
+        owner is written before the spawn, when the name is not a member yet
+        and cannot be recognised, so a first dispatch is recorded here. The
+        caller has read the type from the ``Agent`` call and proved both
+        specialist and not teachback-exempt, so step (4) and the first
+        check of step (6) do not look it up.
+
+    The distribution and the site count come from one stream, so they can
     never be sourced over different populations.
 
-    MEMBERSHIP IS OWNER-WITNESSED, NEVER INFERRED, and PATH-BLIND: one
-    event witnesses a dispatch and contributes ONE COUNTED SITE PER (team, task), never by inference; it does not prove one dispatch per task across arcs, the owner write on the task
-    is the witness, and the dispatching path (work, review, otherwise) is
+    MEMBERSHIP IS WITNESSED, NEVER INFERRED, and PATH-BLIND: one
+    event witnesses a dispatch and contributes ONE COUNTED SITE PER (team, task);
+    it does not prove one dispatch per task across arcs. The dispatching path (work, review, otherwise) is
     never a membership input — a reviewer dispatch with owner wiring is a
     site exactly like a work dispatch. The stream counts ONE SITE PER
-    (team, task), not one per owner-bearing write: the dedup marker is
-    task-scoped, so a repeat owner write on the same task, and a later arc
-    reusing the same task id, each leave no second event. The second is
+    (team, task), not one per witness: the dedup marker is
+    task-scoped, so a repeat owner write on the same task, a respawn, and a later arc
+    reusing the same task id, each leave no second event. The last is
     UNREPORTABLE: no counter records a deduped emit, so a reused-task-id
     dispatch is silently absent and the arc cannot be reported as fully
     accounted for. Two GROUPS are OUT and stay out — a grouping of the
@@ -845,8 +890,9 @@ def _emit_dispatch_site(
         discriminator — membership depends on the TEACHBACK subject
         convention. A gate whose subject loses that marker is counted as a
         site.
-      * Everything failing a leg of the witness — owner absent, owner not
-        resolving to a pact specialist, teachback-exempt owner — plus
+      * Everything failing a leg of every witness — owner absent, owner not
+        a pact specialist, teachback-exempt owner, a blocker or algedonic
+        signal task — plus
         writes whose emit preconditions fail (a non-canonical journal
         frame, an unresolvable team or task id, a write that also sets
         ``status`` to ``completed``), plus dispatches with no task at all,
@@ -874,8 +920,8 @@ def _emit_dispatch_site(
     an owner gate there "would never fire". An owner-wiring predicate placed in
     that branch would return False forever: Q5 would stay exactly as dark as it
     is today with every test still green, and it would additionally inherit
-    that block's frame gate. The owner-bearing write is only observable on
-    TaskUpdate, so that is where this lives.
+    that block's frame gate. An owner is only observable on a TaskUpdate and,
+    for a first dispatch, at the Agent call that follows it.
 
     THE ORDER BELOW IS LOAD-BEARING, NOT STYLISTIC, and is kept in ONE ladder
     so it can be audited at a single site. Two steps change the denominator
@@ -908,71 +954,67 @@ def _emit_dispatch_site(
         #     the whole population while every other journal stream keeps
         #     writing. The topology leg survives it.
         if not pact_context.is_canonical_journal_frame(input_data):
-            return
+            return ""
         # (2) team_name resolvable and non-empty — BEFORE the exemption legs.
-        #     SUBSUMED TODAY BY STEP (4), AND PINNED ANYWAY. Measured: step
-        #     (4)'s is_pact_specialist_owner also fails closed on an empty or
-        #     non-str team_name, so no ordinary input reaches here and is
-        #     rejected only by this line. The crater §5.2 describes — an
-        #     unresolvable team making is_teachback_exempt return "not exempt"
-        #     and admitting every secretary task as an un-stamped site — is
-        #     therefore already unreachable by that second route.
-        #     DO NOT "SIMPLIFY" IT AWAY. It is guarded by a test that forces
-        #     the subsuming leg open and then asserts this one still stops the
-        #     emit, so deleting this line reddens the suite rather than passing
-        #     silently — and that test also pins the subsumption itself: if
-        #     is_pact_specialist_owner ever stops failing closed, the guard and
-        #     its cover do not go quiet together.
-        #     WHAT MAKES IT LOAD-BEARING RATHER THAN REDUNDANT: any change
-        #     letting step (4) pass on an unresolvable team — loosening that
-        #     predicate to fail open, or reordering the exemption ahead of it.
+        #     team_name is the STORE name. NOTHING BELOW REPEATS THIS CHECK:
+        #     step (4) asks about the membership team, which can resolve while
+        #     the store does not (an ambiguous store gives ""), and the marker
+        #     would then be claimed under an empty name.
         #     team_name is also the one marker component with no str()
         #     coercion behind it: a non-str value fails with AttributeError at
         #     .lower() inside the marker path, BEFORE any sanitize call, which
         #     is why the marker module structurally cannot protect it.
         if not isinstance(team_name, str) or not team_name:
-            return
+            return ""
         # (3) task_id resolvable.
         if not task_id:
-            return
-        # (4) The owner-BEARING write shape, then the owner resolving through
-        #     team config to a pact specialist. Owners are BARE names, so this
-        #     is a config resolution and never a `pact-` prefix test.
+            return ""
+        # (4) The owner-BEARING write shape, then, for an owner write, the owner
+        #     resolving to a pact specialist through the team config or, in a
+        #     cloud session, the roster of the lead's spawns. Owners are BARE
+        #     names, so this is never a `pact-` prefix test. Both are filed
+        #     under the MEMBERSHIP team. Its name is the store's name in the
+        #     cloud, but can differ in a config-less session outside it.
         #     Deliberately NOT the composite is_owner_wiring_shape (owner AND
         #     addBlockedBy in the same write): live dispatch practice wires
         #     owners in SPLIT writes — owner set in one update, blockers at
         #     creation or in a separate one — so a population keyed on the
-        #     composite never fires on a real arc. Any owner-naming write on
-        #     the task WITNESSES the dispatch. The composite stays the
+        #     composite never fires on a real arc. Any owner-naming write to an
+        #     existing member WITNESSES the dispatch. The composite stays the
         #     ordering gate's "terminal" predicate; the two legs are forked
         #     in shared.dispatch_helpers.
         if not is_owner_bearing_write(tool_input):
-            return
+            return ""
         owner = tool_input.get("owner", "")
         # Roles come from the membership team; the task and marker from the store.
         member_team = pact_context.membership_team(team_name)
-        if not is_pact_specialist_owner(owner, member_team):
-            return
+        if not spawned and not is_pact_specialist_owner(owner, member_team):
+            return ""
         # (5) NOT a teachback Task-A gate (by subject).
         subject = task.get("subject") or "" if isinstance(task, dict) else ""
         if _is_teachback_subject(subject):
-            return
+            return ""
         # (6) NOT teachback-exempt. is_teachback_exempt asks "should this owner
         #     be dispatched via a Task A + Task B pair?" — the question Q5's
         #     population asks. is_self_complete_exempt asks a DIFFERENT
         #     question ("may this owner self-complete?"), and the two policies
         #     are forbidden from being recoupled; see the frozenset comments in
         #     shared/intentional_wait.py.
-        if is_teachback_exempt(owner, member_team):
-            return
+        if not spawned and is_teachback_exempt(owner, member_team):
+            return ""
+        #     A blocker or algedonic task is no work at all, with or without
+        #     completion_type. The auditor's task has no such type and stays in.
+        if is_signal_task(task.get("metadata")):
+            return ""
         # (7) O_EXCL dedup claim on (team, task_id).
-        if _dispatch_site_already_emitted(team_name, task_id):
-            return
+        claim = _claim_dispatch_site(team_name, task_id)
+        if claim is None:
+            return ""
         # (8) We OWN the marker from here, so ANY failure below must roll it
         #     back — otherwise the claim is poisoned and this task's site is
         #     suppressed forever with no journal entry to show for it.
         try:
-            fields: dict = {"task_id": str(task_id)}
+            fields: dict = {"task_id": str(task_id), "team": team_name}
             variety = _dispatch_site_variety(tool_input, task)
             if variety:
                 fields["variety"] = variety
@@ -984,11 +1026,181 @@ def _emit_dispatch_site(
         except Exception:
             written = False
         if not written:
-            _dispatch_site_unclaim(team_name, task_id)
+            _dispatch_site_unclaim(team_name, task_id, claim)
+            return ""
+        mark_done(claim)
+        # (9) The recorded site's stamp. The marker makes this once per task.
+        if _is_non_lead_frame(input_data):
+            return ""
+        return _recorded_stamp_problem(tool_input, task)
     except Exception:
         # Hermetic: a journal-emit failure must never break the gate's
         # advisory evaluation or its exit-0 contract.
-        pass
+        return ""
+
+
+def _recorded_stamp_problem(tool_input: dict, task: dict) -> str:
+    """What is wrong with the stamp a recorded dispatch holds after this write;
+    "" when it is valid."""
+    stamp = variety_stamp_as_of_write(tool_input, task)
+    schema_problem = _validate_variety_schema(stamp)
+    if schema_problem is None:
+        return ""
+    if stamp and schema_problem != _NO_RESOLVABLE_TOTAL:
+        return f"its metadata.variety stamp is not valid: {schema_problem}"
+    metadata: dict = {}
+    for source in (task.get("metadata"), tool_input.get("metadata")):
+        if isinstance(source, dict):
+            metadata.update(source)
+    if not stamp and metadata.get("variety") not in (None, {}):
+        return "its metadata.variety is not an object"
+    if resolve_variety_total({}, metadata) is not None:
+        return (
+            "its total is only in metadata.variety_score, which the wiring gate "
+            "accepts and the dispatch record does not read"
+        )
+    if stamp:
+        return "its metadata.variety stamp resolves to no total"
+    return "it carries no metadata.variety stamp"
+
+
+# Bounds of the one message a spawn can give for all of a name's tasks.
+_ADVISORY_SUBJECT_CHARS = 60
+_ADVISORY_TASKS_MAX = 20
+
+
+def _recorded_dispatch_advisory(
+    owner: str, problems: list[tuple[str, object, str]]
+) -> list[tuple[str, str]]:
+    """The one advisory for this event's recorded dispatches, given their
+    (task id, subject, problem); empty when there is nothing to say.
+
+    It is silent in the ordering gate's shadow mode. In warn that gate can have
+    reported the same write; this hook cannot know whether it did, because the
+    owner may have joined between the two hooks, so it reports as well.
+    """
+    if not problems:
+        return []
+    import handoff_ordering_gate as ordering_gate
+
+    if ordering_gate.DISPATCH_VARIETY_MODE == "shadow":
+        return []
+    by_problem: dict[str, list[str]] = {}
+    for task_id, raw_subject, problem in problems[:_ADVISORY_TASKS_MAX]:
+        subject = str(raw_subject)
+        if len(subject) > _ADVISORY_SUBJECT_CHARS:
+            subject = subject[:_ADVISORY_SUBJECT_CHARS] + "..."
+        by_problem.setdefault(problem, []).append(f"Task {task_id} ({subject!r})")
+    listed = "; ".join(f"{', '.join(tasks)}: {p}" for p, tasks in by_problem.items())
+    unlisted = len(problems) - _ADVISORY_TASKS_MAX
+    if unlisted > 0:
+        listed += f"; and {unlisted} more"
+    return [(
+        "variety_missing_on_recorded_dispatch",
+        f"PACT task_lifecycle_gate: dispatched to {owner!r} without a valid "
+        f"variety stamp. {listed}. Write the whole metadata.variety block of "
+        "each in one TaskUpdate: novelty, scope, uncertainty and risk (1-4), a "
+        "rationale for each, and total (4-16). The dispatch is recorded and "
+        "nothing is blocked. A stamp written now still counts.",
+    )]
+
+
+def _dispatch_store(input_data: dict) -> str:
+    """The name of the task store whose dispatches are recorded, or "".
+
+    ``resolve_task_dir`` gives no answer when a resumed session has both its
+    old and its new team's store. Here, and only here, the team whose config
+    names this session then decides; without such a config nothing is recorded.
+    It has to be the team get_team_name() gives: that one stays "" for a context
+    without a team, and no team may be guessed there.
+    """
+    store = resolve_task_dir()
+    if store is not None:
+        return store.name
+    team = pact_context.identity_matched_team(input_data.get("session_id", ""))
+    if team != pact_context.get_team_name():
+        return ""
+    folder = task_dir_for(team)
+    return team if folder is not None and folder.is_dir() else ""
+
+
+def _record_written_dispatch(
+    input_data: dict, team_name: str, task_id: str, tool_input: dict, task: dict
+) -> list[tuple[str, str]]:
+    """Record the dispatch a TaskUpdate witnesses, by its owner or by its claim.
+    Returns its missing-stamp advisory. A task that is not in the store is no
+    dispatch: its row would claim the id for a later task. Nor is a failed write:
+    its response is an error text or says ``success: false``. Hermetic: never raises.
+    """
+    try:
+        response = input_data.get("tool_response")
+        if isinstance(response, str) or (
+            isinstance(response, dict) and response.get("success") is False
+        ):
+            return []
+        if not team_name:
+            team_name = _dispatch_store(input_data)
+            if not team_name:
+                return []
+            task = read_task_json(task_id, team_name, base_fallback=False)
+        if not task:
+            return []
+        if tool_input.get("status") == "in_progress" and "owner" not in tool_input:
+            tool_input = {**tool_input, "owner": task.get("owner")}
+        problem = _emit_dispatch_site(input_data, team_name, task_id, tool_input, task)
+        return _recorded_dispatch_advisory(
+            tool_input.get("owner", ""),
+            [(task_id, task.get("subject") or "", problem)] if problem else [],
+        )
+    except Exception:  # noqa: BLE001 — best-effort; the write already happened
+        return []
+
+
+def _record_spawned_dispatches(input_data: dict) -> list[tuple[str, str]]:
+    """Record the dispatches a specialist spawn completes: every live work task
+    the spawned name already owns. Returns one missing-stamp advisory for all.
+
+    Name and type come from the ``Agent`` call, not from the team config, so
+    this does not depend on the new member being listed yet. A ``tool_response``
+    that is a string is the error text of a failed call. The role is read from
+    ``agent_type`` alone: ``agent_id`` is absent on some teammate frames (see
+    shared/HOOK_STDIN_DISCRIMINATORS.md).
+
+    Hermetic: never raises.
+    """
+    try:
+        tool_input = input_data.get("tool_input")
+        if not isinstance(tool_input, dict):
+            return []
+        name = tool_input.get("name")
+        if not isinstance(name, str) or not name:
+            return []
+        subagent_type = tool_input.get("subagent_type")
+        if not is_dispatchable_specialist_type(subagent_type):
+            return []
+        if pact_context.strip_pact_namespace(subagent_type) in TEACHBACK_EXEMPT_AGENT_TYPES:
+            return []
+        if isinstance(input_data.get("tool_response"), str):
+            return []
+        if _is_non_lead_frame(input_data) or not pact_context.is_canonical_journal_frame(
+            input_data
+        ):
+            return []
+        store = _dispatch_store(input_data)
+        if not store:
+            return []
+        problems: list[tuple[str, object, str]] = []
+        for task in iter_team_task_jsons(store):
+            if task.get("owner") == name and _live(task):
+                task_id = _norm_id(task.get("id"))
+                problem = _emit_dispatch_site(
+                    input_data, store, task_id, {"owner": name}, task, spawned=True,
+                )
+                if problem:
+                    problems.append((task_id, task.get("subject") or "", problem))
+        return _recorded_dispatch_advisory(name, problems)
+    except Exception:  # noqa: BLE001 — best-effort; the spawn already happened
+        return []
 
 
 def _read_task_without_context(task_id: object, input_data: dict) -> dict:
@@ -1664,40 +1876,6 @@ def _is_non_lead_frame(input_data: dict) -> bool:
     )
 
 
-def _owner_resolves_to_lead(owner: str, team_name: str) -> bool:
-    """True iff this owner resolves through team config to a LEAD agentType
-    (``shared.pact_context.LEAD_AGENT_TYPES`` is the SSOT), so a lead-owned
-    task never qualifies as a watch target at either arm-supply shape.
-
-    Why this exists beside ``is_pact_specialist_owner``: the registry check
-    that predicate composes admits ANY ``agents/pact-*.md`` definition —
-    including the orchestrator a lead member resolves to — so it returns
-    True for the bare lead name, and a lead-owned pending parent would
-    pass qualification at both shapes (measured live). The
-    specialist leg answers "is this owner a pact-* agent"; this one answers
-    "is this owner THE lead", and a watch target needs the first WITHOUT the
-    second. Fail-closed to False on every unresolvable path (empty inputs,
-    missing/malformed config, member-not-found, non-string agentType, any
-    unexpected exception): an owner that does not positively resolve to a
-    lead agentType is not a lead, and the specialist leg beside this one
-    fail-closes the same way."""
-    if not isinstance(owner, str) or not owner:
-        return False
-    if not isinstance(team_name, str) or not team_name:
-        return False
-    try:
-        for member in pact_context.iter_team_members(team_name):
-            if member.get("name") == owner:
-                agent_type = member.get("agentType")
-                return (
-                    isinstance(agent_type, str)
-                    and agent_type in pact_context.LEAD_AGENT_TYPES
-                )
-        return False
-    except Exception:
-        return False
-
-
 def _norm_ids(*sources: object) -> list:
     """The normalised, de-duplicated ids named by each list in sources, in
     order. Non-list sources and entries that name no task are dropped
@@ -1774,7 +1952,6 @@ def _handoff_ready(
         and isinstance(owner, str)
         and bool(owner.strip())
         and is_pact_specialist_owner(owner, member_team)
-        and not _owner_resolves_to_lead(owner, member_team)
         and not _secretary_owned(owner, member_team)
         and not _open_blockers(
             record, store_team, added, done, unreadable, task_id, self_blocked
@@ -2293,7 +2470,10 @@ def evaluate_lifecycle(
         # These are post-write QUALITY checks with no dispatch-boundary timing
         # constraint, so they stay a PostToolUse advisory here. The rule name
         # is retained for the malformed-present paths; the bare-absent path no
-        # longer fires here (it fires at the wiring write). Clause order
+        # longer fires here (the wiring write refuses it for an existing
+        # member, and the lead is told when its own spawn or owner write
+        # records the dispatch_site; a site that a teammate's write recorded
+        # gives no message). Clause order
         # mirrors L575-580: cheap dict-lookups first, disk-touching
         # exempt-check last (cached via `_exempt()`).
         if (
@@ -2392,15 +2572,9 @@ def evaluate_lifecycle(
                     # mirror ONLY the 4 dimensions + total, dropping the
                     # *_rationale strings — the journal mirror is GC-immune
                     # numeric backup, not a rationale archive (write-only
-                    # today: no consumer reads it). Keys come from the
-                    # canonical DISPATCH_VARIETY_KEYS (derived from
-                    # _VARIETY_DIMENSIONS) so a dimension rename never drifts.
-                    # `if k in` keeps it tolerant of a partial stamp.
-                    projected_variety = {
-                        k: create_variety[k]
-                        for k in DISPATCH_VARIETY_KEYS
-                        if k in create_variety
-                    }
+                    # today: no consumer reads it). The dispatch_site emit
+                    # projects through the same helper.
+                    projected_variety = project_dispatch_variety(create_variety)
                     # Append-only, no dedup by design: a Task-B is created ONCE,
                     # so this fires naturally-once per dispatch (unlike
                     # agent_handoff, which can re-fire across b1/b2/backstop and
@@ -2875,13 +3049,16 @@ def evaluate_lifecycle(
         subject = task_a.get("subject") or ""
 
         # dispatch_site emit — the coverage DENOMINATOR, one event per
-        # dispatched Task-B at the owner-WITNESSING write. Consumes the shared
+        # dispatched Task-B. This is the owner-write witness; a first dispatch
+        # is recorded at its spawn (_record_spawned_dispatches). Consumes the shared
         # task_a read above (subject for the teachback carve-out, metadata for
         # the variety projection), so it adds no disk cost of its own. The full
         # §5.2 evaluation order lives inside the helper as ONE auditable
         # ladder rather than being split between here and there; it is
         # hermetic and total, so it is called unconditionally.
-        _emit_dispatch_site(input_data, team_name, task_id, tool_input, task_a)
+        advisories.extend(
+            _record_written_dispatch(input_data, team_name, task_id, tool_input, task_a)
+        )
 
         # Wiring-boundary teachback_addblocks_missing — fires when the
         # canonical Step-3 wiring TaskUpdate (lead sets owner on a
@@ -3450,30 +3627,36 @@ def main() -> None:
         sys.exit(0)
 
     # Short-circuit on tools we don't care about (defensive — matcher should
-    # already restrict to TaskCreate|TaskUpdate, but PostToolUse hooks can
+    # already restrict to Agent|TaskCreate|TaskUpdate, but PostToolUse hooks can
     # be invoked from a co-located matcher entry alongside other tools).
     tool_name = input_data.get("tool_name", "")
-    if tool_name not in ("TaskCreate", "TaskUpdate"):
+    if tool_name not in ("Agent", "TaskCreate", "TaskUpdate"):
         print(_SUPPRESS_OUTPUT)
         sys.exit(0)
 
     # Created before the try so the exception path can read it.
     decision: dict = {}
     try:
-        # ORDERING IS LOAD-BEARING: init() must run BEFORE evaluate_lifecycle().
+        # ORDERING IS LOAD-BEARING: init() must run BEFORE either branch below.
         # The frame gates below resolve the team through get_team_name(), and an
         # unpopulated context makes the topology leg unresolvable. The gate then
         # degrades SILENTLY to is_lead and a canonical-frame emit is lost with no
         # record. Do not move this call and do not make it lazy.
         pact_context.init(input_data)
-        advisories = evaluate_lifecycle(input_data, decision=decision)
+        if tool_name == "Agent":
+            advisories = _record_spawned_dispatches(input_data)
+        else:
+            advisories = evaluate_lifecycle(input_data, decision=decision)
     except Exception as e:  # noqa: BLE001 — runtime catch-all → advisory
         _emit_completion_handoff_after_failure(input_data, decision)
         _emit_load_failure_advisory("runtime", e, input_data)
         return  # unreachable; helper exits
 
     _extend_launch_records_on_claim(input_data)
-    _journal_lifecycle_decision(input_data, advisories, actor=decision.get("actor"))
+    # A spawn that needed no advice leaves no decision row: every unnamed
+    # subagent passes through here too.
+    if advisories or tool_name != "Agent":
+        _journal_lifecycle_decision(input_data, advisories, actor=decision.get("actor"))
 
     if not advisories:
         print(_SUPPRESS_OUTPUT)

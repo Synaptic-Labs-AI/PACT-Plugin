@@ -1,12 +1,13 @@
 """dispatch_site — the hook-side emit that carries the coverage DENOMINATOR.
 
-One event per dispatched Task-B, emitted at the owner-WITNESSING TaskUpdate —
-any write naming a pact-specialist `owner` on a non-teachback, non-exempt
-task. The event's EXISTENCE is a dispatch site; the OPTIONAL `variety` within
+One event per dispatched Task-B. A first dispatch is recorded at the `Agent`
+call that spawns its owner; this file covers that branch's filters and the
+owner-write witness — any TaskUpdate naming an existing pact-specialist
+member as `owner` on a non-teachback, non-exempt task. The event's EXISTENCE is a dispatch site; the OPTIONAL `variety` within
 it is the numerator. Both terms come from one stream, which is what makes
 coverage > 1.0 structurally impossible rather than merely guarded.
 
-MEMBERSHIP IS OWNER-WITNESSED, NEVER INFERRED. Live dispatch practice wires
+MEMBERSHIP IS WITNESSED, NEVER INFERRED. Live dispatch practice wires
 owners in SPLIT writes (owner in one update, blockers at creation or in
 another), so the population leg is the owner-BEARING shape, not the composite
 owner+addBlockedBy the ordering gate keys on — a composite-keyed population is
@@ -40,8 +41,12 @@ Drives tlg.evaluate_lifecycle against a real on-disk team config, task store
 and O_EXCL marker root, with tlg.append_event spied to capture events — EXCEPT
 the seam-integration class at the bottom, which leaves the journal write real.
 """
+import errno
+import fcntl
 import json
+import os
 from pathlib import Path
+from unittest import mock
 
 import pytest
 
@@ -335,17 +340,13 @@ class TestDispatchSiteVarietyProjectsThePostWriteStamp:
         assert not any(k.endswith("_rationale") for k in got)
 
     def test_a_non_canonical_key_is_dropped_even_though_it_RESOLVES(self):
-        """THE PROJECTION AND THE GATE DELIBERATELY DIFFER HERE, and the
-        difference is not a bug in either. `score` is a legal candidate for
-        `resolve_variety_total`, so the enforcement gate reads a stamp of
-        `{"score": 12}` as RESOLVED and stays silent — while this projection
-        drops it and the event records no variety.
-
-        The two answer different questions: the gate asks whether the
-        dispatch was stamped at all, this asks for the canonical dimensions
-        the calibration record is keyed on. Reds if someone 'aligns' them by
-        widening the projection."""
-        assert project({"score": 12}) == {}
+        """`score` is a legal candidate for `resolve_variety_total`, so the
+        enforcement gate reads a stamp of `{"score": 12}` as RESOLVED and
+        stays silent. The event must not record that dispatch as un-stamped:
+        the projection drops the `score` key and writes the resolved value
+        under the canonical `total`. Reds if `score` itself reaches the
+        event, or if the value is lost."""
+        assert project({"score": 12}) == {"total": 12}
 
     def test_no_stamp_on_either_side_is_an_EMPTY_dict(self):
         """Empty, not None: the caller renders an ABSENT `variety` key from
@@ -387,26 +388,15 @@ class TestEvaluationOrderNegations:
     def test_team_name_gate_holds_when_the_leg_that_subsumes_it_stops_blocking(
         self, env, events, monkeypatch
     ):
-        """PINS A GUARD THAT IS OTHERWISE UNOBSERVABLE, by mutating what
-        subsumes it.
-
-        Step (2) — the team_name precondition — is strictly subsumed today by
-        step (4)'s is_pact_specialist_owner, which also fails closed on an
-        empty team. No ordinary input exists where step 2 rejects and step 4
-        accepts, so simply deleting step 2 reddens nothing and a future reader
-        sees a guard no test defends. Annotating that asks them to believe a
-        comment; this makes the suite disagree with them instead.
-
-        Forcing the SUBSUMING leg open isolates step 2 as the only thing left
-        standing, so the arm reddens if step 2 is deleted AND it pins the
-        subsumption assumption itself — if is_pact_specialist_owner ever stops
-        failing closed, this keeps the guard honest rather than both going
-        quiet together.
+        """Isolates step (2), the store-name precondition. With no team name
+        anywhere, step (4)'s is_pact_specialist_owner fails closed too, so it is
+        forced open here and step 2 is the only thing left standing. The
+        arm below covers the input that needs no stub.
 
         The positive control matters: without it, an assertion of 'no emit'
         would pass even if the fixture could never emit at all."""
         seed(env, metadata={"variety": STAMP})
-        monkeypatch.setattr(tlg, "is_pact_specialist_owner", lambda o, t: True)
+        monkeypatch.setattr(tlg, "is_pact_specialist_owner", lambda *_a, **_k: True)
 
         # POSITIVE CONTROL — subsuming leg forced open, team_name VALID:
         # the emit fires, proving this fixture can produce an event.
@@ -429,13 +419,27 @@ class TestEvaluationOrderNegations:
             "specialist leg no longer blocks it"
         )
 
-    def test_partial_wiring_blockers_only_does_not_emit(self, env, events):
-        """No owner named → no witness, whatever the lane: membership is
-        path-blind, so any dispatch's write — work, review, coordination —
-        that never names owner cannot witness a dispatch site."""
+    def test_an_ambiguous_store_does_not_emit(self, env, events, monkeypatch):
+        """The membership team resolves and the store does not, so step (4)
+        accepts the owner and only step (2) stops the emit."""
         seed(env, metadata={"variety": STAMP})
-        tlg.evaluate_lifecycle(wiring(owner=None))
+        with monkeypatch.context() as m:
+            m.setattr(tlg, "resolve_task_dir", lambda *_a, **_k: None)
+            tlg.evaluate_lifecycle(wiring())
         assert sites(events) == []
+        tlg.evaluate_lifecycle(wiring())
+        assert len(sites(events)) == 1, "control: the same write is recordable"
+
+    def test_a_write_without_owner_witnesses_only_as_a_claim(self, env, events):
+        """A write that names no owner is no witness, whatever the lane, unless
+        it claims the task: then the owner on disk stands for it."""
+        seed(env, metadata={"variety": STAMP})
+        write = wiring(owner=None)
+        del write["tool_input"]["status"]
+        tlg.evaluate_lifecycle(write)
+        assert sites(events) == []
+        tlg.evaluate_lifecycle(wiring(owner=None))
+        assert len(sites(events)) == 1
 
     def test_non_specialist_owner_does_not_emit(self, env, events):
         seed(env, owner="explorer", metadata={"variety": STAMP})
@@ -604,17 +608,83 @@ class TestDedup:
         assert len(sites(captured)) == 1, "rollback did not release the marker"
 
 
+class TestTheClaimIsALock:
+    """Two opens of one file lock each other out within a process too, so closing
+    a claim stands for the death of the process that held it."""
+
+    def test_a_dead_claim_is_taken_over_once(self, env):
+        first = tlg._claim_dispatch_site(TEAM, "42")
+        assert first >= 0 and tlg._claim_dispatch_site(TEAM, "42") is None
+        os.close(first)
+        second = tlg._claim_dispatch_site(TEAM, "42")
+        assert second >= 0 and tlg._claim_dispatch_site(TEAM, "42") is None
+        tlg.mark_done(second)
+        assert tlg._claim_dispatch_site(TEAM, "42") is None
+
+    def test_a_claim_that_cannot_be_locked_is_never_taken_over(self, env, monkeypatch):
+        with monkeypatch.context() as no_locks:
+            no_locks.setattr("fcntl.flock", mock.Mock(side_effect=OSError(errno.ENOLCK, "")))
+            assert tlg._claim_dispatch_site(TEAM, "42") == -1
+            assert tlg._claim_dispatch_site(TEAM, "42") is None
+        assert tlg._claim_dispatch_site(TEAM, "42") is None
+
+    def test_a_marker_deleted_before_the_lock_is_not_taken_over(self, env, monkeypatch):
+        """Its recorder failed to write and gave it back; a new marker at the
+        same path can be another process's."""
+        os.close(tlg._claim_dispatch_site(TEAM, "42"))
+        marker = (env / ".claude" / "teams" / TEAM
+                  / tlg.DISPATCH_SITE_MARKER_NAMESPACE / "42-dispatch_site")
+        real = fcntl.flock
+
+        def flock(fd, how):
+            marker.unlink()
+            real(fd, how)
+
+        with monkeypatch.context() as late:
+            late.setattr("fcntl.flock", flock)
+            assert tlg._claim_dispatch_site(TEAM, "42") is None
+        claim = tlg._claim_dispatch_site(TEAM, "42")
+        assert claim >= 0
+        os.close(claim)
+
+
+    def test_a_failed_recorder_deletes_its_marker_before_it_unlocks(self, env, monkeypatch):
+        """Unlocked first, the marker is taken over and then deleted under its
+        new owner, and the next witness gets the claim as well."""
+        first, others, real = tlg._claim_dispatch_site(TEAM, "42"), [], tlg.unclaim
+
+        def unclaim(*args, **kwargs):
+            others.append(tlg._claim_dispatch_site(TEAM, "42"))
+            real(*args, **kwargs)
+            others.append(tlg._claim_dispatch_site(TEAM, "42"))
+
+        monkeypatch.setattr(tlg, "unclaim", unclaim)
+        tlg._dispatch_site_unclaim(TEAM, "42", first)
+        before, after = others
+        assert before is None and after >= 0
+        os.close(after)
+
+
 class TestAntiWidening:
-    def test_signal_shaped_dispatch_STILL_emits(self, env, events):
-        """TRIPWIRE. Signal-shaped dispatches are stamped 0-of-6 — a clean
-        categorical zero that looks symmetric with the secretary's 0-of-51 and
-        invites 'exempt them too'. Whether completion_type is a variety
-        boundary is an UNRULED PROTOCOL QUESTION, and the current ruling is the
-        opposite: auditor observation dispatches are genuine coverage gaps
-        whose remedy is stamping, not exempting. This reddens if anyone adds a
-        completion_type / metadata.type exemption to the emit."""
+    @pytest.mark.parametrize("signal", [
+        {"completion_type": "signal", "type": "blocker"},
+        {"completion_type": "signal", "type": "algedonic"},
+        {"type": "blocker"},
+        {"type": "algedonic", "level": "HALT", "category": "SECURITY"},
+    ], ids=["blocker", "algedonic", "blocker-type-only", "algedonic-type-only"])
+    def test_signal_shaped_dispatch_STILL_emits(self, env, events, signal):
+        """TRIPWIRE. completion_type alone is not a variety boundary: an auditor's
+        observation task carries it, is a real dispatch, and has to be stamped.
+        This reddens if anyone exempts completion_type=signal from the emit.
+
+        The boundary is type blocker or algedonic, with or without
+        completion_type. Such a task reports a problem and is no dispatch;
+        the first half holds that side."""
+        seed(env, "43", owner="auditor", subject="BLOCKER: x", metadata=signal)
+        tlg.evaluate_lifecycle(wiring("43", owner="auditor"))
+        assert sites(events) == []
         seed(env, owner="auditor", subject="auditor: observe wave 2",
-             metadata={"completion_type": "signal", "type": "blocker"})
+             metadata={"completion_type": "signal"})
         tlg.evaluate_lifecycle(wiring(owner="auditor"))
         s = sites(events)
         assert len(s) == 1, "a signal-shaped dispatch must COUNT as a site"
@@ -855,9 +925,8 @@ class TestRealJournalSeam:
 class TestBareBaseRecordIsNotThisStoresTask:
     """The dispatch_site ladder reads task_a for the teachback carve-out and
     the variety projection. A record that exists only at the BARE tasks base
-    is not this store's task, so the site is decided exactly as for a drained
-    store: one site, no variety, no carve-out. Kills: deleting task_a's
-    base_fallback=False."""
+    is not this store's task, so an owner write for it is no dispatch. Kills:
+    deleting task_a's base_fallback=False."""
 
     def _bare(self, tmp_path, **fields):
         base = tmp_path / ".claude" / "tasks"
@@ -865,17 +934,11 @@ class TestBareBaseRecordIsNotThisStoresTask:
         (base / "42.json").write_text(json.dumps({"id": "42", **fields}),
                                       encoding="utf-8")
 
-    def test_bare_base_record_is_decided_as_a_drained_store(self, env, events):
-        self._bare(env, subject="backend-coder: TEACHBACK for x",
+    def test_bare_base_record_is_no_dispatch(self, env, events):
+        self._bare(env, subject="backend-coder: implement x",
                    owner="backend-coder", metadata={"variety": STAMP})
         tlg.evaluate_lifecycle(wiring())
-        assert sites(events) == [
-            e for e in sites(events) if "variety" not in e
-        ] and len(sites(events)) == 1
-
-    def test_control_drained_store_gives_the_same_site(self, env, events):
-        tlg.evaluate_lifecycle(wiring())
-        assert len(sites(events)) == 1 and "variety" not in sites(events)[0]
+        assert sites(events) == []
 
     def test_control_named_store_subject_is_read(self, env, events):
         seed(env, subject="backend-coder: TEACHBACK for x")
@@ -886,3 +949,92 @@ class TestBareBaseRecordIsNotThisStoresTask:
         seed(env, metadata={"variety": STAMP})
         tlg.evaluate_lifecycle(wiring())
         assert [set(e.get("variety", {})) for e in sites(events)] == [CANONICAL]
+
+
+class TestSpawnRecordsFirstDispatches:
+    """_record_spawned_dispatches: name and type come from the Agent call, so the
+    owner is a name the config does not list. The full frame sequence through
+    real hook processes is in test_spawn_dispatch_record_seam.py."""
+
+    NAME = "new-coder"
+
+    def _seed(self, env, task_id="42", status="pending", owner=NAME, **kw):
+        seed(env, task_id, owner=owner, **kw)
+        path = env / ".claude" / "tasks" / TEAM / f"{task_id}.json"
+        path.write_text(json.dumps({**json.loads(path.read_text()), "status": status}))
+
+    def _spawn(self, agent_type="PACT:pact-backend-coder", response=None, frame=None, **ti):
+        return tlg._record_spawned_dispatches({
+            "tool_name": "Agent", "agent_type": LEAD,
+            "tool_input": {"name": self.NAME, "subagent_type": agent_type, **ti},
+            "tool_response": {"status": "ok"} if response is None else response,
+            **(frame or {}),
+        })
+
+    @pytest.mark.parametrize("agent_type", ["pact-backend-coder", "PACT:pact-backend-coder"])
+    def test_stamped_task_is_recorded_once_without_advice(self, env, events, agent_type):
+        self._seed(env, metadata={"variety": STAMP})
+        assert self._spawn(agent_type) == []
+        assert self._spawn(agent_type) == []
+        assert [(e["task_id"], e["variety"]["total"]) for e in sites(events)] == [("42", 11)]
+
+    def test_only_live_work_tasks_of_that_name_are_recorded(self, env, events):
+        self._seed(env, "1", subject="new-coder: TEACHBACK for x")
+        self._seed(env, "2")
+        self._seed(env, "3", status="in_progress")
+        self._seed(env, "4", status="completed")
+        self._seed(env, "5", owner="backend-coder")
+        rules = [rule for rule, _ in self._spawn()]
+        assert sorted(e["task_id"] for e in sites(events)) == ["2", "3"]
+        assert rules == ["variety_missing_on_recorded_dispatch"]
+
+    @pytest.mark.parametrize("kwargs", [
+        {"agent_type": "PACT:pact-secretary"},
+        {"agent_type": "PACT:pact-orchestrator"},
+        {"agent_type": "general-purpose"},
+        {"agent_type": None},
+        {"name": ""},
+        {"name": None},
+        {"response": "Error: spawn failed"},
+        {"frame": {"agent_type": TEAMMATE}},
+        {"frame": {"agent_type": None, "session_id": "other-session"}},
+        {"frame": {"tool_input": "not a dict"}},
+    ])
+    def test_not_recorded(self, env, events, kwargs):
+        self._seed(env)
+        assert self._spawn(**kwargs) == []
+        assert sites(events) == []
+        assert self._spawn() and len(sites(events)) == 1, "control: this task is recordable"
+
+    @pytest.mark.parametrize("frame", [
+        {"agent_type": "pact-orchestrator"},
+        {"agent_type": LEAD, "agent_id": "a0123456789abcdef"},
+        {"agent_type": None, "session_id": "s1"},
+    ])
+    def test_every_lead_frame_is_recorded(self, env, events, frame):
+        self._seed(env)
+        assert len(self._spawn(frame=frame)) == 1 and len(sites(events)) == 1
+
+    @pytest.mark.parametrize("variety,problem", [
+        (None, "it carries no metadata.variety stamp"),
+        ({**STAMP, "total": None, "risk": 9}, "its metadata.variety stamp resolves to no total"),
+        ({**STAMP, "risk_rationale": " "}, "its metadata.variety stamp is not valid: per-dimension"),
+    ])
+    def test_follow_up_owner_write_gives_the_advice_once(self, env, events, variety, problem):
+        seed(env, metadata={"variety": variety} if variety else {})
+        rule = "variety_missing_on_recorded_dispatch"
+        first = [m for r, m in tlg.evaluate_lifecycle(wiring(blockers=())) if r == rule]
+        again = [m for r, m in tlg.evaluate_lifecycle(wiring(blockers=())) if r == rule]
+        assert len(first) == 1 and problem in first[0] and again == []
+        assert len(sites(events)) == 1
+
+    def test_a_stamp_in_the_owner_write_needs_no_advice(self, env, events):
+        """The write is judged as it lands, not by an older record on disk."""
+        seed(env)
+        seed(env, "43")
+        rules = [r for r, _ in tlg.evaluate_lifecycle(
+            wiring(blockers=(), metadata={"variety": STAMP}))]
+        assert "variety_missing_on_recorded_dispatch" not in rules
+        assert [e["variety"]["total"] for e in sites(events)] == [11]
+        control = [r for r, _ in tlg.evaluate_lifecycle(wiring("43", blockers=()))]
+        assert "variety_missing_on_recorded_dispatch" in control

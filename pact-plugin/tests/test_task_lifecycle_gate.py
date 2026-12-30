@@ -5720,14 +5720,13 @@ def test_acceptance_arm_rejects_lead_owned_parent_real_predicate(
     tmp_path, monkeypatch, pact_context
 ):
     """THE MASK-KILLER, driven with the REAL is_pact_specialist_owner — no
-    stub. Every earlier arm pin stubbed that predicate, which masked the
-    defect the cold round measured live: the registry glob admits
-    pact-orchestrator.md, so is_pact_specialist_owner returns True for the
-    bare lead name and a lead-owned pending parent passed qualification.
+    stub. Every earlier arm pin stubbed that predicate, so none of them can
+    see what it answers for the lead. The registry glob admits
+    pact-orchestrator.md, and the predicate has to reject that type itself.
     With both members resolved through a real team config against the real
     agents registry, the pair-with-parent shape must arm the specialist
-    work task ONLY: pre-fix this arms BOTH tasks (red), post-fix exactly
-    one (green)."""
+    work task ONLY. Red, with BOTH tasks armed, when the predicate accepts
+    the orchestrator type."""
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     pact_context(
         team_name="test-team",
@@ -5811,13 +5810,13 @@ def test_wiring_arm_rejects_lead_owned_task_real_predicate(
     tmp_path, monkeypatch, pact_context
 ):
     """The WIRING shape's mask-killer, driven with the REAL predicate (no
-    stub — every other wiring pin stubs it, which is exactly why this
-    conjunct had no teeth): a lead-owned pending task wired to the lead
+    stub — every other wiring pin stubs it, so none of them can see what it
+    answers for the lead): a lead-owned pending task wired to the lead
     itself arms NOTHING, while the specialist-owned sibling still arms.
-    is_pact_specialist_owner returns True for the bare lead name, so the
-    conjunct's lead-rejection is the ONLY thing standing between a
-    lead-owned task and a watch target. Red when the conjunct is dropped
-    (mutation-measured), green with it."""
+    is_pact_specialist_owner returns False for an owner whose member type is
+    the orchestrator, and that answer is the ONLY thing standing between a
+    lead-owned task and a watch target. Red when the predicate accepts the
+    orchestrator type."""
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     pact_context(
         team_name="test-team",

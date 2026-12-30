@@ -340,10 +340,10 @@ def extract_dispatch_coverage(
 
     - `variety` ABSENT — counted in `total`, absent from `variety_totals`,
       and NOT in `malformed`. An honest un-stamped dispatch: the coverage
-      gap the metric exists to surface. The emit merges the on-disk task
-      metadata with the owner-witnessing write, so an absent `variety` means
-      the dispatch was never stamped ANYWHERE — a compliance signal, not a
-      producer artefact.
+      gap the metric exists to surface. The emit reads the stamp the task
+      holds at the spawn, or once the owner write lands, so an absent
+      `variety` means the dispatch was not stamped by then — a compliance
+      signal, not a producer artefact.
     - `variety` PRESENT but unresolvable — counted in `total`, absent from
       `variety_totals`, AND listed in `malformed`. A data-quality defect.
       Folding these into the missing-stamp population would leave the ratio
@@ -382,8 +382,14 @@ def extract_dispatch_coverage(
     return variety_totals, len(dispatch_site_events), malformed
 
 
-def _latest_snapshot_by_task(snapshot_events: list[dict]) -> dict[str, dict]:
+def _latest_snapshot_by_task(
+    snapshot_events: list[dict], team: object = None, own_team_only: bool = False
+) -> dict[str, dict]:
     """Index `task_metadata_snapshot` events by task id, keeping the LATEST.
+
+    With `team`, a snapshot that names another team is skipped: one journal can
+    hold two teams with the same task id. A snapshot without a team counts,
+    unless `own_team_only` asks for snapshots that name `team`.
 
     LATEST means the greatest PARSED instant. On an equal instant the LATER
     element in list order wins, which is why the compare is `>=`. Journal
@@ -412,6 +418,11 @@ def _latest_snapshot_by_task(snapshot_events: list[dict]) -> dict[str, dict]:
             continue
         task_id = event.get("task_id")
         if task_id is None:
+            continue
+        named = event.get("team")
+        if own_team_only and not (team and named):
+            continue
+        if team and named and str(named).lower() != str(team).lower():
             continue
         ts = event.get("ts")
         if not ts:
@@ -642,23 +653,21 @@ def extract_final_dispatch_coverage(
 
     **THE CAUSE THAT MAKES THAT SAFE IS THE EMITTER PAYLOAD SHAPE, AND NOT
     THE RESOLVER ARGUMENT.** `_emit_dispatch_site` in `task_lifecycle_gate`
-    builds its payload as a `task_id` plus an OPTIONAL `variety`, and it
+    builds its payload as a `task_id`, a `team` and an OPTIONAL `variety`, and it
     writes NO `metadata` key of any kind. So there is no input on the
     dispatch side for that candidate to read, and the asymmetry is INERT
     rather than merely tolerable. Read this paragraph before you change the
     call: if a `metadata` key is ever added to the `dispatch_site` payload,
     the protection stated here is gone and the two sides diverge for real.
 
-    **A SECOND ASYMMETRY IS LIVE, AND IT IS THE ONE WITH A REACHABLE INPUT.**
-    `_dispatch_site_variety` projects only `DISPATCH_VARIETY_KEYS`, the four
-    dimensions plus the total, and its own docstring says a non-canonical
-    `score` key is a legal candidate that the projection DELIBERATELY DROPS.
-    So the `variety["score"]` candidate is unreachable on the dispatch side
-    and reachable on the snapshot side. A task stamped with `score` alone and
-    no `total` therefore emits a `dispatch_site` carrying NO `variety` key at
-    all, and its snapshot resolves a value. That member is counted in
-    `late_stamped`, which is the correct cell for it, and this note is here
-    so a reader meets the cause rather than infers a defect.
+    **A STAMP KEYED `score` REACHES BOTH SIDES WITH A VALUE.** The emit drops
+    the `score` key but writes the total it resolves to under `total`
+    (`teachback_schema.project_dispatch_variety`), so a task stamped with
+    `score` alone resolves on the dispatch side too. Events written before
+    that rule carry no `variety` for such a task; there the member is counted
+    in `late_stamped`. A `total` that is present but invalid is never
+    replaced: the event then resolves from its four dimensions when all are
+    valid, and is malformed otherwise.
 
     **THE FALLBACK, in order:**
 
@@ -743,12 +752,16 @@ def extract_final_dispatch_coverage(
     considered for this and DECLINED on those grounds.
 
     **ONE MEMBER FOR EACH DISPATCH IS A GUARANTEE THIS FUNCTION DOES NOT
-    MAKE.** The loop iterates `dispatch_site_events`, so two events naming the
-    same task contribute their final value TWICE and can count twice in
-    `superseded`. What prevents that is NOT here: `_emit_dispatch_site` in
+    MAKE.** The loop iterates `dispatch_site_events`, so two events for the
+    same task contribute its final value TWICE and can count twice in
+    `superseded`. Two teams in one journal can each have an event with the same
+    task id: those are two dispatches. For such an id only a snapshot that names
+    the dispatch's own team is used, and no `variety_assessed` event, because
+    that one names no team; without a snapshot the dispatch keeps its own total.
+    What prevents two events for one task is NOT here: `_emit_dispatch_site` in
     `hooks/task_lifecycle_gate.py` takes an O_EXCL marker claim on
     `(team_name, task_id)` at step 7 of its ladder, so a repeated
-    owner-bearing write yields one site rather than two. That claim is in a
+    owner-bearing write or a respawn yields one site rather than two. That claim is in a
     different file and this function inherits it. If it is ever relaxed, the
     double count appears here and no term in the returned dict names it.
 
@@ -770,10 +783,16 @@ def extract_final_dispatch_coverage(
             "total_unresolved": 0,
         }
 
-    latest_snapshots = _latest_snapshot_by_task(snapshot_events)
     latest_dispatch_assessed = _latest_dispatch_assessed_by_task(
         dispatch_assessed_events
     )
+
+    teams_by_task: dict[str, set[str]] = {}
+    for event in dispatch_site_events:
+        if isinstance(event, dict) and event.get("team"):
+            teams_by_task.setdefault(str(event.get("task_id")), set()).add(
+                str(event["team"]).lower()
+            )
 
     variety_totals: list[int] = []
     malformed: list[dict] = []
@@ -802,7 +821,10 @@ def extract_final_dispatch_coverage(
             site_vector = _dimension_vector(site_variety)
             task_id = event.get("task_id")
             if task_id is not None:
-                snapshot = latest_snapshots.get(str(task_id))
+                shared_id = len(teams_by_task.get(str(task_id), ())) > 1
+                snapshot = _latest_snapshot_by_task(
+                    snapshot_events, event.get("team"), own_team_only=shared_id
+                ).get(str(task_id))
                 if snapshot is not None:
                     metadata = snapshot.get("metadata")
                     if not isinstance(metadata, dict):
@@ -815,7 +837,7 @@ def extract_final_dispatch_coverage(
                     )
                     snapshot_vector = _dimension_vector(snapshot_variety)
                 assessed = latest_dispatch_assessed.get(str(task_id))
-                if assessed is not None:
+                if assessed is not None and not shared_id:
                     assessed_value = resolve_variety_total(
                         assessed.get("variety")
                     )

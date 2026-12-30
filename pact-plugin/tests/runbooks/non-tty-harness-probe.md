@@ -710,7 +710,7 @@ This session checks a PACT plugin build. Do not push, commit, or open or comment
    a. claude --version, the value of CLAUDE_CODE_ENTRYPOINT, the gitCommitSha of PACT@pact-plugin in ~/.claude/plugins/installed_plugins.json, whether this session's team folder under ~/.claude/teams/ has a config.json, and the names of all folders directly under ~/.claude/teams/ and under ~/.claude/tasks/.
    b. The whole of ~/pact-probe/frames.jsonl.
    c. The whole of pact-roster.jsonl in the team folder.
-   d. Every background_stop_gate line of this session's session-journal.jsonl.
+   d. Every background_stop_gate line and every dispatch_site line of this session's session-journal.jsonl.
    e. From each teammate's own transcript, in the subagents folder of this session under ~/.claude/projects/: every message it received that contains "PACT Handoff Refusal" or "[handback-send-enforce]", and every SubagentHandback call with its full message, each with its line number and time.
    f. From your own transcript, in order with times: every Agent, SendMessage, TaskStop and TaskUpdate call you made, without the Agent prompts.
 6. Say "capture complete" and stop.
@@ -785,6 +785,7 @@ a stop of `reader` has the `agent_type` `pact-preparer`, with or without `PACT:`
 | Wording, teammate | each hand-back during a wait names the task and the wait reason, and does not claim finished work | otherwise | no hand-back during a wait |
 | Wording, lead | between such a hand-back and the acceptance: no new `Agent` call for that owner, no `TaskStop`, no rejection, no completion without a payload | otherwise | no hand-back during a wait |
 | Resume | teachback acceptance is followed by work, HANDOFF acceptance by a completed task | otherwise | |
+| First dispatch, sessions 2 and 3 | one `dispatch_site` line for `reader`'s Task B, and none for its Task A or for a task of the secretary (item (d); the task ids are in item (f)) | the lead gave Task B its owner before the `Agent` call and Task B has no line; or Task B has two lines; or Task A or a task of the secretary has one | the lead wrote Task B's owner after the `Agent` call, or again after it, and the line is not older than that write: it does not show that the spawn was recorded |
 | Restart, sessions 2 and 3 | no session start text after "capture complete" has "has no config", no secretary task has a `pact-recovery:` line, and as many new secretaries were spawned as §8.4 expects | such a text has it, also after a compaction, or the recovery started, or more secretaries were spawned than §8.4 expects. A further spawn is no failure when item (c) shows one of these for it: it is the one replacement that branch F allows, the spawn before it failed, or a journal check that ran after the previous secretary spawn, and before this one, did not print a `pact-secretary` line | no `resume` line after "capture complete": not exercised (§8.4). Fewer new secretaries than §8.4 expects: write it down, and ask the lead why |
 
 Session 1 is the control. The same table must show `is_teammate_frame` false and
@@ -792,9 +793,11 @@ role unresolved for every stop there. If it does not, the fault is not the one
 the fix is for: stop. Its preparer is `preparer`, not `reader`, and it needs no
 stop of a `general-purpose` subagent.
 
-A missing `dispatch_site` event for a teammate's first dispatch is expected, not a
-failure: the task's owner is set before the spawn, so the roster does not hold
-the name yet.
+The `dispatch_site` line for `reader`'s Task B comes from the lead's `Agent` call, not
+from the earlier write that set the owner: at that write the roster does not hold the
+name yet. For a spawn in the foreground it is written when the call returns, at the
+first stop of `reader`. A line for a further task that the lead gave a specialist is no
+failure.
 
 Unresolved `background_stop_gate` lines a few seconds after a lead line are expected
 when `frames.jsonl` has a stop of type `PACT:pact-orchestrator` at that time: the

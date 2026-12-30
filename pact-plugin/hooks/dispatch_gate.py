@@ -107,7 +107,7 @@ try:
         has_task_assigned,
     )
     from shared.session_journal import append_event_checked, make_event
-    from shared.task_utils import resolve_task_dir, task_store_name
+    from shared.task_utils import resolve_task_dir
     from shared.paths import get_claude_config_dir
     from shared.stale_session import detect_stale_session_block
     from shared import cloud_roster, subagent_meta
@@ -301,6 +301,17 @@ def _team_member_names(team_name: str) -> set[str]:
     return names
 
 
+def _fallback_store(session_team: str) -> str:
+    """The task folder rule ⑧ also reads, or "" when there is none to trust."""
+    store_dir = resolve_task_dir()
+    if store_dir is None:
+        return ""
+    config = get_claude_config_dir() / "teams" / session_team / "config.json"
+    if config.exists() and store_dir.name != pact_context.get_session_id():
+        return ""
+    return store_dir.name
+
+
 # ─── pure rule-eval composition (testable without stdin/stdout) ────────────
 
 # Rule ⑥'s refusal in a registered teammate's own process. That process never has
@@ -474,7 +485,8 @@ def evaluate_dispatch(
     # SOLELY from get_team_name() (the persisted SSOT that generate_team_name
     # mints as "session-<id8>"). An equality gate against the platform-ignored
     # arg would DENY a legitimately-dispatched teammate. ⑦/⑧ below resolve
-    # their team-dir reads against session_team, NEVER the caller arg, so the
+    # their reads against session_team (⑧ also against the live task store,
+    # which the resolver finds), NEVER the caller arg, so the
     # spawn-arg team_name is not a path component anywhere in this gate. The
     # empty-session_team fail-closed is RETAINED because ⑦/⑧ structurally
     # depend on session_team being a non-empty path segment. A non-lead frame
@@ -512,9 +524,15 @@ def evaluate_dispatch(
                 "name_not_unique")
 
     # ⑧ Task assignment — TaskCreate must precede Agent spawn so the
-    # teammate has work on arrival. The task folder can have another name than
-    # the session team.
-    if not has_task_assigned(task_store_name(session_team), name):
+    # teammate has work on arrival (resolved via the SSOT session team, then
+    # the live task store). In a config-less session outside the cloud the
+    # store can be named by the session id while the team is still
+    # session-<id8>. resolve_task_dir gives another name only when
+    # tasks/<session team> does not exist. That other name can be an older team
+    # of a resumed session, so for a session team with a config only the folder
+    # named by this session's own id counts.
+    if not (has_task_assigned(session_team, name)
+            or has_task_assigned(_fallback_store(session_team), name)):
         return ("DENY",
                 f"PACT dispatch_gate: no Task assigned to owner={name!r} "
                 f"in team {session_team!r}. Create Task A (teachback) + "

@@ -12,6 +12,7 @@ Used by: the pact-plugin test suite. Design: docs/architecture/cloud-roster.md Â
 
 from __future__ import annotations
 
+import functools
 import json
 from pathlib import Path
 
@@ -34,7 +35,7 @@ from fixtures.roster_frames import (
     tool_use_id,
     write_roster,
 )
-from shared import actor_identity, cloud_roster, intentional_wait
+from shared import actor_identity, cloud_roster, dispatch_helpers, intentional_wait
 from shared.actor_identity import (
     ROLE_TEAMMATE,
     SOURCE_ROSTER,
@@ -501,3 +502,18 @@ class TestTaskClaimGateCloud:
         _bound(gate, "coder", "pact-backend-coder")
         self._seed(gate, self._pending("5", "coder"))
         assert task_claim_gate._evaluate(self._frame(gate)) is None
+
+
+# =============================================================================
+# dispatch_helpers: the owner's type in a team config
+# =============================================================================
+
+
+@pytest.mark.parametrize("ns, expected", [("", True), ("PACT:", True), ("PACT:PACT:", False)])
+def test_one_prefix_is_stripped_from_a_config_type(cloud, monkeypatch, ns, expected):
+    """The cloud side of this lookup is in test_cloud_owner_is_specialist.py."""
+    # Cached like the original: conftest clears this cache after each test.
+    monkeypatch.setattr(dispatch_helpers, "_specialist_registry", functools.lru_cache(
+        lambda: frozenset({"pact-backend-coder"})))
+    write_team_config(cloud, TEAM, [{"name": "coder", "agentType": f"{ns}pact-backend-coder"}])
+    assert dispatch_helpers.is_pact_specialist_owner("coder", TEAM) is expected

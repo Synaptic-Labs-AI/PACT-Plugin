@@ -898,8 +898,10 @@ def test_a_failed_pin_shows_where_the_text_parts(text, shown):
      "dispatch form)."),
     ("commands/comPACT.md",
      "If coders work in this comPACT, then unless you skip the auditor: - Create its task with "
-     'metadata: {"completion_type": "signal"} so the completion gate accepts audit_summary '
-     "instead of standard HANDOFF. - Wake it with SendMessage once its spawn has returned and "
+     "the metadata shown below, so the completion gate accepts audit_summary instead of "
+     "standard HANDOFF. Before its spawn, or before you message an "
+     "auditor that is still running, write its variety_assessed event with the command shown "
+     "for a specialist's Task B, using the auditor task's id and stamp. - Wake it with SendMessage once its spawn has returned and "
      "you have accepted at least one teachback for the coder tasks it now observes, whichever "
      "comes last, and again on every stage-ready, as **Dispatch auditor** in "
      "[orchestrate.md](orchestrate.md) describes."),
@@ -1334,7 +1336,8 @@ def test_a_failed_pin_shows_where_the_text_parts(text, shown):
      "this session's team folder under ~/.claude/teams/ has a config.json, and the names of "
      'all folders directly under ~/.claude/teams/ and under ~/.claude/tasks/. b. The whole '
      'of ~/pact-probe/frames.jsonl. c. The whole of pact-roster.jsonl in the team folder. d. '
-     "Every background_stop_gate line of this session's session-journal.jsonl. e. From each "
+     "Every background_stop_gate line and every dispatch_site line of this session's "
+     "session-journal.jsonl. e. From each "
      "teammate's own transcript, in the subagents folder of this session under "
      '~/.claude/projects/: every message it received that contains "PACT Handoff Refusal" or '
      '"[handback-send-enforce]", and every SubagentHandback call with its full message, each '
@@ -1381,6 +1384,19 @@ def test_a_failed_pin_shows_where_the_text_parts(text, shown):
      'check that ran after the previous secretary spawn, and before this one, did not print a pact-secretary line | no resume line after "capture complete": not '
      'exercised (§8.4). Fewer new secretaries than §8.4 expects: write it down, and ask '
      'the lead why |'),
+    ("tests/runbooks/non-tty-harness-probe.md",
+     "| First dispatch, sessions 2 and 3 | one dispatch_site line for reader's Task B, and "
+     "none for its Task A or for a task of the secretary (item (d); the task ids are in "
+     "item (f)) | the lead gave Task B its owner before the Agent call and Task B has no "
+     "line; or Task B has two lines; or Task A or a task of the secretary has one | the "
+     "lead wrote Task B's owner after the Agent call, or again after it, and the line is "
+     "not older than that write: it does not show that the spawn was recorded |"),
+    ("tests/runbooks/non-tty-harness-probe.md",
+     "The dispatch_site line for reader's Task B comes from the lead's Agent call, not "
+     "from the earlier write that set the owner: at that write the roster does not hold "
+     "the name yet. For a spawn in the foreground it is written when the call returns, at "
+     "the first stop of reader. A line for a further task that the lead gave a specialist "
+     "is no failure."),
     ("tests/runbooks/non-tty-harness-probe.md",
      "One new secretary after each restart is correct: the lead runs the bootstrap ritual again, "
      "and PACT cannot tell whether the old secretary still runs."),

@@ -26,7 +26,7 @@ Create a review Task hierarchy:
 9. `TaskUpdate`: Warm reviewer tasks status = "completed" (as each completes)
 10. Synthesize findings
 11. If major issues:
-    a. `TaskCreate`: Remediation agent tasks
+    a. `TaskCreate`: Remediation agent tasks, each with its own full metadata.variety stamp
     b. `TaskUpdate`: Remediation tasks status = "in_progress"
     c. Dispatch, monitor until complete
     d. `TaskUpdate`: Remediation tasks status = "completed"
@@ -34,7 +34,7 @@ Create a review Task hierarchy:
 13. Present minor issues to user, record decisions in step metadata
 14. `TaskUpdate`: Step task status = "completed"
 15. If "fix now" decisions:
-    a. `TaskCreate`: Remediation agent tasks
+    a. `TaskCreate`: Remediation agent tasks, each with its own full metadata.variety stamp
     b. `TaskUpdate`: Remediation tasks status = "in_progress"
     c. Dispatch, monitor until complete
     d. `TaskUpdate`: Remediation tasks status = "completed"
@@ -75,6 +75,8 @@ Review task: in_progress (persists until merge-ready)
 
 **Key rules**: Review stays `in_progress` until merge-ready; fresh tasks per cycle; warm re-review is verify-only (minimal scope), and the cold lane runs a full first-round review every round, per the Cold Reviewer Lane; imPACT escalation blocks (doesn't complete/delete) review; resume after resolution.
 
+**Stamp follow-up tasks**: a fix task or a verify-only re-review task you give a running warm reviewer is a dispatch. At `TaskCreate`, give it its own full `metadata.variety` stamp in the form shown for a reviewer's Task B below, scored for that task and never copied from an earlier one. Write its `variety_assessed` event with the command shown there before you message the reviewer. A `SendMessage` that creates no task is not a dispatch and needs neither.
+
 **Failed cycle**: a remediation cycle fails when its verify-only re-review leaves a blocking finding open, OR raises a finding in a class an earlier cycle already closed, even if every finding the cycle listed was closed. A finding's class is one sentence naming the behaviour that fails, independent of the file, line or input that exposed it. Write that sentence beside each blocking finding when you synthesize findings; two findings share a class when one sentence describes both.
 
 **Persist the cycle state**: at each cycle start, read `remediation_cycle_count` (default 0) and `closed_finding_classes` (default empty) from the Review task's file (`TaskGet` does NOT surface metadata). Then write both in one call: `TaskUpdate(reviewTaskId, metadata={"remediation_cycle_count": N, "closed_finding_classes": [...]})`, with N incremented and the list holding the class sentence of every finding an earlier cycle closed. Write the whole list each time. Decide whether a cycle failed against that list.
@@ -114,11 +116,11 @@ This trigger fires only when remediation occurred and changed things. Skip if no
 
 ### Reviewer-to-Fixer Reuse
 
-> ⚠️ **MANDATORY**: When a warm reviewer's findings need fixing in their domain, send the fix task directly to the reviewer via `SendMessage`. Do NOT shut down reviewers and spawn a fresh coder — the reviewer has the most relevant context (files loaded, issues understood, line numbers identified).
+> ⚠️ **MANDATORY**: When a warm reviewer's findings need fixing in their domain, create the fix task with `TaskCreate`, assign it to that reviewer, then message the reviewer via `SendMessage`. Do NOT shut down reviewers and spawn a fresh coder — the reviewer has the most relevant context (files loaded, issues understood, line numbers identified).
 
 | Situation | Action |
 |-----------|--------|
-| Warm reviewer identified issues in their domain | **Reuse** reviewer as fixer via `SendMessage` |
+| Warm reviewer identified issues in their domain | **Reuse** reviewer as fixer: a fix task, then a `SendMessage` |
 | Cold reviewer identified issues | Never a fixer — see Cold Reviewer Lane |
 | Fixes span a different domain | **Spawn** domain specialist (reviewer stays for consultation) |
 | Multiple independent fixes in parallel | **Spawn** additional agents alongside reused reviewer |

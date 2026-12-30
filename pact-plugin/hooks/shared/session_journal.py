@@ -140,8 +140,9 @@ _REQUIRED_FIELDS_BY_TYPE: dict[str, dict[str, type]] = {
     # stamp (#955): the task store that holds metadata.variety is reaped by
     # the teams/tasks reaper, so a task-store read goes false-empty after GC.
     # task_id is the Task-B id; variety is the 5-key dict (4 dims + total).
-    # The emitter PROJECTS metadata.variety to exactly these 5 keys
-    # (DISPATCH_VARIETY_KEYS) before append — the *_rationale strings are NOT
+    # The emitter PROJECTS metadata.variety to at most these 5 keys before
+    # append and fills in an absent total when the stamp resolves to one
+    # (teachback_schema.project_dispatch_variety) — the *_rationale strings are NOT
     # mirrored (pact-variety.md §Per-Dispatch Variety Stamping). WRITE-ONLY
     # today: no consumer reads
     # this type. wrap-up Q5 does not — its dispatch-side population is the
@@ -152,9 +153,10 @@ _REQUIRED_FIELDS_BY_TYPE: dict[str, dict[str, type]] = {
     # schema check enforces only the top-level task_id+variety keys — the
     # projection lives at the emit site, not here.)
     "dispatch_variety": {"task_id": str, "variety": dict},
-    # hooks/task_lifecycle_gate.py emits dispatch_site at the owner-BEARING
-    # TaskUpdate (any write naming a pact-specialist owner on a
-    # non-teachback, non-exempt task) — one event per dispatched Task-B,
+    # hooks/task_lifecycle_gate.py emits dispatch_site when a non-teachback,
+    # non-exempt task is in a pact specialist's hands: at the Agent call that
+    # spawns its owner, at a TaskUpdate naming an existing member as owner, or
+    # at a claim of such an owner's task — one event per dispatched Task-B,
     # O_EXCL-deduped on
     # (team, task_id). It is Q5's POPULATION: the event's EXISTENCE is the
     # dispatch site, and the OPTIONAL `variety` within it is that dispatch's
@@ -664,8 +666,11 @@ _OPTIONAL_FIELDS_BY_TYPE: dict[str, dict[str, type]] = {
     # an un-stamped dispatch looks like, i.e. the coverage gap itself. The
     # required registration above ("dispatch_site": {...}) is what activates
     # this optional check (same activation pattern as teachback_ack).
+    # `team` is the task store's team: one journal can hold two teams with the
+    # same task id. Rows from before the field have none.
     "dispatch_site": {
         "variety": dict,
+        "team": str,
     },
     # commands/{comPACT,orchestrate,peer-review,plan-mode,rePACT}.md write
     # variety_assessed at the Task-B stamp sites with an optional TOP-LEVEL
