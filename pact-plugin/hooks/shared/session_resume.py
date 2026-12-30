@@ -58,13 +58,18 @@ from shared.pact_context import (
     _is_unknown_or_missing_session,
     generate_team_name,
     get_session_dir,
+    get_team_name,
     identity_matched_team,
     project_slug,
 )
 from shared.paths import get_claude_config_dir
 from shared.session_state import is_safe_path_component, is_safe_plugin_root
 from shared.stale_session import recorded_session_id, session_block_rows
-from shared.task_utils import iter_team_task_jsons
+from shared.task_utils import (
+    iter_team_task_files,
+    iter_team_task_jsons,
+    task_store_name,
+)
 from shared.session_journal import (
     _parse_ts,
     _ts_supersedes,
@@ -1946,18 +1951,31 @@ def _in_flight_prompt(
     )
 
 
-def _earlier_tasks_note(claim_dir: str) -> str:
-    """The sentence a claim of another session needs when it sends the lead to
-    ``TaskList``: that session's tasks can be in a folder ``TaskList`` does not
-    show, so an open HALT would look resolved. After a /clear the two sessions
-    can share a team, so the sentence says "can"."""
-    folders = _task_folders_of(claim_dir, _saved_team_of(claim_dir))
+def _other_folders_note(claim_dir: str, own: bool, own_saved_team: str | None) -> str:
+    """The sentence a claim needs when it sends the lead to ``TaskList``, which
+    shows only the current team's folder: a HALT in another folder of the
+    claim's session would look resolved. A folder counts when it holds a task
+    file, readable or not: one emptied at a session's end shows nothing. ""
+    when that session has no other such folder. When another session has none
+    at all, only the user can say whether a HALT is still open."""
+    team = (own_saved_team or "") if own else _saved_team_of(claim_dir)
     tasks_root = get_claude_config_dir() / "tasks"
-    present = [f for f in folders if os.path.isdir(tasks_root / f)] or folders[:1]
-    named = " and ".join(f"`tasks/{_sanitize_prompt_field(f)}/`" for f in present)
+    holding = [f for f in _task_folders_of(claim_dir, team) if any(iter_team_task_files(f))]
+    if not own and not holding:
+        return (
+            " No task file of the earlier session is left, so its tasks cannot "
+            "be checked: before you resume, ask the user whether a HALT or other "
+            "work of that session is still open."
+        )
+    shown = str(tasks_root / task_store_name(get_team_name()))
+    others = [f for f in holding if not _same_dir(str(tasks_root / f), shown)]
+    if not others:
+        return ""
+    whose = "this session" if own else "the earlier session"
+    named = " and ".join(f"`tasks/{_sanitize_prompt_field(f)}/`" for f in others)
     return (
-        f" `TaskList` can leave out the earlier session's tasks: read the task "
-        f"files in {named} too."
+        f" `TaskList` can leave out {whose}'s tasks: read the task files in "
+        f"{named} too."
     )
 
 
@@ -2033,8 +2051,10 @@ def check_resume_state(
     else:
         claim = refresh_msg or paused_msg
     if claim:
-        if "TaskList" in claim and not _same_dir(claim_dir, own_session_dir):
-            claim += _earlier_tasks_note(claim_dir)
+        if "TaskList" in claim:
+            claim += _other_folders_note(
+                claim_dir, _same_dir(claim_dir, own_session_dir), own_saved_team
+            )
         return claim
     if not launch:
         return None

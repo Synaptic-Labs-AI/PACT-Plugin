@@ -30,7 +30,6 @@ Counter-tests, measured by source-only mutation in a scratch copy
 import io
 import json
 import re
-import shutil
 from datetime import datetime, timezone
 from unittest.mock import patch
 
@@ -45,6 +44,7 @@ from fixtures.team_split import (
     NEW_TEAM,
     OLD_SID,
     OLD_TEAM,
+    SECOND_TEAM,
     clear_frame,
     clear_world,
     read_journal,
@@ -499,35 +499,123 @@ def test_a_refresh_claim_wins_over_work_in_flight(tmp_path, monkeypatch):
     assert _CLAIM not in context
 
 
-@pytest.mark.parametrize("claim", ["halt", "conflict", "no-task-list", "halt-and-no-folder"])
-@pytest.mark.parametrize("source", ["resume", "startup", "clear"])
-def test_a_refresh_claim_of_another_session_names_that_sessions_task_folders(
-        tmp_path, monkeypatch, source, claim):
-    """`TaskList` can leave out the earlier session's tasks, so an open HALT would
-    look resolved. The HALT task here is pending: a folder counts when it exists,
-    not when it holds in-progress tasks. When none exists, the recorded team's is
-    named. The session's own claim has no such note."""
-    halt = claim.startswith("halt")
-    present = {"halt": [OLD_TEAM, OLD_SID], "halt-and-no-folder": []}.get(claim, [OLD_TEAM])
+_NO_FILE_LEFT = (" No task file of the earlier session is left, so its tasks cannot be checked: before you "
+                 "resume, ask the user whether a HALT or other work of that session is still open.")
+
+
+def _emptied(folder):
+    """A store as a session's end can leave it: the folder without its task files."""
+    folder.mkdir(exist_ok=True)
+    for name in (".lock", ".highwatermark"):
+        (folder / name).write_text("7", encoding="utf-8")
+
+
+def _refresh_journal(claim, *first):
     refreshed = {"type": "session_refreshed", "ts": _now(), "consolidation_completed": True,
-                 "halt_active": halt, "halt_task_ids": ["7"]}
+                 "halt_active": claim == "halt", "halt_task_ids": ["7"]}
     paused = {"type": "session_paused", "ts": "no-time", "pr_number": 5, "branch": "b",
               "worktree_path": "/w", "consolidation_completed": True}
-    journal = ("task_metadata_snapshot", refreshed, *([paused] if claim == "conflict" else []), "session_end")
-    world = _world(tmp_path, monkeypatch, old_tasks=[{"id": "7", "status": "pending"}], journal=journal)
-    if OLD_SID in present:
-        (world.tasks / OLD_SID).mkdir()
-    if not present:
-        shutil.rmtree(world.tasks / OLD_TEAM)
-    monkeypatch.setattr("shared.session_resume._check_pr_state", lambda _: "OPEN")
-    own = source == "resume"
-    context = _run(monkeypatch, world, _frame(world, source, session_id=OLD_SID if own else _STARTUP_SID))
+    return (*first, "task_metadata_snapshot", refreshed, *([paused] if claim == "conflict" else []),
+            "session_end")
+
+
+def _assert_folder_note(context, claim, own, named):
+    """`named`: the folders the claim must name, or None when the claim must say
+    that no task file is left. A claim that does not mention `TaskList` has no note."""
     assert "Refreshed workstream detected" in context
-    assert ("HALT/algedonic" in context, "CONFLICT" in context) == (halt, claim == "conflict")
-    note = (" `TaskList` can leave out the earlier session's tasks: read the task files in "
-            + " and ".join(f"`tasks/{f}/`" for f in present or [OLD_TEAM]) + " too.")
-    assert context.count(note) == (0 if own or claim == "no-task-list" else 1)
-    assert ("can leave out" in context) is (note in context)
+    assert ("HALT/algedonic" in context, "CONFLICT" in context) == (claim == "halt", claim == "conflict")
+    whose = "this session" if own else "the earlier session"
+    note = _NO_FILE_LEFT if named is None else (
+        f" `TaskList` can leave out {whose}'s tasks: read the task files in "
+        + " and ".join(f"`tasks/{f}/`" for f in named) + " too.") if named else ""
+    if claim == "no-task-list":
+        note = ""
+    assert not note or context.count(note) == 1, context
+    assert ("can leave out" in context, "No task file" in context) == (
+        "can leave out" in note, "No task file" in note), context
+
+
+@pytest.mark.parametrize("claim", ["halt", "conflict", "no-task-list"])
+@pytest.mark.parametrize("source, moved, folders, emptied, named", [
+    ("resume", True, [OLD_TEAM, OLD_SID], [], [OLD_TEAM, OLD_SID]),
+    ("compact", True, [OLD_TEAM], [], [OLD_TEAM]),
+    ("resume", True, [], [], []),
+    ("resume", True, [], [OLD_TEAM], []),
+    ("resume", True, [OLD_SID], [OLD_TEAM], [OLD_SID]),
+    ("resume", False, [OLD_TEAM], [], []),
+    ("resume", False, [OLD_SID], [], []),
+    ("resume", False, [], [], []),
+    ("startup", False, [OLD_TEAM, OLD_SID], [], [OLD_TEAM, OLD_SID]),
+    ("startup", False, [], [], None),
+    ("startup", False, [], [OLD_TEAM], None),
+    ("startup", False, [OLD_SID], [OLD_TEAM], [OLD_SID]),
+    ("clear", False, [OLD_TEAM], [], [OLD_TEAM]),
+    ("clear", False, [], [], None),
+    ("clear", False, [], [OLD_TEAM], None),
+], ids=["own-after-a-move", "own-compaction-after-a-move", "own-moved-and-old-folder-gone",
+        "own-moved-and-old-folder-emptied", "own-one-folder-emptied", "own-one-team",
+        "own-store-named-for-the-id", "own-no-folder", "another-session", "another-session-no-folder",
+        "another-session-folder-emptied", "another-session-one-folder-emptied",
+        "clear", "clear-no-folder", "clear-folder-emptied"])
+def test_a_claim_that_sends_the_lead_to_task_list_names_the_folders_it_leaves_out(
+        tmp_path, monkeypatch, source, moved, folders, emptied, named, claim):
+    """`TaskList` shows one folder, the current team's, so an open HALT in another
+    folder of the claim's session would look resolved. The HALT task here is
+    pending: a folder counts when it holds a task file, whatever its status."""
+    realigned = [{"type": "team_realigned", "from": OLD_TEAM, "to": NEW_TEAM}] if source == "compact" else []
+    world = split_world(tmp_path, monkeypatch, saved_team=NEW_TEAM if source == "compact" else OLD_TEAM,
+                        live_team=NEW_TEAM if moved else None, live_lead_sid=OLD_SID, claude_md=True,
+                        journal=_refresh_journal(claim, *realigned))
+    for folder in folders:
+        (world.tasks / folder).mkdir()
+        write_task(world.tasks / folder, {"id": "7", "status": "pending"})
+    for folder in emptied:
+        _emptied(world.tasks / folder)
+    monkeypatch.setattr("shared.session_resume._check_pr_state", lambda _: "OPEN")
+    own = source in ("resume", "compact")
+    context = _run(monkeypatch, world, _frame(world, source, session_id=OLD_SID if own else _STARTUP_SID))
+    if own:
+        assert saved_team_name(world) == (NEW_TEAM if moved else OLD_TEAM), "precondition"
+    assert (world.tasks / NEW_TEAM).is_dir() is moved, "precondition: the current team's folder"
+    _assert_folder_note(context, claim, own, named)
+
+
+@pytest.mark.parametrize("own", [True, False], ids=["own-session", "another-session"])
+def test_the_note_names_a_team_that_only_the_record_names(tmp_path, monkeypatch, own):
+    """The record before this launch for the session's own claim, the context file
+    for another session's. No journal event and no config names the team. Its one
+    task file cannot be parsed: it is still there to be read."""
+    from shared.session_resume import check_resume_state
+    world = split_world(tmp_path, monkeypatch, saved_team=NEW_TEAM if own else SECOND_TEAM, live_team=None,
+                        journal=_refresh_journal("halt"))
+    (world.tasks / SECOND_TEAM).mkdir()
+    (world.tasks / SECOND_TEAM / "7.json").write_text("{", encoding="utf-8")
+    reader = world.session_dir if own else world.session_dir.parent / _STARTUP_SID
+    claim = check_resume_state(str(world.session_dir), own_session_dir=str(reader),
+                               own_saved_team=SECOND_TEAM if own else NEW_TEAM)
+    _assert_folder_note(claim, "halt", own, [SECOND_TEAM])
+
+
+@pytest.mark.parametrize("claim", ["halt", "conflict"])
+@pytest.mark.parametrize("shared, extra, named", [
+    (True, None, []), (True, "emptied", []), (True, "task", [OLD_SID]), (False, None, None), (False, "task", [OLD_SID]),
+], ids=["shared-folder-only", "id-folder-emptied", "id-folder-too", "shared-folder-emptied",
+        "shared-folder-emptied-id-folder-too"])
+def test_after_a_clear_the_shared_teams_folder_is_not_named(tmp_path, monkeypatch, shared, extra, named, claim):
+    """A /clear keeps the team, so `TaskList` still shows the earlier session's folder."""
+    world = clear_world(tmp_path, monkeypatch, prev_team=NEW_TEAM, live_team=NEW_TEAM, live_lead_sid=OLD_SID,
+                        live_tasks=[{"id": "7", "status": "pending"}] if shared else [],
+                        prev_journal=_refresh_journal(claim))
+    if not shared:
+        _emptied(world.tasks / NEW_TEAM)
+    if extra == "task":
+        (world.tasks / OLD_SID).mkdir()
+        write_task(world.tasks / OLD_SID, {"id": "7", "status": "pending"})
+    elif extra == "emptied":
+        _emptied(world.tasks / OLD_SID)
+    context = run_hook(world, "session_init", clear_frame(world, captured_compaction_lead_sessionstart))
+    assert recorded_team(world.clear_dir) == NEW_TEAM, "precondition: the team is kept"
+    _assert_folder_note(context, claim, False, named)
 
 
 def _startup_after(tmp_path, monkeypatch, prev_journal):
