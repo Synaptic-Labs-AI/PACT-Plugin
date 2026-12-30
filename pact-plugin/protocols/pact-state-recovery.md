@@ -108,7 +108,7 @@ Events are JSONL entries with common fields `v` (schema version), `type`, and `t
 
 **In-flight work detection** (via `check_resume_state`, on a new or resumed session when no paused or refreshed prompt surfaced):
 
-1. Read the open workflow phases (a `phase_transition` started and not completed since the last `session_consolidated`) and the in-progress tasks in every task store of the previous session: each team its journal names, the team whose config names it as lead, and the folders named for its id
+1. Read the open workflow phases (a `phase_transition` started and not completed since the last `session_consolidated`) and the in-progress tasks in every task store of the previous session: the team its context file records, each team its journal names, the team whose config names it as lead, and the folders named for its id
 2. Either present → return a prompt naming them; treat it as a resume
 
 **Team-split recovery** (when a notice, a SessionStart line or a refused spawn says PACT moved this session to another team, says PACT cannot tell which team is this session's, or says PACT's recorded team has no config):

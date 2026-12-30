@@ -1110,9 +1110,9 @@ def test_a_failed_pin_shows_where_the_text_parts(text, shown):
     ("protocols/pact-state-recovery.md",
      "saved_team (the team recorded for this session before this start)"),
     ("protocols/pact-state-recovery.md",
-     "and the in-progress tasks in every task store of the previous session: each team its "
-     "journal names, the team whose config names it as lead, and the folders named for its id "
-     "2. Either present"),
+     "and the in-progress tasks in every task store of the previous session: the team its "
+     "context file records, each team its journal names, the team whose config names it as "
+     "lead, and the folders named for its id 2. Either present"),
     ("protocols/pact-state-recovery.md",
      "so that the harvest covers the session's other names."),
     ("skills/pact-handoff-harvest/SKILL.md",
