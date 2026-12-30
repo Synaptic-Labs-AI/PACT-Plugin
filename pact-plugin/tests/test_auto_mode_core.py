@@ -3,8 +3,8 @@
 Verification-level: main health, motion classification and selection, cap,
 parking/answers, lease liveness, glob/diff parsing and the boundary
 classifier, gate decision matrix, digest rendering, and the paths resolver.
-No subprocess or network is used here; CLI wiring lives in
-test_auto_mode_cli.py.
+No network is used here; git subprocesses run only in fresh temporary
+repositories. CLI wiring lives in test_auto_mode_cli.py.
 """
 
 import fcntl
@@ -55088,3 +55088,579 @@ class TestRound83Independent:
             ("/* open", False),
         ):
             assert auto_mode._is_effective_line(line) is expected, line
+
+
+class TestRound84Remediation:
+    _content_facts = staticmethod(_content_facts)
+
+    def _classify(self, facts):
+        return auto_mode.classify_boundary(facts, _policy())
+
+    def _git(self, repo, *args):
+        proc = subprocess.run(
+            ["git", "-C", str(repo), *args],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=60,
+        )
+        assert proc.returncode == 0, (args, proc.stdout, proc.stderr)
+        return proc.stdout.strip()
+
+    def _isolated_git_env(self, tmp_path, monkeypatch):
+        home = tmp_path / "git-home"
+        home.mkdir(exist_ok=True)
+        config = tmp_path / "gitconfig"
+        config.write_text("", encoding="utf-8")
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+        monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
+        monkeypatch.setenv("GIT_TERMINAL_PROMPT", "0")
+        for key in (
+            "GIT_CONFIG_COUNT",
+            "GIT_CONFIG_KEY_0",
+            "GIT_CONFIG_VALUE_0",
+            "GIT_CONFIG_PARAMETERS",
+        ):
+            monkeypatch.delenv(key, raising=False)
+
+    def _gitlink_repo(
+        self,
+        tmp_path,
+        monkeypatch,
+        *,
+        base_ignore=None,
+        head_ignore=None,
+        move_pointer=True,
+        name="repo",
+    ):
+        self._isolated_git_env(tmp_path, monkeypatch)
+        repo = tmp_path / name
+        repo.mkdir()
+        self._git(repo, "init", "-q")
+        self._git(repo, "config", "user.name", "test")
+        self._git(repo, "config", "user.email", "test@example.com")
+        self._git(repo, "config", "commit.gpgsign", "false")
+        self._git(
+            repo,
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            "160000," + "1" * 40 + ",vendor/sub",
+        )
+
+        def write_gitmodules(ignore):
+            lines = [
+                '[submodule "vendor/sub"]',
+                "\tpath = vendor/sub",
+                "\turl = https://example.invalid/sub.git",
+            ]
+            if ignore is not None:
+                lines.append(f"\tignore = {ignore}")
+            (repo / ".gitmodules").write_text(
+                "\n".join(lines) + "\n", encoding="utf-8"
+            )
+            self._git(repo, "add", ".gitmodules")
+
+        if base_ignore is not None:
+            write_gitmodules(base_ignore)
+        self._git(repo, "commit", "-q", "-m", "base")
+        base = self._git(repo, "rev-parse", "HEAD")
+        if move_pointer:
+            self._git(
+                repo,
+                "update-index",
+                "--cacheinfo",
+                "160000," + "2" * 40 + ",vendor/sub",
+            )
+        if head_ignore is not None:
+            write_gitmodules(head_ignore)
+        self._git(repo, "commit", "-q", "-m", "head")
+        head = self._git(repo, "rev-parse", "HEAD")
+        return repo, base, head
+
+    # --- R84-1 / R84-4: linear Rust scanner and char literals ---
+
+    def test_round84_rust_scanner_char_literals_and_lifetimes(self):
+        for lines in (
+            [r"""const C: char = '"'; #[test] fn t() {}"""],
+            [r"""const C: char = '\"'; #[test] fn t() {}"""],
+            [r"""const C: char = '\''; #[test] fn t() {}"""],
+            [r"""const C: char = '\\'; #[test] fn t() {}"""],
+            [r"""const C: char = '\n'; #[test] fn t() {}"""],
+            [r"""const C: char = '\x41'; #[test] fn t() {}"""],
+            [r"""const C: char = '\u{1F600}'; #[test] fn t() {}"""],
+            [r"""const C: char = b'"'; #[test] fn t() {}"""],
+            [r"""fn f<'a>(x: &'a str) {} #[test] fn t() {}"""],
+            [r"""#[foo('"', test)]"""],
+            [r"""#[foo(']', test)]"""],
+        ):
+            assert auto_mode._has_rust_test_marker(lines) is True, lines
+        for lines in (
+            [r"""let s = "#[test]";"""],
+            [r"""const C: char = '"'; let s = "#[test]";"""],
+            [r"""const C: char = ']'; let s = "#[test]";"""],
+            [r"""fn f<'static>(x: &'static str) {}"""],
+            [r"""const C: char = 'x';"""],
+            [r"""#[foo('"', ignore)]"""],
+        ):
+            assert auto_mode._has_rust_test_marker(lines) is False, lines
+
+    def test_round84_rust_unclosed_openers_scale_linearly(self):
+        def elapsed(lines):
+            start = time.perf_counter()
+            assert auto_mode._has_rust_test_marker(lines) is False
+            return time.perf_counter() - start
+
+        one_line = {n: ["#[foo(" * n] for n in (500, 1000, 2000, 4000, 8000)}
+        separate = {n: ["#[foo("] * n for n in (500, 1000, 2000, 4000, 8000)}
+        for label, cases in (("one-line", one_line), ("separate", separate)):
+            elapsed(cases[500])
+            times = {n: elapsed(cases[n]) for n in cases}
+            assert times[8000] < 2.0, (label, times)
+            assert times[8000] < times[2000] * 12.0 + 0.05, (label, times)
+
+    def test_round84_rust_unclosed_openers_do_not_hide_later_marker(self):
+        lines = ["#[foo("] * 4000 + ["#[test]"]
+        assert auto_mode._has_rust_test_marker(lines) is True
+
+    # --- R84-2: submodule pointer diffs stay visible to classifier ---
+
+    def test_round84_submodule_pointer_move_is_unclassified(
+        self, tmp_path, monkeypatch
+    ):
+        repo, base, head = self._gitlink_repo(tmp_path, monkeypatch)
+        facts = auto_mode._collect_diff_facts(repo, base, head)
+        assert facts["diff_error"] is None
+        assert "vendor/sub" in facts["paths"]
+        assert "vendor/sub" in facts["numstat"]
+        assert "vendor/sub" in facts["added_lines"]
+        assert "vendor/sub" in facts["deleted_lines"]
+        entry = next(e for e in facts["files"] if e["path"] == "vendor/sub")
+        assert entry["old_mode"] == "160000"
+        assert entry["new_mode"] == "160000"
+        assert "unclassified" in self._classify(facts)
+
+    @pytest.mark.parametrize("ignore", ["all", "dirty", "untracked"])
+    def test_round84_submodule_gitmodules_ignore_keeps_gitlink(
+        self, tmp_path, monkeypatch, ignore
+    ):
+        repo, base, head = self._gitlink_repo(
+            tmp_path,
+            monkeypatch,
+            head_ignore=ignore,
+            name=f"repo-{ignore}",
+        )
+        facts = auto_mode._collect_diff_facts(repo, base, head)
+        assert "vendor/sub" in facts["paths"]
+        assert "unclassified" in self._classify(facts)
+
+    def test_round84_submodule_user_config_ignore_keeps_gitlink(
+        self, tmp_path, monkeypatch
+    ):
+        repo, base, head = self._gitlink_repo(
+            tmp_path, monkeypatch, name="repo-config"
+        )
+        self._git(repo, "config", "diff.ignoreSubmodules", "all")
+        facts = auto_mode._collect_diff_facts(repo, base, head)
+        assert "vendor/sub" in facts["paths"]
+        assert "unclassified" in self._classify(facts)
+
+    def test_round84_gitmodules_ignore_edit_without_pointer_move_stays_clean(
+        self, tmp_path, monkeypatch
+    ):
+        repo, base, head = self._gitlink_repo(
+            tmp_path,
+            monkeypatch,
+            base_ignore="",
+            head_ignore="all",
+            move_pointer=False,
+            name="repo-edit",
+        )
+        facts = auto_mode._collect_diff_facts(repo, base, head)
+        assert facts["paths"] == [".gitmodules"]
+        assert "vendor/sub" not in facts["paths"]
+        assert self._classify(facts) == []
+
+    def test_round84_diff_calls_pass_ignore_submodules_none(
+        self, monkeypatch, tmp_path
+    ):
+        seen = []
+        raw = (
+            b":100644 100644 "
+            + b"a" * 40
+            + b" "
+            + b"b" * 40
+            + b" M\0src/a.py\0"
+        )
+        numstat = b"1\t0\tsrc/a.py\0"
+        unified = (
+            b"diff --git a/src/a.py b/src/a.py\n"
+            b"--- a/src/a.py\n"
+            b"+++ b/src/a.py\n"
+            b"@@ -0,0 +1,1 @@\n+x\n"
+        )
+
+        def fake_git(repo, args, **kwargs):
+            seen.append(tuple(args))
+            stdout = raw if "--raw" in args else numstat if "--numstat" in args else unified
+            return subprocess.CompletedProcess(["git", *args], 0, stdout, b"")
+
+        monkeypatch.setattr(auto_mode, "_git", fake_git)
+        auto_mode._collect_diff_facts(tmp_path, "a" * 40, "b" * 40)
+        diff_calls = [args for args in seen if args and args[0] == "diff"]
+        assert len(diff_calls) == 3
+        assert all("--ignore-submodules=none" in args for args in diff_calls)
+
+    # --- R84-3: TOML/Pipfile date lists in inline constraints ---
+
+    def test_round84_inline_constraint_date_lists_parse_and_classify(self):
+        toml_cases = (
+            '[tool.poetry.dependencies]\n'
+            'requests = { version = "^1.0", python = [1979-05-27] }\n',
+            '[tool.poetry.dependencies]\n'
+            'requests = { version = "^1.0", extras = [{a = 1979-05-27T07:32:00Z}] }\n',
+        )
+        for old in toml_cases:
+            rerun, first_bad = auto_mode._parse_toml_content(old)
+            again, second_bad = auto_mode._parse_toml_content(old)
+            assert first_bad is False and second_bad is False
+            assert rerun.markers == again.markers
+            new = old.replace('"^1.0"', '"^2.0"')
+            classes = self._classify(
+                self._content_facts("pyproject.toml", old, new)
+            )
+            assert isinstance(classes, list)
+            assert classes == self._classify(
+                self._content_facts("pyproject.toml", old, new)
+            )
+        pipfile_old = (
+            "[packages]\n"
+            'foo = { version = "==1.0", markers = [1979-05-27] }\n'
+        )
+        pipfile_new = (
+            "[packages]\n"
+            'foo = { version = "==2.0", markers = [1979-05-27] }\n'
+        )
+        first, first_bad = auto_mode._parse_pipfile_content(pipfile_old)
+        second, second_bad = auto_mode._parse_pipfile_content(pipfile_old)
+        assert first_bad is False and second_bad is False
+        assert first.markers == second.markers
+        assert first.markers["foo"]
+        classes = self._classify(
+            self._content_facts("Pipfile", pipfile_old, pipfile_new)
+        )
+        assert isinstance(classes, list)
+        assert classes == self._classify(
+            self._content_facts("Pipfile", pipfile_old, pipfile_new)
+        )
+
+
+class TestRound84Independent:
+    _content_facts = staticmethod(_content_facts)
+
+    def _classify(self, facts):
+        return auto_mode.classify_boundary(facts, _policy())
+
+    def _git(self, repo, *args):
+        proc = subprocess.run(
+            ["git", "-C", str(repo), *args],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=60,
+        )
+        assert proc.returncode == 0, (args, proc.stdout, proc.stderr)
+        return proc.stdout.strip()
+
+    def _isolated_git_env(self, tmp_path, monkeypatch):
+        home = tmp_path / "ind-r84-git-home"
+        home.mkdir(exist_ok=True)
+        config = tmp_path / "ind-r84-gitconfig"
+        config.write_text("", encoding="utf-8")
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+        monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
+        monkeypatch.setenv("GIT_TERMINAL_PROMPT", "0")
+        for key in (
+            "GIT_CONFIG_COUNT",
+            "GIT_CONFIG_KEY_0",
+            "GIT_CONFIG_VALUE_0",
+            "GIT_CONFIG_PARAMETERS",
+        ):
+            monkeypatch.delenv(key, raising=False)
+
+    def _gitlink_repo(
+        self,
+        tmp_path,
+        monkeypatch,
+        *,
+        base_ignore=None,
+        head_ignore=None,
+        move_pointer=True,
+        name="r84-ind-repo",
+    ):
+        self._isolated_git_env(tmp_path, monkeypatch)
+        repo = tmp_path / name
+        repo.mkdir()
+        self._git(repo, "init", "-q")
+        self._git(repo, "config", "user.name", "test")
+        self._git(repo, "config", "user.email", "test@example.com")
+        self._git(repo, "config", "commit.gpgsign", "false")
+        self._git(
+            repo,
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            "160000," + "1" * 40 + ",vendor/sub",
+        )
+
+        def write_gitmodules(ignore):
+            lines = [
+                '[submodule "vendor/sub"]',
+                "\tpath = vendor/sub",
+                "\turl = https://example.invalid/sub.git",
+            ]
+            if ignore is not None:
+                lines.append(f"\tignore = {ignore}")
+            (repo / ".gitmodules").write_text(
+                "\n".join(lines) + "\n", encoding="utf-8"
+            )
+            self._git(repo, "add", ".gitmodules")
+
+        if base_ignore is not None:
+            write_gitmodules(base_ignore)
+        self._git(repo, "commit", "-q", "-m", "base")
+        base = self._git(repo, "rev-parse", "HEAD")
+        if move_pointer:
+            self._git(
+                repo,
+                "update-index",
+                "--cacheinfo",
+                "160000," + "2" * 40 + ",vendor/sub",
+            )
+        if head_ignore is not None:
+            write_gitmodules(head_ignore)
+        self._git(repo, "commit", "-q", "-m", "head")
+        head = self._git(repo, "rev-parse", "HEAD")
+        return repo, base, head
+
+    # --- R84-1: linear cost on repeated unclosed Rust openers ---
+
+    def test_round84_ind_rust_unclosed_openers_stay_linear(self):
+        def measure(lines):
+            start = time.perf_counter()
+            result = auto_mode._has_rust_test_marker(lines)
+            return time.perf_counter() - start, result
+
+        for label, build in (
+            ("separate-lines", lambda n: ["#[foo("] * n),
+            ("one-long-line", lambda n: ["#[foo(" * n]),
+        ):
+            assert measure(build(1600))[1] is False
+            assert measure(build(6400))[1] is False
+            small = min(measure(build(1600))[0] for _ in range(3))
+            large = min(measure(build(6400))[0] for _ in range(3))
+            assert large < 2.0, (label, small, large)
+            assert large < small * 8.0, (label, small, large)
+
+    def test_round84_ind_rust_valid_attributes_still_match(self):
+        for lines in (
+            ["#[test]"],
+            ["#[tokio::test]"],
+            ["#[cfg(test)]"],
+            ["#[cfg(", "    test", ")]"],
+        ):
+            assert auto_mode._has_rust_test_marker(lines) is True, lines
+        for lines in (
+            ["#[ignore]"],
+            ["fn plain() {}"],
+            ["#[cfg(", "    ignore", ")]"],
+        ):
+            assert auto_mode._has_rust_test_marker(lines) is False, lines
+
+    # --- R84-4: char literals and lifetimes in the Rust scanner ---
+
+    def test_round84_ind_rust_char_literals_do_not_break_marker_scan(self):
+        for lines in (
+            [r"""const C: char = '"'; #[test] fn t() {}"""],
+            [r"""const C: char = '\''; #[test] fn t() {}"""],
+            [r"""const C: char = '\\'; #[test] fn t() {}"""],
+            [r"""const C: char = b'"'; #[test] fn t() {}"""],
+            [r"""fn f<'a>(x: &'a str) {} #[test] fn t() {}"""],
+            [r"""const C: char = ']'; #[test] fn t() {}"""],
+            [r"""const C: char = '['; #[cfg(test)] fn t() {}"""],
+            [r"""#[foo(']', test)]"""],
+            [r"""#[foo('"', test)]"""],
+        ):
+            assert auto_mode._has_rust_test_marker(lines) is True, lines
+        for lines in (
+            [r"""let s = "#[test]";"""],
+            [r"""const C: char = '"'; let s = "#[test]";"""],
+            [r"""#[foo('[', ignore)]"""],
+            [r"""const C: char = '['; #[ignore]"""],
+            [r"""fn f<'static>(x: &'static str) {}"""],
+        ):
+            assert auto_mode._has_rust_test_marker(lines) is False, lines
+
+    # --- R84-2: submodule pointer diffs stay visible ---
+
+    def test_round84_ind_submodule_pointer_move_unclassified(
+        self, tmp_path, monkeypatch
+    ):
+        repo, base, head = self._gitlink_repo(
+            tmp_path, monkeypatch, name="r84-ind-plain"
+        )
+        facts = auto_mode._collect_diff_facts(repo, base, head)
+        assert facts["diff_error"] is None
+        assert "vendor/sub" in facts["paths"]
+        entry = next(
+            item for item in facts["files"] if item["path"] == "vendor/sub"
+        )
+        assert entry["old_mode"] == "160000"
+        assert entry["new_mode"] == "160000"
+        assert "unclassified" in self._classify(facts)
+
+    @pytest.mark.parametrize("ignore", ["all", "dirty", "untracked"])
+    def test_round84_ind_submodule_gitmodules_ignore_unclassified(
+        self, tmp_path, monkeypatch, ignore
+    ):
+        repo, base, head = self._gitlink_repo(
+            tmp_path,
+            monkeypatch,
+            head_ignore=ignore,
+            name=f"r84-ind-gm-{ignore}",
+        )
+        facts = auto_mode._collect_diff_facts(repo, base, head)
+        assert "vendor/sub" in facts["paths"]
+        assert "unclassified" in self._classify(facts)
+
+    def test_round84_ind_git_c_ignore_submodules_unclassified(
+        self, tmp_path, monkeypatch
+    ):
+        repo, base, head = self._gitlink_repo(
+            tmp_path, monkeypatch, name="r84-ind-git-c"
+        )
+        monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+        monkeypatch.setenv("GIT_CONFIG_KEY_0", "diff.ignoreSubmodules")
+        monkeypatch.setenv("GIT_CONFIG_VALUE_0", "all")
+        # The -c-equivalent env config hides the gitlink from a plain diff.
+        plain = auto_mode._git(
+            repo,
+            [
+                "diff",
+                "--raw",
+                "--no-abbrev",
+                "-M",
+                "-z",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--src-prefix=a/",
+                "--dst-prefix=b/",
+                base,
+                head,
+            ],
+        )
+        assert b"vendor/sub" not in plain.stdout
+        facts = auto_mode._collect_diff_facts(repo, base, head)
+        assert "vendor/sub" in facts["paths"]
+        assert "unclassified" in self._classify(facts)
+
+    def test_round84_ind_gitmodules_ignore_edit_without_move_stays_clean(
+        self, tmp_path, monkeypatch
+    ):
+        repo, base, head = self._gitlink_repo(
+            tmp_path,
+            monkeypatch,
+            base_ignore="untracked",
+            head_ignore="all",
+            move_pointer=False,
+            name="r84-ind-gm-edit",
+        )
+        facts = auto_mode._collect_diff_facts(repo, base, head)
+        assert facts["diff_error"] is None
+        assert facts["paths"] == [".gitmodules"]
+        assert "vendor/sub" not in facts["paths"]
+        assert self._classify(facts) == []
+
+    def test_round84_ind_all_three_diff_calls_carry_ignore_submodules_none(
+        self, tmp_path, monkeypatch
+    ):
+        calls = []
+        raw = (
+            b":100644 100644 "
+            + b"a" * 40
+            + b" "
+            + b"b" * 40
+            + b" M\0src/a.py\0"
+        )
+        numstat = b"1\t0\tsrc/a.py\0"
+        unified = (
+            b"diff --git a/src/a.py b/src/a.py\n"
+            b"--- a/src/a.py\n"
+            b"+++ b/src/a.py\n"
+            b"@@ -0,0 +1,1 @@\n+x\n"
+        )
+
+        def fake_git(repo, args, **kwargs):
+            calls.append(tuple(args))
+            if "--raw" in args:
+                stdout = raw
+            elif "--numstat" in args:
+                stdout = numstat
+            else:
+                stdout = unified
+            return subprocess.CompletedProcess(["git", *args], 0, stdout, b"")
+
+        monkeypatch.setattr(auto_mode, "_git", fake_git)
+        auto_mode._collect_diff_facts(tmp_path, "a" * 40, "b" * 40)
+        diffs = [args for args in calls if args and args[0] == "diff"]
+        assert len(diffs) == 3
+        assert all("--ignore-submodules=none" in args for args in diffs)
+
+    # --- R84-3: TOML/Pipfile date lists in inline constraints ---
+
+    def test_round84_ind_toml_pipfile_date_lists_parse_and_classify(self):
+        toml_cases = (
+            '[tool.poetry.dependencies]\n'
+            'requests = { version = "^1.0", python = [1979-05-27] }\n',
+            '[tool.poetry.dependencies]\n'
+            'requests = { version = "^1.0", extras = [{a = 1979-05-27T07:32:00Z}] }\n',
+        )
+        for old in toml_cases:
+            first, first_bad = auto_mode._parse_toml_content(old)
+            second, second_bad = auto_mode._parse_toml_content(old)
+            assert first_bad is False and second_bad is False
+            assert first.markers["requests"]
+            assert first.markers == second.markers
+            new = old.replace('"^1.0"', '"^2.0"')
+            classes = self._classify(
+                self._content_facts("pyproject.toml", old, new)
+            )
+            assert isinstance(classes, list)
+            assert "major_updates" in classes
+            assert "unclassified" not in classes
+            assert classes == self._classify(
+                self._content_facts("pyproject.toml", old, new)
+            )
+
+        old = (
+            "[packages]\n"
+            'foo = { version = "==1.0", markers = [1979-05-27] }\n'
+        )
+        new = (
+            "[packages]\n"
+            'foo = { version = "==2.0", markers = [1979-05-27] }\n'
+        )
+        first, first_bad = auto_mode._parse_pipfile_content(old)
+        second, second_bad = auto_mode._parse_pipfile_content(old)
+        assert first_bad is False and second_bad is False
+        assert first.markers["foo"]
+        assert first.markers == second.markers
+        classes = self._classify(self._content_facts("Pipfile", old, new))
+        assert isinstance(classes, list)
+        assert "major_updates" in classes
+        assert "unclassified" not in classes
+        assert classes == self._classify(
+            self._content_facts("Pipfile", old, new)
+        )

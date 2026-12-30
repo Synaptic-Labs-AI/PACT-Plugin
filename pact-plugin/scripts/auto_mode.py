@@ -914,95 +914,67 @@ def _is_test_path(path: str) -> bool:
 
 
 _RUST_TEST_ATTR_WORD_RE = re.compile(r"\btest\b")
+_RUST_HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
 
 
-def _scan_rust_attribute(lines, start_line, start_col, after_open):
-    """Return (code_text, end_line, end_col) for one balanced attribute.
-
-    Quoted strings keep their contents so `test` in an attribute value still
-    counts; comment text is dropped. Returns None when the attribute never
-    reaches a depth-balanced `]` outside a string.
-    """
-    code_chars = list(lines[start_line][start_col:after_open])
-    stack_depth = 1
-    block_depth = 0
-    in_string = False
-    line_index = start_line
-    pos = after_open
-    while line_index < len(lines):
-        line = lines[line_index]
-        while pos < len(line):
-            if block_depth:
-                if line.startswith("/*", pos):
-                    block_depth += 1
-                    pos += 2
-                elif line.startswith("*/", pos):
-                    block_depth -= 1
-                    pos += 2
-                else:
-                    pos += 1
-                continue
-            if in_string:
-                ch = line[pos]
-                code_chars.append(ch)
-                if ch == "\\" and pos + 1 < len(line):
-                    code_chars.append(line[pos + 1])
-                    pos += 2
-                    continue
-                if ch == '"':
-                    in_string = False
-                pos += 1
-                continue
-            if line.startswith("//", pos):
-                pos = len(line)
-                break
-            if line.startswith("/*", pos):
-                block_depth = 1
-                pos += 2
-                continue
-            ch = line[pos]
-            if ch == '"':
-                in_string = True
-                code_chars.append(ch)
-                pos += 1
-            elif ch in "([{":
-                stack_depth += 1
-                code_chars.append(ch)
-                pos += 1
-            elif ch in ")]}":
-                if ch == "]" and stack_depth == 1:
-                    code_chars.append(ch)
-                    return "".join(code_chars), line_index, pos + 1
-                if stack_depth > 1:
-                    stack_depth -= 1
-                code_chars.append(ch)
-                pos += 1
-            else:
-                code_chars.append(ch)
-                pos += 1
-        line_index += 1
-        if line_index < len(lines):
-            code_chars.append("\n")
-        pos = 0
+def _rust_char_literal_end(line: str, pos: int):
+    """Return the index after a closed Rust char literal at pos, or None."""
+    if pos >= len(line) or line[pos] != "'":
+        return None
+    i = pos + 1
+    if i >= len(line):
+        return None
+    if line[i] == "\\":
+        i += 1
+        if i >= len(line):
+            return None
+        esc = line[i]
+        if esc in "'\"\\nrt0":
+            i += 1
+        elif esc == "x":
+            if (
+                i + 2 >= len(line)
+                or line[i + 1] not in _RUST_HEX_DIGITS
+                or line[i + 2] not in _RUST_HEX_DIGITS
+            ):
+                return None
+            i += 3
+        elif esc == "u":
+            if i + 1 >= len(line) or line[i + 1] != "{":
+                return None
+            j = i + 2
+            has_hex = False
+            while j < len(line) and (
+                line[j] in _RUST_HEX_DIGITS or line[j] == "_"
+            ):
+                if line[j] in _RUST_HEX_DIGITS:
+                    has_hex = True
+                j += 1
+            if not has_hex or j >= len(line) or line[j] != "}":
+                return None
+            i = j + 1
+        else:
+            return None
+    else:
+        if line[i] == "'":
+            return None
+        i += 1
+    if i < len(line) and line[i] == "'":
+        return i + 1
     return None
 
 
-def _has_rust_test_marker(lines) -> bool:
-    """True when diff lines carry a Rust test attribute marker.
-
-    Scans outer (`#[...]`) and inner (`#![...]`) attributes quote- and
-    bracket-depth-aware: comments and quoted strings outside attributes are
-    skipped, nested brackets and escapes do not close early, multi-line
-    attributes accumulate through the balanced close, and an unclosed
-    fragment neither counts as a marker nor absorbs later lines.
-    """
-    stripped_lines = [line.strip() for line in lines if isinstance(line, str)]
-    line_index = 0
+def _rust_bracket_matches(lines):
+    """Precompute bracket matches and attribute openers in one scan."""
+    matches = {}
+    stack = []
+    candidates = []
     block_depth = 0
-    while line_index < len(stripped_lines):
-        line = stripped_lines[line_index]
+    in_string = False
+    line_index = 0
+    while line_index < len(lines):
+        line = lines[line_index]
         pos = 0
-        in_string = False
         while pos < len(line):
             if block_depth:
                 if line.startswith("/*", pos):
@@ -1028,30 +1000,132 @@ def _has_rust_test_marker(lines) -> bool:
                 block_depth = 1
                 pos += 2
                 continue
-            if line[pos] == '"':
+            ch = line[pos]
+            if ch == '"':
                 in_string = True
                 pos += 1
                 continue
-            inner = line.startswith("#![", pos)
-            outer = line.startswith("#[", pos)
-            if inner or outer:
-                after_open = pos + (3 if inner else 2)
-                found = _scan_rust_attribute(
-                    stripped_lines, line_index, pos, after_open
-                )
-                if found is not None:
-                    attr_text, end_line, end_col = found
-                    if _RUST_TEST_ATTR_WORD_RE.search(attr_text):
-                        return True
-                    line_index = end_line
-                    line = stripped_lines[line_index]
-                    pos = end_col
-                    in_string = False
+            if ch == "'":
+                end = _rust_char_literal_end(line, pos)
+                if end is not None:
+                    pos = end
                     continue
                 pos += 1
                 continue
+            if ch == "#":
+                inner = line.startswith("#![", pos)
+                outer = line.startswith("#[", pos)
+                if inner or outer:
+                    candidates.append((line_index, pos, 3 if inner else 2))
+                pos += 1
+                continue
+            if ch in "([{":
+                stack.append((line_index, pos, ch))
+            elif ch in ")]}" and stack:
+                if len(stack) == 1 and stack[-1][2] == "[" and ch != "]":
+                    pos += 1
+                    continue
+                open_line, open_col, _ = stack.pop()
+                matches[(open_line, open_col)] = (line_index, pos)
             pos += 1
         line_index += 1
+    return matches, candidates
+
+
+def _rust_attribute_code(
+    lines, start_line, start_col, after_open, end_line, end_col
+):
+    """Return attribute text with comments removed and strings kept."""
+    code_chars = list(lines[start_line][start_col:after_open])
+    block_depth = 0
+    in_string = False
+    line_index = start_line
+    pos = after_open
+    while line_index <= end_line:
+        line = lines[line_index]
+        limit = end_col if line_index == end_line else len(line)
+        while pos < limit:
+            if block_depth:
+                if line.startswith("/*", pos):
+                    block_depth += 1
+                    pos += 2
+                elif line.startswith("*/", pos):
+                    block_depth -= 1
+                    pos += 2
+                else:
+                    pos += 1
+                continue
+            if in_string:
+                ch = line[pos]
+                code_chars.append(ch)
+                if ch == "\\" and pos + 1 < limit:
+                    code_chars.append(line[pos + 1])
+                    pos += 2
+                    continue
+                if ch == '"':
+                    in_string = False
+                pos += 1
+                continue
+            if line.startswith("//", pos):
+                break
+            if line.startswith("/*", pos):
+                block_depth = 1
+                pos += 2
+                continue
+            ch = line[pos]
+            if ch == '"':
+                in_string = True
+                code_chars.append(ch)
+                pos += 1
+                continue
+            if ch == "'":
+                end = _rust_char_literal_end(line, pos)
+                if end is not None and end <= limit:
+                    code_chars.append(line[pos:end])
+                    pos = end
+                    continue
+                code_chars.append(ch)
+                pos += 1
+                continue
+            code_chars.append(ch)
+            pos += 1
+        if line_index == end_line:
+            break
+        line_index += 1
+        code_chars.append("\n")
+        pos = 0
+    return "".join(code_chars)
+
+
+def _has_rust_test_marker(lines) -> bool:
+    """True when diff lines carry a Rust test attribute marker.
+
+    Uses one bracket-match scan over the line sequence; string escapes,
+    comments, and char literals are skipped, and each attribute opener
+    resolves its matching close without rescanning.
+    """
+    stripped_lines = [line.strip() for line in lines if isinstance(line, str)]
+    matches, candidates = _rust_bracket_matches(stripped_lines)
+    after = (0, -1)
+    for line_index, start_col, open_len in candidates:
+        if (line_index, start_col) < after:
+            continue
+        bracket_pos = start_col + open_len - 1
+        end_pos = matches.get((line_index, bracket_pos))
+        if end_pos is None:
+            continue
+        end_line, closer_col = end_pos
+        attr_text = _rust_attribute_code(
+            stripped_lines,
+            line_index,
+            start_col,
+            start_col + open_len,
+            end_line,
+            closer_col + 1,
+        )
+        if _RUST_TEST_ATTR_WORD_RE.search(attr_text):
+            return True
+        after = (end_line, closer_col + 1)
     return False
 
 
@@ -13309,7 +13383,10 @@ def _inline_constraint_scalar(value) -> str:
             ordered = sorted(value)
         except TypeError:
             ordered = sorted(value, key=repr)
-        return json.dumps(ordered)
+        try:
+            return json.dumps(ordered)
+        except (TypeError, ValueError):
+            return repr(ordered)
     try:
         return json.dumps(value, sort_keys=True, separators=(",", ":"))
     except (TypeError, ValueError):
@@ -14998,6 +15075,7 @@ def _collect_diff_facts(repo: Path, merge_bases, head_sha: str) -> dict:
                 "-z",
                 "--no-ext-diff",
                 "--no-textconv",
+                "--ignore-submodules=none",
                 "--src-prefix=a/",
                 "--dst-prefix=b/",
                 merge_base,
@@ -15015,6 +15093,7 @@ def _collect_diff_facts(repo: Path, merge_bases, head_sha: str) -> dict:
                 "-z",
                 "--no-ext-diff",
                 "--no-textconv",
+                "--ignore-submodules=none",
                 "--src-prefix=a/",
                 "--dst-prefix=b/",
                 merge_base,
@@ -15032,6 +15111,7 @@ def _collect_diff_facts(repo: Path, merge_bases, head_sha: str) -> dict:
                 "-U0",
                 "--no-ext-diff",
                 "--no-textconv",
+                "--ignore-submodules=none",
                 "--src-prefix=a/",
                 "--dst-prefix=b/",
                 merge_base,

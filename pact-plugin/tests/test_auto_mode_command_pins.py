@@ -5393,8 +5393,8 @@ class TestRound80ChangelogPins:
 
 
 ROUND81_README_CLASSES_LITERAL = "(built-in boundary classes such as `secrets`, `data_deletion_or_migration`, `permissions` and `billing`, plus policy `judges`, `ci_scripts_instructions`, `releases` and `policy_extra`)"
-ROUND81_TEST_PATH_CHANGELOG_CLAIM = "Round 81 A adds C# `*Test.cs`/`*Tests.cs` and PHP `*Test.php` to the test-path predicate with case-sensitive suffixes like the Java suffixes, and evaluates a `.rs` file for `fewer_tests` when its diff carries a Rust test attribute marker (a quote- and bracket-depth-aware scan finds an outer `#[...]` or inner `#![...]` attribute at any position on an added or deleted line, skipping `//` and `/* ... */` comments and string literals outside attributes while keeping quoted attribute text and tracking escapes, and tracks bracket depth for `(`, `[` and `{` so `]` closes the attribute only at depth 0 outside a string; after a closing `]` it keeps scanning the line for further attributes, including a trailing attribute on a multi-line attribute's closing line, accumulates a multi-line attribute across consecutive diff lines through its balanced close, and treats an unclosed attribute fragment as no marker without absorbing later lines; the attribute matches when its text contains the word `test`, for example `#[test]`, `#[tokio::test]` or `#[cfg(test)]`); a `.rs` path that is not already a test path and whose diff has no such marker stays outside `fewer_tests` (a `.rs` path matching the test-path predicate, for example under `tests/`, is still evaluated regardless of a marker)."
-ROUND81_MAJOR_UPDATES_CHANGELOG_CLAIM = "Round 81 A flags `major_updates` when a new-only manifest dependency carries a non-registry source (git, file, direct URL, path, workspace or alias), while new plain registry dependencies stay clean and lockfile kinds are excluded; requirements and pyproject PEP 508 environment markers (whitespace-normalized) and Poetry inline dependency-table constraint tokens for accepted non-source inline keys \u2014 `markers`, `python`, `platform`, `extras` and other accepted non-source keys, recorded per dependency as field-named, type-distinguishing tokens (`<field>=<rendered>` with the TOML field spelling; strings whitespace-collapsed then JSON-quoted, booleans `true`/`false`, list values sorted JSON arrays, numbers and objects compact sorted-key JSON) \u2014 are recorded per dependency and compared for shared dependency names so any change flags `major_updates`; Pipfile and Pipfile.lock inline dependency specs validate inline keys against their accepted sets (Pipfile.lock also accepts `hashes`), record `markers` and `extras` as field-named typed tokens compared for shared dependency names so any change flags `major_updates`, fail closed as `unclassified` on unknown inline keys, and keep `hashes` governed by version equality (a hash change on a version bump stays clean); package.json top-level `os`/`cpu` platform constraints are recorded and compared so any change flags `major_updates`, with malformed `os`/`cpu` values (not a list of non-empty strings) failing closed as `unclassified`."
+ROUND81_TEST_PATH_CHANGELOG_CLAIM = "Round 81 A adds C# `*Test.cs`/`*Tests.cs` and PHP `*Test.php` to the test-path predicate with case-sensitive suffixes like the Java suffixes, and evaluates a `.rs` file for `fewer_tests` when its diff carries a Rust test attribute marker (a single-pass linear, quote- and bracket-depth-aware scan with precomputed bracket matching — no rescan from unclosed openers — finds an outer `#[...]` or inner `#![...]` attribute at any position on an added or deleted line, skipping `//` and `/* ... */` comments plus string and character literals outside attributes (so a character literal such as `'\"'` does not toggle string state while lifetimes like `'a` are untouched, and quoted attribute text with escapes is kept), and tracks bracket depth for `(`, `[` and `{` so `]` closes the attribute only at depth 0 outside a string; after a closing `]` it keeps scanning the line for further attributes, including a trailing attribute on a multi-line attribute's closing line, accumulates a multi-line attribute across consecutive diff lines through its balanced close, and treats an unclosed attribute fragment as no marker without absorbing later lines; the attribute matches when its text contains the word `test`, for example `#[test]`, `#[tokio::test]` or `#[cfg(test)]`); a `.rs` path that is not already a test path and whose diff has no such marker stays outside `fewer_tests` (a `.rs` path matching the test-path predicate, for example under `tests/`, is still evaluated regardless of a marker)."
+ROUND81_MAJOR_UPDATES_CHANGELOG_CLAIM = "Round 81 A flags `major_updates` when a new-only manifest dependency carries a non-registry source (git, file, direct URL, path, workspace or alias), while new plain registry dependencies stay clean and lockfile kinds are excluded; requirements and pyproject PEP 508 environment markers (whitespace-normalized) and Poetry inline dependency-table constraint tokens for accepted non-source inline keys — `markers`, `python`, `platform`, `extras` and other accepted non-source keys, recorded per dependency as field-named, type-distinguishing tokens (`<field>=<rendered>` with the TOML field spelling; strings whitespace-collapsed then JSON-quoted, booleans `true`/`false`, list values sorted JSON arrays, numbers and objects compact sorted-key JSON) — are recorded per dependency and compared for shared dependency names so any change flags `major_updates`; Pipfile and Pipfile.lock inline dependency specs validate inline keys against their accepted sets (Pipfile.lock also accepts `hashes`), record `markers` and `extras` as field-named typed tokens compared for shared dependency names so any change flags `major_updates`, fail closed as `unclassified` on unknown inline keys, and keep `hashes` governed by version equality (a hash change on a version bump stays clean); package.json top-level `os`/`cpu` platform constraints are recorded and compared so any change flags `major_updates`, with malformed `os`/`cpu` values (not a list of non-empty strings) failing closed as `unclassified`. Diff collection passes `--ignore-submodules=none` to its `git diff` invocations so submodule pointer changes (gitlink mode `160000`) stay visible and fail closed as `unclassified` regardless of `.gitmodules` `ignore` settings or `diff.ignoreSubmodules` config."
 ROUND81_INCLUDE_LINES_CHANGELOG_CLAIM = "include lines (`-r`/`-c`/`--requirement`/`--constraint`) are not option tokens, and a requirements file carrying one classifies `unclassified` on any edit (fail-closed);"
 ROUND81_CHANGELOG_LINES = (
     (
@@ -5623,4 +5623,73 @@ class TestRound83CommandPins:
         assert any(
             "park --recommendation heredoc example count is not 1" in p
             for p in problems
+        )
+
+
+ROUND84_ROUND81_CHANGELOG_SUFFIXES = (
+    (
+        "with the Java suffixes matched case-sensitively",
+        ROUND81_TEST_PATH_CHANGELOG_CLAIM,
+        1494,
+    ),
+    (
+        "Round 66 A extends structural dependency-edge comparison to the non-pnpm lockfiles",
+        ROUND81_MAJOR_UPDATES_CHANGELOG_CLAIM,
+        1751,
+    ),
+)
+
+
+def _round84_round81_claim_suffix_violations(text: str) -> list[str]:
+    problems: list[str] = []
+    for anchor, claim, expected_len in ROUND84_ROUND81_CHANGELOG_SUFFIXES:
+        line = _line_containing(text, anchor)
+        if len(claim) != expected_len:
+            problems.append(
+                f"R84 R81 CHANGELOG claim length is not {expected_len}: "
+                f"{len(claim)}"
+            )
+        if not line.endswith(claim):
+            problems.append(
+                "R84 R81 CHANGELOG claim is not the full suffix of the line "
+                f"anchored by: {anchor!r}"
+            )
+    return problems
+
+
+class TestRound84ChangelogPins:
+    def test_round84_round81_claims_are_full_changelog_suffixes(self):
+        text = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+        assert _round84_round81_claim_suffix_violations(text) == []
+
+    @pytest.mark.parametrize(
+        "anchor, claim, expected_len", ROUND84_ROUND81_CHANGELOG_SUFFIXES
+    )
+    def test_truncating_round81_changelog_claim_reds(
+        self, anchor, claim, expected_len
+    ):
+        assert len(claim) == expected_len
+        text = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+        mutated = text.replace(claim, claim[:-1], 1)
+        assert mutated != text
+        assert any(
+            "R84 R81 CHANGELOG claim" in problem
+            for problem in _round84_round81_claim_suffix_violations(mutated)
+        ), anchor
+
+    def test_stale_round81_major_updates_prefix_reds(self):
+        claim = ROUND81_MAJOR_UPDATES_CHANGELOG_CLAIM
+        old_prefix = claim[:-261]
+        assert len(old_prefix) == 1490
+        text = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+        line = _line_containing(
+            text,
+            "Round 66 A extends structural dependency-edge comparison to the non-pnpm lockfiles",
+        )
+        assert old_prefix in line
+        mutated = text.replace(claim, old_prefix, 1)
+        assert mutated != text
+        assert any(
+            "R84 R81 CHANGELOG claim" in problem
+            for problem in _round84_round81_claim_suffix_violations(mutated)
         )
