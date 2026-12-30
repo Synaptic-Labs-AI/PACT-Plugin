@@ -1162,7 +1162,10 @@ def test_a_failed_pin_shows_where_the_text_parts(text, shown):
      'stop the secretary at once with TaskStop("secretary"), whether or not the block '
      "succeeded; a not-found error counts as stopped. If it failed twice and work goes on "
      "after the stop, spawn the secretary again without the journal check, with steps 1 to 3 "
-     "of /PACT:bootstrap Step 2, before any message to that name."),
+     "of /PACT:bootstrap Step 2, before any message to that name. EXPECTED post-state: each "
+     "stop removes that member's roster entry — the config FILE and the team IDENTITY "
+     "survive; a lead-only roster is the correct post-shutdown state, not corruption. Do NOT "
+     'delete the team. After the stop steps, report: "Session complete.'),
     ("protocols/pact-state-recovery.md",
      "Then spawn the secretary with bootstrap Step 2's Agent call, as every spawn of the "
      "secretary in this item does. If this first spawn succeeds and a realign notice follows, "
