@@ -300,6 +300,7 @@ def _git_dir_answers(directory: Path) -> bool:
             text=False,
             env=git_env_without_location(),
             once_per_pass=True,
+            skip_after_timeout="rev-parse",
         )
     except (OSError, ValueError):
         return False
@@ -317,6 +318,7 @@ def _inside_a_git_dir(directory: Path) -> Optional[bool]:
             text=False,
             env=git_env_without_location(),
             once_per_pass=True,
+            skip_after_timeout="rev-parse",
         )
     except (OSError, ValueError):
         return None
@@ -361,12 +363,12 @@ def _raw_rev_parse(directory: Path, flag: str) -> tuple[Optional[Path], bool]:
             text=False,
             env=git_env_without_location(),
             once_per_pass=True,
+            skip_after_timeout="rev-parse",
         )
     except (OSError, ValueError):
-        # `run_git` absorbs a timeout and a missing git but NOT a bare OSError
-        # from launching it, nor a subprocess-level ValueError; this helper
-        # must be total on a write-adjacent path, so either is "could not
-        # answer".
+        # `run_git` absorbs a timeout and any OSError of the launch, but not
+        # a subprocess-level ValueError; this helper must be total on a
+        # write-adjacent path, so that is "could not answer" too.
         return None, False
     if result is None:
         return None, False
@@ -826,8 +828,13 @@ def _worktree_list_paths(checkout: Path) -> Optional[list[str]]:
     hold each linked worktree's full path and are not line-quoted. When they
     cannot be read either, git could not answer `rev-parse` for the
     directory, so it cannot list its worktrees and the answer is None. A
-    timeout or a missing git on the first call answers None at once: the
-    admin records would only wait on the same git again.
+    timeout, a git that is missing or cannot be launched, or a question the
+    note answers after an earlier timeout of a worktree listing in this
+    directory (the note answers only its own family; a rev-parse wait answers
+    no listing), answers None at once and the admin records are not tried:
+    after a listing's own timeout, or with a git that cannot be launched,
+    they would ask git again, 5 s more on a hang. They stay untried when only
+    the listing stalled and a rev-parse could still answer.
     """
     try:
         result = run_git(
@@ -835,11 +842,16 @@ def _worktree_list_paths(checkout: Path) -> Optional[list[str]]:
             timeout=5,
             text=False,
             env=git_env_without_location(),
+            skip_after_timeout="worktree-list",
         )
         if result is None:
-            # `run_git` returns None only on a timeout or a missing git. Both
-            # would repeat on the two sources below (two more rev-parse /
-            # listing calls, 5 s each on a hang), so stop here.
+            # Each way `run_git` answers None here (a timeout, a git that is
+            # missing or cannot be launched, a question its note covers)
+            # stops at this source. After a listing's own timeout the admin
+            # records below would ask git again, 5 s more on a hang: their
+            # rev-parse is another family, which the listing's wait does not
+            # cover. They are not tried even when only the listing stalled
+            # and a rev-parse could still answer.
             return None
         if result.returncode == 0:
             return [

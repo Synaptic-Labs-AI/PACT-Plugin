@@ -5,7 +5,7 @@ Per arch §8, substantive unit test coverage is the test-engineer's scope.
 This file asserts only the minimum invariants a stage-ready CODE handoff
 requires: the wrapper invokes git with the correct argv shape, passes
 timeout=5, returns the CompletedProcess on success, and collapses
-TimeoutExpired + FileNotFoundError into None.
+TimeoutExpired and any OSError of the launch into None.
 """
 
 from __future__ import annotations
@@ -73,6 +73,40 @@ def test_run_git_file_not_found_returns_none():
     assert result is None
 
 
+@pytest.mark.parametrize("refusal", [
+    PermissionError(13, "Permission denied", "git"),
+    BlockingIOError(11, "Resource temporarily unavailable"),
+    OSError(12, "Cannot allocate memory"),
+], ids=["not-executable", "launch-refused", "out-of-memory"])
+def test_run_git_launch_oserror_returns_none(refusal):
+    """Any OSError of the launch answers None, as a missing binary does: git
+    is on PATH without the exec bit, the fork is refused, there is no memory
+    for it. Before, those left `run_git`; the commit check's catch-all then
+    allowed the commit with nothing scanned."""
+    from shared.git_helpers import run_git
+
+    with patch("shared.git_helpers.subprocess.run", side_effect=refusal):
+        assert run_git(["diff", "--name-only", "--cached"]) is None
+
+
+def test_run_git_launch_oserror_inside_a_pass_answers_none_to_every_reader():
+    """Inside a detection pass the launch goes through `answered_once`: the
+    refusal answers None there too, to every reader, and the first reader's
+    retry happens once, as for a missing binary."""
+    from shared.git_helpers import git_results_pass, run_git
+
+    with (
+        git_results_pass(),
+        patch("shared.git_helpers.subprocess.run",
+              side_effect=PermissionError(13, "Permission denied", "git")) as launched,
+    ):
+        assert run_git(["status"], once_per_pass=True) is None
+        assert run_git(["status"], once_per_pass=True) is None
+        assert run_git(["status"], once_per_pass=True) is None
+
+    assert launched.call_count == 2, launched.call_args_list
+
+
 def test_run_git_custom_timeout():
     """timeout kwarg is honored when caller overrides the default."""
     from shared.git_helpers import run_git
@@ -120,12 +154,12 @@ def test_run_git_does_not_swallow_unexpected_exceptions():
 def test_run_git_propagates_unicode_decode_error():
     """UnicodeDecodeError MUST propagate — the posture-distinguishing invariant.
 
-    Arch §8 deliberately picks NARROW (TimeoutExpired, FileNotFoundError) for
-    run_git so decoding failures surface as bugs rather than being silently
-    swallowed to None. run_gh's broad `except Exception` swallows
-    UnicodeDecodeError; run_git must NOT. This asserts the positive of that
-    distinction — a future refactor that widens run_git's catch to match
-    run_gh would regress the documented two-posture design.
+    Arch §8 deliberately picks NARROW (TimeoutExpired, an OSError of the
+    launch) for run_git so decoding failures surface as bugs rather than
+    being silently swallowed to None. run_gh's broad `except Exception`
+    swallows UnicodeDecodeError; run_git must NOT. This asserts the positive
+    of that distinction — a future refactor that widens run_git's catch to
+    match run_gh would regress the documented two-posture design.
     """
     from shared.git_helpers import run_git
 
