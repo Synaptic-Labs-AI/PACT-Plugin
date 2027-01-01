@@ -26,8 +26,10 @@ STALL_PATHS = [
 TEAMMATE_RULE = """
 If the platform makes you deliver a report, for example with `SubagentHandback`,
 while you hold an `intentional_wait` or are waiting for a message, deliver a wait
-report, not a final report. Do this also when you could not SET `intentional_wait`,
-for example because you lack the Task tools:
+report, not a final report. The one exception is in the last paragraph of this
+section: you own no open task and wait only for your own background job. Deliver a
+wait report also when you could not SET `intentional_wait`, for example because you
+lack the Task tools:
 
 - Start it with `WAIT REPORT, not a final report.`
 - Next, repeat in full any blocker, HALT or ALERT that you have not sent with
@@ -43,8 +45,11 @@ nothing and the wait rules above say not to narrate a wait. Your run may end wit
 it. The team-lead's next `SendMessage` resumes you: follow
 [§On Wake: Disk-First Re-Read](#on-wake-disk-first-re-read-seam-agnostic) then.
 
-If you are made to report when you are not waiting and own no open task, say in one
-line that you have no open task and no new result.
+If you are made to report when you own no open task and are not waiting, or wait only
+for your own background job, do not deliver a wait report. First, repeat in full any
+blocker, HALT or ALERT that you have not sent with `SendMessage`. Then say in one line
+that you have no open task and no new result, and name each background job of yours
+that still runs.
 """
 
 HANDOFF_EXCEPTION = """
