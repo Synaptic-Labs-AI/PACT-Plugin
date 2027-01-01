@@ -147,7 +147,7 @@ def test_this_team_event_is_processed_with_this_stores_metadata():
 def test_a_folder_named_for_the_session_id_is_this_section(drained):
     """The hooks write the folder's name into `team`. The harvest of the own
     session and the recovery of an earlier one give the block that folder; a
-    recovery keeps the team's name in the ledger, and a later pass finds it."""
+    recovery keeps the folder's name in the ledger, and a later pass finds it."""
     folder, team = "8a1f0c2e-0000-4000-8000-000000000001", "session-8a1f0c2e"
     journal = [created("7", folder), ev("7", folder)]
     stores = {} if drained else {folder: {"7": task(sib="a"), "8": task(_handoff("quiet"))}}
@@ -161,10 +161,8 @@ def test_a_folder_named_for_the_session_id_is_this_section(drained):
     assert run.sections() == [None] * (1 if drained else 2)
     assert run.count("identity mismatch") == 0
 
-    ledger = "Processed task IDs: " + ", ".join(
-        t if "/" in t else f"{team}/{t}" for t in run.recorded)
-    known = {t.removeprefix(f"{team}/") for t in handoff_merge.parse_ledger_tokens(ledger)
-             if t.startswith(f"{team}/")}
+    line = "Processed task IDs: " + ", ".join(sorted(_ledger(run, folder)))
+    known = _known(handoff_merge.parse_ledger_tokens(line), folder)
     # The files can be gone by the later pass: a token names content, not a folder.
     for later in (stores, {}):
         assert Run(journal, later, this=folder, realign=(), census=census if later else {},
