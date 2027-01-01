@@ -544,8 +544,8 @@ nothing and the wait rules above say not to narrate a wait. Your run may end wit
 it. The team-lead's next `SendMessage` resumes you: follow
 [§On Wake: Disk-First Re-Read](#on-wake-disk-first-re-read-seam-agnostic) then.
 
-If you are made to report when you own no open task and are not waiting, or wait only
-for your own background job, do not deliver a wait report. First, repeat in full any
+If you own no open task, and you wait for nothing or only for your own background job,
+do not deliver a wait report when you are made to report. First, repeat in full any
 blocker, HALT or ALERT that you have not sent with `SendMessage`. Then say in one line
 that you have no open task and no new result, and name each background job of yours
 that still runs.
