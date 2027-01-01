@@ -2771,6 +2771,57 @@ class TestExtractPrevSessionDirDualLocation:
         assert "_extract_prev_session_dir regex failed" in captured.err
         assert "falling back to Resume-line" in captured.err
 
+    def test_block_pact_creates_does_not_log_warning(
+        self, tmp_path, monkeypatch, capsys,
+    ):
+        """The project CLAUDE.md PACT itself creates has an empty session block.
+
+        That is the normal state on the first start in a folder, not format
+        drift, so nothing is printed. The file comes from the real writer, so a
+        change of its template reaches this test.
+        """
+        from session_init import _extract_prev_session_dir
+        from shared.claude_md_manager import ensure_project_memory_md
+
+        monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+        project_dir = tmp_path / "MyProject"
+        project_dir.mkdir()
+        created = ensure_project_memory_md(doc_at(str(project_dir)))
+        assert created == "Created project CLAUDE.md with memory sections"
+
+        result = _extract_prev_session_dir(str(project_dir), doc=doc_at(str(project_dir)))
+
+        assert result is None
+        assert capsys.readouterr().err == ""
+
+    @pytest.mark.parametrize("line", [
+        "- Team: `pact-abcdef01`",
+        "* Session dir: `/some/dir`",
+        "  - Session dir: `/some/dir`",
+    ])
+    def test_created_block_with_unreadable_line_logs_warning(
+        self, line, tmp_path, monkeypatch, capsys,
+    ):
+        """One line beside the heading and the comment is enough to warn."""
+        from session_init import _extract_prev_session_dir
+        from shared.claude_md_manager import SESSION_END_MARKER, ensure_project_memory_md
+
+        monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+        project_dir = tmp_path / "MyProject"
+        project_dir.mkdir()
+        doc = doc_at(str(project_dir))
+        ensure_project_memory_md(doc)
+        text = doc.path.read_text(encoding="utf-8")
+        doc.path.write_text(
+            text.replace(SESSION_END_MARKER, f"{line}\n{SESSION_END_MARKER}"),
+            encoding="utf-8",
+        )
+
+        result = _extract_prev_session_dir(str(project_dir), doc=doc_at(str(project_dir)))
+
+        assert result is None
+        assert "_extract_prev_session_dir regex failed" in capsys.readouterr().err
+
     def test_regex_match_does_not_log_warning(
         self, tmp_path, monkeypatch, capsys,
     ):

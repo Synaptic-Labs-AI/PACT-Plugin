@@ -181,6 +181,8 @@ _RETRIEVED_CONTEXT_HEADING = re.compile(r"## Retrieved Context\s*$")
 # The previous session's directory line, and its value on a row already found.
 _SESSION_DIR_ROW_RE = re.compile(r"- Session dir:\s*`[^`]+`")
 _BACKTICK_VALUE_RE = re.compile(r"`([^`]+)`")
+# Any line of the Current Session block but its heading and a comment.
+_SESSION_LINE_RE = re.compile(r"(?!## Current Session\s*$|<!--)\s*\S")
 
 
 def _content_span(doc: Document, first: int, last: int) -> tuple[int, int]:
@@ -739,14 +741,15 @@ def _extract_prev_session_dir(
             # to the derivation below; a rejected line still returns None.
             if validated is None or Path(validated).is_dir():
                 return validated
-        else:
-            # The primary regex missed even though CLAUDE.md is on disk. This
+        elif session_block_rows(content, _SESSION_LINE_RE):
+            # The block holds lines, but no readable Session dir line. This
             # is usually benign (older sessions wrote only the Resume line,
             # not the Session dir line — handled by the fallback just below),
             # but it is also how a silent format regression would present.
             # Log a one-line stderr warning so future drift in the
             # SESSION_START block surfaces during testing instead of silently
-            # degrading to the fallback.
+            # degrading to the fallback. The empty block that
+            # ensure_project_memory_md creates is no drift: no warning.
             print(
                 "session_resume: _extract_prev_session_dir regex failed on "
                 "existing CLAUDE.md, falling back to Resume-line; file may "
