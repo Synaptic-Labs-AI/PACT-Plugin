@@ -1636,6 +1636,15 @@ def test_a_lead_recorded_at_its_first_prompt_still_learns_that_its_teammates_end
     assert kept.startswith(f' If that notice also says "{sentence}", that part is still true.\n\n')
 
 
+def test_the_spawn_frame_carries_the_arguments_of_the_shipped_spawn(tmp_path):
+    """An argument the frame lacks is one whose handling no frame test can see."""
+    call, = re.findall(r'`Agent\(name="secretary", (.*?), prompt="', _read(_PLUGIN_ROOT / "commands/bootstrap.md"))
+    sent = {"name", "prompt", *re.findall(r"(\w+)(?:=|: )", call)}
+    frame = roster.pre_agent_frame(tmp_path, roster.tool_use_id(1), "secretary", "pact-secretary")
+    assert set(frame["tool_input"]) == sent == {
+        "name", "team_name", "subagent_type", "description", "run_in_background", "prompt"}
+
+
 def test_the_documented_subagent_stop_keys_match_the_fixture():
     entry = _section(_read(_PLUGIN_ROOT / "hooks/shared/HOOK_STDIN_DISCRIMINATORS.md"),
                      "### SubagentStop in a cloud session", "### Agent spawn frames")
