@@ -157,6 +157,17 @@ class TestResolverKeyingMatrix:
         got = resolve_task_dir(tasks_base_dir=str(base))
         assert got is not None and got.name == SHORT_NAME
 
+    def test_session_id_store_beats_the_persisted_one(self, tmp_path, monkeypatch):
+        """The session moved from the persisted team to an aligned team without
+        a folder, and both fallbacks exist -> the session-id store. Once the
+        record names the aligned team, the walk gives the same answer."""
+        third = "session-moved000"
+        base = _make_store(tmp_path, SHORT_NAME, FULL_UUID)
+        for persisted in (SHORT_NAME, third):
+            _seed_candidates(monkeypatch, third, persisted, FULL_UUID)
+            got = resolve_task_dir(tasks_base_dir=str(base))
+            assert got is not None and got.name == FULL_UUID, persisted
+
     def test_resolve_team_dir_shared_core(self, tmp_path, monkeypatch):
         """resolve_team_dir resolves the teams/ root through the same core
         (same order, same ambiguity cell)."""

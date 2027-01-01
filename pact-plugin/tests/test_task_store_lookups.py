@@ -76,13 +76,14 @@ def _run(world: World, script: str, frame: dict) -> dict:
     (TEAM, [TEAM, LEAD_SID], TEAM),
     (TEAM, [LEAD_SID], LEAD_SID),
     (TEAM.upper(), [LEAD_SID], LEAD_SID),
-    (TEAM, ["session-saved", LEAD_SID], "session-saved"),
+    (TEAM, ["session-saved"], "session-saved"),
+    (TEAM, ["session-saved", LEAD_SID], LEAD_SID),
     (TEAM, [TEAM, "session-saved"], TEAM),
     (TEAM, [], TEAM),
     ("another-team", [LEAD_SID], "another-team"),
     ("", [LEAD_SID], ""),
-], ids=["team-folder", "session-id-folder", "any-case", "saved-name-folder", "ambiguous",
-        "no-folder", "another-team", "no-team"])
+], ids=["team-folder", "session-id-folder", "any-case", "saved-name-folder",
+        "session-id-before-saved-name", "ambiguous", "no-folder", "another-team", "no-team"])
 def test_the_folder_name(tmp_path, monkeypatch, team, folders, name):
     monkeypatch.setattr(pact_context, "get_team_name", lambda: TEAM)
     monkeypatch.setattr(pact_context, "get_pact_context", lambda: {
@@ -122,6 +123,18 @@ def test_an_in_process_teammate_is_reminded_to_claim(world, store, registered, b
     _edit_task(world, 2, blockedBy=["1"])
     _name_the_folder(world, store)
     assert ("still `pending`" in _claim_text(world, **IN_PROCESS)) is reminded
+
+
+def test_the_folder_of_a_team_the_session_left_is_not_read(world):
+    """The record still names the old team, and only the session-id folder is live."""
+    context = next((world.config / "pact-sessions").glob(f"*/{LEAD_SID}/pact-session-context.json"))
+    context.write_text(json.dumps({**json.loads(context.read_text()), "team_name": "session-saved"}))
+    world.add_task(2, MATE, status="pending")
+    _edit_task(world, 2, blockedBy=["1"])
+    world.add_task(1, "someone-else", status="completed")
+    _name_the_folder(world, LEAD_SID)
+    (world.config / "tasks" / "session-saved").mkdir()
+    assert "still `pending`" in _claim_text(world, **IN_PROCESS)
 
 
 @both_names

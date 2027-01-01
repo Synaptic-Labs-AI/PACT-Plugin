@@ -480,8 +480,10 @@ def _resolve_live_team_dir(root: Path) -> Path | None:
 
     Resolution order (existence-only — first existing dir wins):
       1. the aligned name (get_team_name()),
-      2. the persisted context name,
-      3. the session-id dir (the config-less UUID-keyed store), if it exists.
+      2. the session-id dir (the config-less UUID-keyed store),
+      3. the persisted context name. Where it differs from the aligned name,
+         the session is not on that team, so it comes last. Once the record
+         names the aligned team, the walk still gives the same answer.
     BOTH-DISAGREE fails CLOSED: when the aligned and persisted names differ
     and BOTH name existing dirs under ``root``, the substrate is ambiguous
     (a stale team lingers beside the live one) and picking either would
@@ -502,7 +504,7 @@ def _resolve_live_team_dir(root: Path) -> Path | None:
             ):
                 return None  # ambiguous substrate — fail closed, consumers suppress
         seen: set[str] = set()
-        for candidate in (aligned, persisted, _pact_context_module.get_session_id()):
+        for candidate in (aligned, _pact_context_module.get_session_id(), persisted):
             if not isinstance(candidate, str):
                 continue
             folded = candidate.strip().lower()
