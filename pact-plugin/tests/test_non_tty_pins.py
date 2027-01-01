@@ -1385,6 +1385,11 @@ def test_a_failed_pin_shows_where_the_text_parts(text, shown):
      'exercised (§8.4). Fewer new secretaries than §8.4 expects: write it down, and ask '
      'the lead why |'),
     ("tests/runbooks/non-tty-harness-probe.md",
+     "| Wording, teammate | each hand-back during a wait names the task and the wait reason, "
+     "and does not claim finished work. A hand-back of a teammate that owns no open task and "
+     "waits only for its own background job is not judged here | otherwise | no hand-back "
+     "during a wait |"),
+    ("tests/runbooks/non-tty-harness-probe.md",
      "| First dispatch, sessions 2 and 3 | one dispatch_site line for reader's Task B, and "
      "none for its Task A or for a task of the secretary (item (d); the task ids are in "
      "item (f)) | the lead gave Task B its owner before the Agent call and Task B has no "
