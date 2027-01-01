@@ -35,7 +35,6 @@ import pytest
 import session_init  # noqa: E402
 from session_init import (  # noqa: E402
     _FORK_RECOGNISED_LATER,
-    _NO_TEAMMATE_RUNS,
     _UNKNOWN_FRAME_CONTEXT,
     _UNKNOWN_ROLE_NOTICE,
     _UNRESOLVED_ROLE_CUE,
@@ -45,7 +44,11 @@ from session_init import (  # noqa: E402
 from shared import BOOTSTRAP_MARKER_NAME, compaction_owner  # noqa: E402
 import shared.pact_context as pact_context  # noqa: E402
 import shared.session_resume as session_resume  # noqa: E402
-from shared.constants import COMPACT_SUMMARY_NAME, get_compact_summary_path  # noqa: E402
+from shared.constants import (  # noqa: E402
+    COMPACT_SUMMARY_NAME,
+    NO_TEAMMATE_RUNS,
+    get_compact_summary_path,
+)
 from shared.pact_context import _build_session_path, project_slug  # noqa: E402
 from shared.paths import get_claude_config_dir  # noqa: E402
 
@@ -64,7 +67,7 @@ def _context(source):
     """What an unknown frame receives: a start that continues an earlier session
     also says that its teammates ended."""
     continued = source in ("resume", "fork")
-    return f"{_UNKNOWN_FRAME_CONTEXT} {_NO_TEAMMATE_RUNS}" if continued else _UNKNOWN_FRAME_CONTEXT
+    return f"{_UNKNOWN_FRAME_CONTEXT} {NO_TEAMMATE_RUNS}" if continued else _UNKNOWN_FRAME_CONTEXT
 
 
 def _run_main(frame, source, monkeypatch, tmp_path):

@@ -1611,14 +1611,15 @@ def test_the_resume_check_reads_what_the_hooks_write(tmp_path, monkeypatch, has_
 @pytest.mark.parametrize("source, ended", [("resume", True), ("fork", True), ("clear", False)])
 def test_a_lead_recorded_at_its_first_prompt_still_learns_that_its_teammates_ended(tmp_path, source, ended):
     """SessionStart had no agent_type, so the journal has only the prompt's line,
-    which the check ignores: after a clear the secretary can still run."""
+    which the check ignores: after a clear the secretary can still run. That
+    prompt's note withdraws the startup notice, but not its sentence."""
     world = World(tmp_path)
     (world.session_dir(LEAD_SID) / "pact-session-context.json").unlink()
     frame = {"session_id": LEAD_SID, "cwd": str(world.project)}
     shown = world.run({"hook_event_name": "SessionStart", "source": source, **frame},
                       HOOKS_DIR / "session_init.py")
-    world.run({"hook_event_name": "UserPromptSubmit", "prompt": "go on",
-               "agent_type": roster.LEAD_AGENT_TYPE, **frame}, HOOKS_DIR / "bootstrap_prompt_gate.py")
+    prompted = world.run({"hook_event_name": "UserPromptSubmit", "prompt": "go on",
+                          "agent_type": roster.LEAD_AGENT_TYPE, **frame}, HOOKS_DIR / "bootstrap_prompt_gate.py")
     assert [e["source"] for e in world.events(LEAD_SID) if e["type"] == "session_start"] == ["prompt"]
     text = _read(_PLUGIN_ROOT / "commands/bootstrap.md")
     command, = re.findall(r"```bash\n\s*(grep .*)\n\s*```", text)
@@ -1629,6 +1630,10 @@ def test_a_lead_recorded_at_its_first_prompt_still_learns_that_its_teammates_end
     sentence, = re.findall(r'or the sentence "([^"]+)": respawn\.', text)
     context = json.loads(shown.stdout)["hookSpecificOutput"]["additionalContext"]
     assert (sentence in context) is ended
+    note = json.loads(prompted.stdout)["hookSpecificOutput"]["additionalContext"]
+    withdrawn, kept = note.split("does not apply.", 1)
+    assert "Any startup notice" in withdrawn and sentence not in withdrawn
+    assert kept.startswith(f' If that notice also says "{sentence}", that part is still true.\n\n')
 
 
 def test_the_documented_subagent_stop_keys_match_the_fixture():

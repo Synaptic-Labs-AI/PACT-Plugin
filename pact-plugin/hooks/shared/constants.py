@@ -102,6 +102,13 @@ COMPACTION_TEAMMATE_CLAUSE = (
     "this message is not for you: ignore it and continue your task."
 )
 
+# Ends the no-role notice of a start that continues an earlier session, whose
+# teammates ended with its process (session_init). A lead that is recognised
+# only at its first prompt has no other record of that start, and the journal
+# check of the bootstrap command quotes this sentence. The note that withdraws
+# the notice at that prompt (bootstrap_prompt_gate) quotes it too, to keep it.
+NO_TEAMMATE_RUNS = "No teammate of the earlier session is still running."
+
 
 # Subject prefixes that indicate synthetic / system-level tasks (phase
 # markers and algedonic signal tasks) as opposed to real feature work.

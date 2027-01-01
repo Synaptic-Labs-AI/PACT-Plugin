@@ -102,6 +102,7 @@ try:
 
     import shared.pact_context as pact_context
     from bootstrap_gate import is_marker_set
+    from shared.constants import NO_TEAMMATE_RUNS
     # Stale-session detector moved to the shared/ leaf (single SSOT, also
     # consumed by dispatch_gate's deny-message self-diagnosis). Re-bound to the
     # historical module-private name so this module's existing call site and
@@ -141,13 +142,16 @@ _SESSION_DIR_HINT = (
 # (reaped after the TTL, or the project moved); each got the no-role notice.
 # Did not reach the write: session_init raised, had no session id, or got input
 # that did not parse; each got the ladder. The note is true in every case: its
-# second sentence speaks only of a notice, so it is vacuous where none was
-# given. Keyed on the journal, not on the heal's return: the marker writer heals
-# the same file in parallel and can win that race.
+# second and third sentences speak only of a notice, so they are vacuous where
+# none was given. The third keeps the one part of the notice that stays true,
+# which the bootstrap command reads to decide on the secretary. Keyed on the
+# journal, not on the heal's return: the marker writer heals the same file in
+# parallel and can win that race.
 _NOT_TREATED_AS_LEAD_NOTE = (
     "This session is the PACT team-lead. Any startup notice saying it has no "
     "recognized agent role, or that PACT cannot dispatch specialist agents "
-    "in this session, does not apply.\n\n"
+    "in this session, does not apply. "
+    f'If that notice also says "{NO_TEAMMATE_RUNS}", that part is still true.\n\n'
 )
 
 # `_detect_stale_session_block` (and its `_RESUME_LINE_RE` /

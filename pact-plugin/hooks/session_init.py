@@ -93,6 +93,7 @@ from shared.constants import (
     COMPACT_SUMMARY_ARCHIVE_PREFIX,
     COMPACT_SUMMARY_NAME,
     COMPACT_SUMMARY_ORPHAN_NAME,
+    NO_TEAMMATE_RUNS,
     get_compact_summary_path,
 )
 from shared.pact_context import (
@@ -237,18 +238,12 @@ _UNKNOWN_FRAME_CONTEXT = (
     "workflows that spawn specialists will not work here."
 )
 
-# Follows the context on a start that continues an earlier session, whose
-# teammates ended with its process. A lead that is recognised only at its first
-# prompt has no other record of that start, and the journal check of the
-# bootstrap command quotes this sentence. A clear gets none: its teammates can
-# still run.
-_NO_TEAMMATE_RUNS = "No teammate of the earlier session is still running."
-
 
 def _unknown_frame_context(source: str | None) -> str:
-    """The additionalContext for a frame with no PACT role."""
+    """The additionalContext for a frame with no PACT role. A clear gets no
+    sentence about earlier teammates: they can still run."""
     if source in ("resume", "fork"):
-        return f"{_UNKNOWN_FRAME_CONTEXT} {_NO_TEAMMATE_RUNS}"
+        return f"{_UNKNOWN_FRAME_CONTEXT} {NO_TEAMMATE_RUNS}"
     return _UNKNOWN_FRAME_CONTEXT
 
 

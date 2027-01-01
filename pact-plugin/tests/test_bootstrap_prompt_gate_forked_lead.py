@@ -34,7 +34,8 @@ _PLUGIN_ROOT = _HOOKS.parent
 _NOTE = (
     "This session is the PACT team-lead. Any startup notice saying it has no "
     "recognized agent role, or that PACT cannot dispatch specialist agents "
-    "in this session, does not apply.\n\n"
+    "in this session, does not apply. If that notice also says \"No teammate of "
+    "the earlier session is still running.\", that part is still true.\n\n"
 )
 _NO_ROLE_MARK = "PACT cannot dispatch specialist agents in this session"
 _SESSION_VALUES_MARK = "These replace any session values earlier in this conversation."
