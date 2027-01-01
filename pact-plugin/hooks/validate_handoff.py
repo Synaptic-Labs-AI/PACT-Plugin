@@ -293,15 +293,19 @@ def _is_teammate_frame(input_data: dict) -> bool:
 
 
 def _is_cloud_session_agent_frame(input_data: dict) -> bool:
-    """True iff this SubagentStop carries the session agent's own type and the
-    team is a cloud team (no config). Before the team folder exists, only the
+    """True iff this SubagentStop is a run of the session agent's own type that
+    nobody dispatched, and the team is a cloud team (no config). A dispatched
+    agent has a metadata file and the platform's own runs have none, so a file
+    that cannot be read keeps the check. Before the team folder exists, only the
     environment says that the session is a cloud one. Any error yields False,
     which keeps the check."""
     if not pact_context.is_lead(input_data):
         return False
     try:
-        from shared import cloud_roster
+        from shared import cloud_roster, subagent_meta
 
+        if subagent_meta.has_subagent_metadata(input_data):
+            return False
         pact_context.init(input_data)
         team = pact_context.get_team_name()
         return cloud_roster.applies(team) or (

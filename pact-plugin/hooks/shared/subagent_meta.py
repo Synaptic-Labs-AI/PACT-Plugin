@@ -22,6 +22,7 @@ ban, so a later edit that adds a registry fallback here fails the suite.
 from __future__ import annotations
 
 import json
+import os
 import re
 from pathlib import Path
 from typing import Any
@@ -197,23 +198,15 @@ def subagent_launcher_id(input_data: Any) -> str:
     return agent_id if SUBAGENT_ID.fullmatch(agent_id) else ""
 
 
-def subagent_metadata(input_data: dict) -> dict:
-    """The platform's `agent-<agent_id>.meta.json` for a subagent frame, or {}.
-
-    Looked for beside `agent_transcript_path`, then in the session's
-    `subagents` folder beside `transcript_path`. Read only from under the
-    config root's `projects` folder, and only when at most META_MAX_BYTES.
-
-    The size bound is applied to the READ, not to an earlier stat: at most
-    META_MAX_BYTES + 1 bytes are read from the opened file, and a file that
-    yields more is rejected. A file that grows between a stat and the read
-    therefore cannot make the read larger.
-    """
+def _metadata_paths(input_data: dict) -> list:
+    """Where the platform can keep this frame's `agent-<agent_id>.meta.json`:
+    beside `agent_transcript_path`, then in the session's `subagents` folder
+    beside `transcript_path`."""
     if not isinstance(input_data, dict):
-        return {}
+        return []
     agent_id = input_data.get("agent_id")
     if not isinstance(agent_id, str) or not SAFE_ID.fullmatch(agent_id):
-        return {}
+        return []
     filename = f"agent-{agent_id}.meta.json"
     candidates = []
     agent_transcript = input_data.get("agent_transcript_path")
@@ -223,8 +216,27 @@ def subagent_metadata(input_data: dict) -> dict:
     session_id = input_data.get("session_id")
     if _is_text(transcript) and isinstance(session_id, str) and SAFE_ID.fullmatch(session_id):
         candidates.append(Path(transcript).parent / session_id / "subagents" / filename)
+    return candidates
+
+
+def has_subagent_metadata(input_data: dict) -> bool:
+    """True iff the metadata file exists, readable or not."""
+    return any(os.path.lexists(path) for path in _metadata_paths(input_data))
+
+
+def subagent_metadata(input_data: dict) -> dict:
+    """The platform's `agent-<agent_id>.meta.json` for a subagent frame, or {}.
+
+    Looked for at `_metadata_paths`. Read only from under the config root's
+    `projects` folder, and only when at most META_MAX_BYTES.
+
+    The size bound is applied to the READ, not to an earlier stat: at most
+    META_MAX_BYTES + 1 bytes are read from the opened file, and a file that
+    yields more is rejected. A file that grows between a stat and the read
+    therefore cannot make the read larger.
+    """
     root = get_claude_config_dir() / "projects"
-    for path in candidates:
+    for path in _metadata_paths(input_data):
         try:
             text = state_file.read_text(path, root, max_bytes=META_MAX_BYTES)
         except state_file.TooLarge:

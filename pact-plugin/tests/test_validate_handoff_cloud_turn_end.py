@@ -250,6 +250,30 @@ def test_the_orchestrators_own_type_needs_no_team_folder_in_the_cloud(
         assert out == SUPPRESS
 
 
+@pytest.mark.parametrize("team_folder", [True, False], ids=["team-folder", "no-team-folder"])
+@pytest.mark.parametrize("meta, readable, checked", [
+    (_meta(None, OTHER_SPAWN), True, True),
+    (_meta(None, OTHER_SPAWN, spawnDepth=2), True, True),
+    (_meta(None, OTHER_SPAWN), False, True),
+    (None, True, False),
+], ids=["spawned", "nested", "unreadable", "the-platforms-own-run"])
+def test_a_dispatched_agent_of_the_orchestrators_type_keeps_the_prose_check(
+        tmp_path, monkeypatch, team_folder, meta, readable, checked):
+    """A dispatched agent has a metadata file; the platform's own run has none."""
+    monkeypatch.setenv("CLAUDE_CODE_REMOTE", "true")
+    world = _world(tmp_path, Cell(None, meta))
+    if not readable:
+        next(world.config.rglob(f"agent-{AGENT}.meta.json")).write_text("{", encoding="utf-8")
+    if not team_folder:
+        shutil.rmtree(world.config / "teams" / TEAM)
+    out = only_decision(run(world, _stop(world, LEAD_TYPE)))
+
+    if checked:
+        assert out.get("decision") == "block" and PROSE_REFUSAL in out["reason"], out
+    else:
+        assert out == SUPPRESS
+
+
 def test_a_stop_without_a_closing_text_is_accepted(tmp_path):
     """An agent that ends with no text sends a frame without the key."""
     world = _world(tmp_path, CELLS["09-unnamed-no-roster-row"])
