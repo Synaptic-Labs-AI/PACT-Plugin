@@ -157,7 +157,7 @@ _SUBAGENT_TYPE_OUTSIDE_CALLS = {
     ("commands/bootstrap.md", 'subagent_type="pact-secretary"'): 1,
     ("commands/bootstrap.md",
      """'^."v":1,"type":"(session_start".*"source":"(resume|startup|unknown|fork)"|(session_refreshed|teammates_stopped)"|dispatch_decision","decision":"(ALLOW|WARN|DENY","rule":"name_not_unique)"."""
-     """*"subagent_type":"(PACT:)?pact-secretary")'"""): 1,
+     """*"subagent_type":"(PACT:)?pact-secretary","name":"secretary")'"""): 1,
     ("commands/peer-review.md", "subagent_type"): 1,
 }
 
@@ -1457,7 +1457,7 @@ _SECRETARY_RESPAWN = (
     "HANDOFF harvest, unless this check, or branch F of the persona's First-spawn "
     "verification, or its Agent Shutdown Guidance, calls for a respawn. The journal check: "
     "bash grep -oE "
-    "'^.\"v\":1,\"type\":\"(session_start\".*\"source\":\"(resume|startup|unknown|fork)\"|(session_refreshed|teammates_stopped)\"|dispatch_decision\",\"decision\":\"(ALLOW|WARN|DENY\",\"rule\":\"name_not_unique)\".*\"subagent_type\":\"(PACT:)?pact-secretary\")' "
+    "'^.\"v\":1,\"type\":\"(session_start\".*\"source\":\"(resume|startup|unknown|fork)\"|(session_refreshed|teammates_stopped)\"|dispatch_decision\",\"decision\":\"(ALLOW|WARN|DENY\",\"rule\":\"name_not_unique)\".*\"subagent_type\":\"(PACT:)?pact-secretary\",\"name\":\"secretary\")' "
     "\"{session_dir}/session-journal.jsonl\" | tail -1 Take the first case that applies: 1. A "
     "team config exists without a secretary entry in its members[]: respawn. A missing "
     "config does not count. 2. The command prints a pact-secretary line: reuse, also when a "
@@ -1493,6 +1493,7 @@ def test_the_resume_check_reads_what_the_hooks_write(tmp_path, monkeypatch, has_
     monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", str(_PLUGIN_ROOT))
     world = World(tmp_path)
     world.add_task(1, "secretary")
+    world.add_task(2, "archivist")
     if not has_config:
         (world.config / "teams" / TEAM / "config.json").unlink()
         for kind in ("teams", "tasks"):  # with no config the team is named after the session
@@ -1514,8 +1515,8 @@ def test_the_resume_check_reads_what_the_hooks_write(tmp_path, monkeypatch, has_
         assert starts[-1] == source
         return check()
 
-    def spawn(mode: str = "") -> str:
-        frame = roster.pre_agent_frame(world.config, roster.tool_use_id(1), "secretary", agent_type)
+    def spawn(mode: str = "", name: str = "secretary") -> str:
+        frame = roster.pre_agent_frame(world.config, roster.tool_use_id(1), name, agent_type)
         if mode:
             frame["tool_input"]["prompt"] += " Do this first." * 200
             monkeypatch.setenv("PACT_DISPATCH_INLINE_MISSION_MODE", mode)
@@ -1541,13 +1542,13 @@ def test_the_resume_check_reads_what_the_hooks_write(tmp_path, monkeypatch, has_
 
     started, resumed, forked = (f'"source":"{s}"' for s in ("startup", "resume", "fork"))
     refreshed, stopped = 'session_refreshed"', 'teammates_stopped"'
-    tail = f'"subagent_type":{json.dumps(agent_type)}'
+    tail = f'"subagent_type":{json.dumps(agent_type)},"name":"secretary"'
     allowed = f'"decision":"ALLOW",{tail}'
     ruled = '"decision":"{}","rule":"long_inline_mission",' + tail
     warned, shadowed = ruled.replace("{}", "WARN"), ruled.replace("{}", "ALLOW")
     bare = {"consolidation_completed": True, "halt_active": False}
     full = {**bare, "team_name": TEAM, "next_phase": "CODE",
-            "feature_subject": 'say "decision":"ALLOW","subagent_type":"pact-secretary"'}
+            "feature_subject": 'say "decision":"ALLOW","subagent_type":"pact-secretary","name":"secretary"'}
     paused = {"pr_number": 1, "pr_url": "u", "branch": "b", "worktree_path": "/w",
               "consolidation_completed": True, "team_name": TEAM}
     taken = f'"decision":"DENY","rule":"name_not_unique",{tail}'
@@ -1562,7 +1563,7 @@ def test_the_resume_check_reads_what_the_hooks_write(tmp_path, monkeypatch, has_
 
     def quote_every_line() -> str:
         """Task metadata is journaled as nested JSON, so its quotes are not escaped."""
-        names = {"decision": "ALLOW", "subagent_type": "pact-secretary"}
+        names = {"decision": "ALLOW", "subagent_type": "pact-secretary", "name": "secretary"}
         return write({"task_id": "9", "metadata": {
             "a": {"source": "unknown"}, "b": {"type": "session_refreshed"},
             "c": {"type": "teammates_stopped"}, "d": {"type": "dispatch_decision", **names},
@@ -1581,7 +1582,10 @@ def test_the_resume_check_reads_what_the_hooks_write(tmp_path, monkeypatch, has_
         (lambda: write(paused, "session_paused"), allowed),
         (lambda: write({}, "session_end"), allowed),
         (quote_every_line, allowed), (lambda: start("fork"), forked),
-        (lambda: stop("commands/pause.md"), stopped), (quote_every_line, stopped), (spawn, allowed),
+        (lambda: stop("commands/pause.md"), stopped), (quote_every_line, stopped),
+        # A second pact-secretary under another name is not the secretary.
+        (lambda: spawn(name="archivist"), stopped), (spawn, allowed),
+        (lambda: spawn(name="archivist"), allowed),
         (lambda: stop("commands/wrap-up.md"), stopped),
     ]
     if has_config:
@@ -1589,7 +1593,7 @@ def test_the_resume_check_reads_what_the_hooks_write(tmp_path, monkeypatch, has_
     assert [step() for step, _ in steps] == [printed for _, printed in steps]
     decisions = [e["decision"] for e in world.events(LEAD_SID) if e["type"] == "dispatch_decision"]
     assert decisions == ["ALLOW", "DENY", "WARN", "ALLOW", "ALLOW", "ALLOW", "DENY",
-                         "ALLOW"] + ["DENY", "DENY"] * has_config
+                         "ALLOW", "ALLOW", "ALLOW"] + ["DENY", "DENY"] * has_config
     # Only a spawn that a warning let through has started; a refused one has not.
     started = ("Unless the Agent call returns an error, the spawn has started. Do not repeat it for "
                "the secretary; stop any other teammate by name with TaskStop before you dispatch it "

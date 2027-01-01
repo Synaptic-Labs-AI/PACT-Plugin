@@ -622,7 +622,7 @@ def _journal_decision(decision: str, reason: str | None, rule: str | None,
         # spawn of the secretary (ALLOW, WARN, or DENY with rule
         # name_not_unique), or a session start, a refresh or a team stop. It
         # greps one line for `v`, `type`, `decision`, `rule` right after it,
-        # then `subagent_type`, so keep that order. No hook or script
+        # then `subagent_type` and `name` right after it, so keep that order. No hook or script
         # reads this event.
         append_event_checked(event, "dispatch_decision")
     except Exception:

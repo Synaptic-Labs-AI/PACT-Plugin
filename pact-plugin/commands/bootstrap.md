@@ -33,7 +33,7 @@ The secretary delivers the session briefing at spawn, answers memory queries dur
 Spawn the secretary **only once per session** and reuse it for every memory query and HANDOFF harvest, unless this check, or branch F of the persona's First-spawn verification, or its Agent Shutdown Guidance, calls for a respawn. The journal check:
 
 ```bash
-grep -oE '^."v":1,"type":"(session_start".*"source":"(resume|startup|unknown|fork)"|(session_refreshed|teammates_stopped)"|dispatch_decision","decision":"(ALLOW|WARN|DENY","rule":"name_not_unique)".*"subagent_type":"(PACT:)?pact-secretary")' "{session_dir}/session-journal.jsonl" | tail -1
+grep -oE '^."v":1,"type":"(session_start".*"source":"(resume|startup|unknown|fork)"|(session_refreshed|teammates_stopped)"|dispatch_decision","decision":"(ALLOW|WARN|DENY","rule":"name_not_unique)".*"subagent_type":"(PACT:)?pact-secretary","name":"secretary")' "{session_dir}/session-journal.jsonl" | tail -1
 ```
 
 Take the first case that applies:
