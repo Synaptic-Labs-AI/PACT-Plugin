@@ -32,11 +32,11 @@ Use refresh when the context window is near exhaustion while work is still mid-f
 
 ## Steps
 
-> **CRITICAL ordering**: HARVEST (step 2) MUST be drain-confirmed complete BEFORE the shutdown (step 5). The secretary must be alive to process HANDOFFs.
+> **CRITICAL ordering**: HARVEST (step 2) MUST be drain-confirmed complete BEFORE the shutdown (steps 4 and 5). The secretary must be alive to process HANDOFFs.
 
 ### 1. Preflight — degenerate case
 
-Scan `TaskList` for an in_progress feature task. If NONE exists, tell the user refresh will proceed as harvest-only and `/PACT:wrap-up` may fit better; on their confirm, CONTINUE. Once proceeding, the journal write in step 4 is unconditional — the degenerate case writes a minimal event carrying the two required fields only.
+Scan `TaskList` for an in_progress feature task. If NONE exists, tell the user refresh will proceed as harvest-only and `/PACT:wrap-up` may fit better; on their confirm, CONTINUE. Once proceeding, the journal write in step 5 is unconditional — the degenerate case writes a minimal event carrying the two required fields only.
 
 ### 2. HARVEST — memory consolidation (Pass 2)
 
@@ -46,7 +46,7 @@ TaskCreate(subject="secretary: session consolidation (Pass 2)",
 TaskUpdate(taskId, owner="secretary")
 ```
 
-**Drain-confirmation gate (MUST)**: before ANY shutdown step, verify the consolidation task's status is `completed` by READING the task (`TaskGet`, or the raw task JSON on disk) — an explicit completion check, not ordering prose. Not completed ⇒ wait or nudge the secretary; do not proceed to step 5.
+**Drain-confirmation gate (MUST)**: before ANY shutdown step, verify the consolidation task's status is `completed` by READING the task (`TaskGet`, or the raw task JSON on disk) — an explicit completion check, not ordering prose. Not completed ⇒ wait or nudge the secretary; do not proceed to step 4.
 
 ### 3. PERSIST/VERIFY — read-only state check + payload computation
 
@@ -61,7 +61,20 @@ Then compute the checkpoint payload:
 - `worktrees`: JSON list of ABSOLUTE paths of the active worktrees.
 - `pr_number`: only when a PR is open — informational surface data; it never gates anything.
 
-### 4. Write the checkpoint to the session journal
+### 4. SHUTDOWN the other teammates
+
+Shut down each active teammate except the secretary **by name**, staggered 1 teammate per turn. `TaskStop("{teammate_name}")` is the termination primitive and the only call this loop makes: do NOT send a `shutdown_request` first.
+
+```
+For each active teammate except the secretary:
+  TaskStop("{teammate_name}")
+```
+
+Treat a `TaskStop` not-found / already-exited error as already-stopped success and CONTINUE the loop — never abort mid-iteration; an abort strands later teammates unstopped.
+
+### 5. Write the checkpoint, then SHUTDOWN the secretary
+
+Stop the secretary last, and write the checkpoint just before that, also when the secretary is no longer running.
 
 Emit `session_consolidated` only when step 2's consolidation actually completed, then write the `session_refreshed` checkpoint. The flag is **shell-clamped** via a three-branch `case`: `true` emits, `false` is a no-op, anything else fails fast as a template-substitution bug. Pass the literal string `true` or `false` for `{true_or_false}`.
 
@@ -124,20 +137,9 @@ JSON
 
 The timestamp (`ts`) is set automatically by the journal writer and becomes the checkpoint's claim id — bootstrap's consumption write binds to it.
 
-### 5. SHUTDOWN teammates
-
-Shut down each active teammate **by name**, staggered 1 teammate per turn. `TaskStop("{teammate_name}")` is the termination primitive and the only call this loop makes: do NOT send a `shutdown_request` first.
-
-```
-For each active teammate:
-  TaskStop("{teammate_name}")
-```
-
-Treat a `TaskStop` not-found / already-exited error as already-stopped success and CONTINUE the loop — never abort mid-iteration; an abort strands later teammates unstopped.
+Then stop the secretary at once with `TaskStop("secretary")`, whether or not the writes succeeded; a not-found error counts as stopped. If the `session_refreshed` write failed twice and work goes on after the stop, spawn the secretary again without the journal check, with steps 1 to 3 of `/PACT:bootstrap` Step 2, before any message to that name.
 
 EXPECTED post-state: each stop removes that member's roster entry — the config FILE and the team IDENTITY survive; a lead-only roster is the correct post-refresh state, not corruption. Do NOT add a synchronous confirmation step — verify by a disk re-read of the team config, or simply proceed. Do NOT delete the team.
-
-If the `session_refreshed` write failed twice and work goes on after the stop, spawn the secretary again without the journal check, with steps 1 to 3 of `/PACT:bootstrap` Step 2, before any message to that name.
 
 After the teammate loop, prune review scratch to the newest round: `python3 "{plugin_root}/scripts/review_scratch.py" prune --session 3f2a9c1e --root "${TMPDIR:-/tmp}/pact-review-3f2a9c1e" --keep 1`, with the 8 characters after `session-` in the team name in place of `3f2a9c1e` (or, when the team name carries no `session-` prefix, the first 8 characters of the session id). Run the prune with a shell timeout of at least 10 minutes and never stop it: if it is moved to the background at its shell timeout, wait for that background task to finish. If it ended without finishing (stopped at its shell timeout), run the same prune once more, and if that one also ends without finishing, continue. It was moved to the background when the tool result names a background task in place of the prune's output, and it ended without finishing when the result reports the shell timeout, names no background task, and carries no `review-scratch: prune keep=` summary line. If the prune is refused with `another review-scratch command is working in root`, wait for every review-scratch command of this session still running in the background to finish, then run the same prune once more, and if it is refused the same way again, continue. Report a non-zero exit and every warning line the prune prints, at any exit code, and continue the refresh; a leftover path on exit 4 is recorded, not retried. When the prune's `kept=` names a round (anything but `kept=-`), tell the user in one sentence that a session idle for more than about 4 days (the default; it can be as little as a day) can lose its review scratch to another session's cleanup. If the user asks for detail, give it: the age is the orphan age of the session that sweeps that temp directory (its `--orphan-hours` or `PACT_REVIEW_ORPHAN_HOURS`, 96 h by default, and never under 24 h unless it is 0, which turns the sweep off), the loss is that whole review root, its kept round and everything else in it, and writes only to hard-linked files in it (such as git objects a clone shares with another checkout) do not keep it alive. <!-- planning-artifact-exempt: example session tag, not a commit SHA -->
 

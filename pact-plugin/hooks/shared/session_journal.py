@@ -317,7 +317,9 @@ _REQUIRED_FIELDS_BY_TYPE: dict[str, dict[str, type]] = {
         "worktree_path": str,
         "consolidation_completed": bool,
     },
-    # commands/refresh.md writes session_refreshed at the PERSIST/VERIFY step with
+    # commands/refresh.md writes session_refreshed just before it stops the
+    # secretary, after the other teammates: commands/bootstrap.md reads it as that
+    # stop. Required:
     # consolidation_completed (unquoted bool) and halt_active (unquoted bool).
     # Optional mid-flight fields (halt_task_ids, feature_task_id, feature_subject,
     # team_name, next_phase, worktrees, pr_number) are validated when present via

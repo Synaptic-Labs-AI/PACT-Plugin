@@ -994,6 +994,11 @@ def test_a_failed_pin_shows_where_the_text_parts(text, shown):
      "After you stop any teammate, send nothing to its name until you have spawned it again. The "
      "one exception is a refused secretary spawn, in /PACT:bootstrap Step 2."),
     ("commands/refresh.md",
+     "Stop the secretary last, and write the checkpoint just before that, also when the secretary "
+     "is no longer running. Emit session_consolidated only"),
+    ("commands/refresh.md",
+     "Then stop the secretary at once with TaskStop(\"secretary\"), whether or not the writes "
+     "succeeded; a not-found error counts as stopped. "
      "If the session_refreshed write failed twice and work goes on after the stop, spawn the "
      "secretary again without the journal check, with steps 1 to 3 of /PACT:bootstrap Step 2, "
      "before any message to that name."),

@@ -87,7 +87,7 @@ def _shipped_population(relative_dir, pattern=None):
 # pause.md, refresh.md and wrap-up.md; a future edit that breaks that identity
 # breaks the pins, which is the point.
 SHUTDOWN_LOOP_CALL = 'For each active teammate:\n  TaskStop("{teammate_name}")'
-# pause.md and wrap-up.md stop the secretary after the loop: the journal records its
+# Each of the three stops the secretary after the loop: the journal records its
 # stop just before it. Both calls must stand, in this order.
 SHUTDOWN_LOOP_THEN_SECRETARY = re.compile(
     re.escape(SHUTDOWN_LOOP_CALL).replace("teammate:", "teammate\\ except\\ the\\ secretary:")
@@ -1540,7 +1540,8 @@ class TestRefreshCommandStructure:
         post-state', not its exact line: a move lower inside the section is
         not detected. --keep 1 is held with a digit boundary so --keep 10
         cannot satisfy it."""
-        region = _command_section(refresh_text, "### 5. SHUTDOWN teammates")
+        region = _command_section(
+            refresh_text, "### 5. Write the checkpoint, then SHUTDOWN the secretary")
         assert "review_scratch.py" in region, (
             "refresh.md lost its review-scratch sweep — a refreshed session "
             "keeps every round directory on disk"
@@ -1579,6 +1580,16 @@ class TestRefreshCommandStructure:
             "the review-scratch prune moved above the shutdown loop's close "
             "paragraph — it must run after the loop"
         )
+
+    def test_the_checkpoint_is_written_between_the_other_stops_and_the_secretarys(self, refresh_text):
+        """`session_refreshed` tells the next bootstrap that the secretary was
+        stopped. Written before the other stops, a compaction between two of them
+        would replace a secretary that still runs."""
+        others = refresh_text.index(SHUTDOWN_LOOP_CALL.replace("teammate:", "teammate except the secretary:"))
+        writes = [m.start() for m in re.finditer(r"--type session_refreshed", refresh_text)]
+        secretary = refresh_text.index('stop the secretary at once with `TaskStop("secretary")`')
+        assert len(writes) == 2
+        assert others < min(writes) and max(writes) < secretary
 
     def test_canonical_write_template_present(self, refresh_text):
         """The journal write mirrors pause.md byte-conventions: shell-clamped
@@ -2002,7 +2013,7 @@ def test_no_graceful_request_in_shutdown_loops(relpath):
 # direction the prior guard was structurally blind to.
 SESSION_TERMINATING_FLOWS = {
     "commands/pause.md":   "### 6. Shut Down Teammates",
-    "commands/refresh.md": "### 5. SHUTDOWN teammates",
+    "commands/refresh.md": "### 5. Write the checkpoint, then SHUTDOWN the secretary",
     "commands/wrap-up.md": "### Teammate shutdown — end-session branch only",
 }
 
@@ -2044,7 +2055,7 @@ def _section_by_heading(text, heading):
 def test_terminal_flow_carries_taskstop(relpath, heading):
     text = (COMMANDS_DIR.parent / relpath).read_text(encoding="utf-8")
     section = _section_by_heading(text, heading)
-    stops = (SHUTDOWN_LOOP_CALL in section if relpath == "commands/refresh.md"
+    stops = ('TaskStop("secretary")' in section if relpath == "commands/refresh.md"
              else SHUTDOWN_LOOP_THEN_SECRETARY.search(section))
     assert stops, (
         f"{relpath}'s terminal flow ({heading}) does not call TaskStop. A "
