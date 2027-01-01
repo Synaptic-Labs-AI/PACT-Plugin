@@ -465,7 +465,9 @@ def _record_unrecorded_lead(input_data: dict, session_dir: str) -> str:
                     # did nothing, so the claim can be this session's own.
                     claim = check_resume_state(
                         prev_session_dir, launch=True,
-                        own_session_dir=session_dir, own_saved_team=team,
+                        own_session_dir=session_dir,
+                        # The recorded name, which `team` can already differ from.
+                        own_saved_team=pact_context.get_pact_context().get("team_name"),
                     )
                 if block.state not in (State.FOUND, State.ABSENT):
                     # Not read and not rewritten, and nothing is locked or

@@ -181,6 +181,37 @@ class TestForkedLeadIsRecorded:
         assert "saved_team" not in _events(home, parent, "session_start")[0]
         assert len(_events(home, fork, "session_resumption_surfaced")) == 1
 
+    @pytest.mark.parametrize("order", [
+        ("bootstrap_prompt_gate.py", "bootstrap_marker_writer.py"),
+        ("bootstrap_marker_writer.py", "bootstrap_prompt_gate.py"),
+    ], ids=["gate-first", "writer-first"])
+    def test_its_own_work_under_the_saved_team_is_named(self, tmp_path, order):
+        """The block names a later session that did nothing, so the claim is this
+        session's own. Only its context file names the team that holds its work."""
+        home, proj, env = _sandbox(tmp_path)
+        own, later = str(uuid.uuid4()), str(uuid.uuid4())
+        _diverge_team(home, own, proj)
+        saved_store = home / ".claude" / "tasks" / "session-persist0"
+        saved_store.mkdir(parents=True)
+        (saved_store / "7.json").write_text(
+            json.dumps({"id": "7", "status": "in_progress"}), encoding="utf-8")
+        _sdir(home, later).mkdir(parents=True)
+        (_sdir(home, later) / "session-journal.jsonl").write_text("".join(
+            json.dumps({"v": 1, "ts": "2026-01-02T00:00:00Z", **event}) + "\n" for event in (
+                {"type": "session_start", "session_id": later, "project_dir": str(proj),
+                 "source": "startup", "prev_session_dir": str(_sdir(home, own))},
+                {"type": "session_end"},
+            )), encoding="utf-8")
+        (proj / ".claude").mkdir()
+        (proj / ".claude" / "CLAUDE.md").write_text(
+            _block_text(later, f"session-{later[:8]}", _sdir(home, later)), encoding="utf-8")
+
+        outputs = {hook: _run(hook, _prompt_frame(own), home, env) for hook in order}
+        context = outputs["bootstrap_prompt_gate.py"]["hookSpecificOutput"]["additionalContext"]
+
+        assert "when this session last ran" in context
+        assert "in-progress tasks 7 in `tasks/session-persist0/`" in context
+
     def test_no_claim_means_no_resumption_marker(self, tmp_path):
         home, proj, env = _sandbox(tmp_path)
         parent, fork = str(uuid.uuid4()), str(uuid.uuid4())
