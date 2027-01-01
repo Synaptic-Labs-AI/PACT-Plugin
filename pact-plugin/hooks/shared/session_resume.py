@@ -56,13 +56,20 @@ from shared.pact_context import (
     LEAD_ADDRESSES,
     _build_session_path,
     _is_unknown_or_missing_session,
+    generate_team_name,
     get_session_dir,
+    get_team_name,
+    identity_matched_team,
     project_slug,
 )
 from shared.paths import get_claude_config_dir
 from shared.session_state import is_safe_path_component, is_safe_plugin_root
 from shared.stale_session import recorded_session_id, session_block_rows
-from shared.task_utils import iter_team_task_jsons
+from shared.task_utils import (
+    iter_team_task_files,
+    iter_team_task_jsons,
+    task_store_name,
+)
 from shared.session_journal import (
     _parse_ts,
     _ts_supersedes,
@@ -174,6 +181,8 @@ _RETRIEVED_CONTEXT_HEADING = re.compile(r"## Retrieved Context\s*$")
 # The previous session's directory line, and its value on a row already found.
 _SESSION_DIR_ROW_RE = re.compile(r"- Session dir:\s*`[^`]+`")
 _BACKTICK_VALUE_RE = re.compile(r"`([^`]+)`")
+# Any line of the Current Session block but its heading and a comment.
+_SESSION_LINE_RE = re.compile(r"(?!## Current Session\s*$|<!--)\s*\S")
 
 
 def _content_span(doc: Document, first: int, last: int) -> tuple[int, int]:
@@ -732,14 +741,15 @@ def _extract_prev_session_dir(
             # to the derivation below; a rejected line still returns None.
             if validated is None or Path(validated).is_dir():
                 return validated
-        else:
-            # The primary regex missed even though CLAUDE.md is on disk. This
+        elif session_block_rows(content, _SESSION_LINE_RE):
+            # The block holds lines, but no readable Session dir line. This
             # is usually benign (older sessions wrote only the Resume line,
             # not the Session dir line — handled by the fallback just below),
             # but it is also how a silent format regression would present.
             # Log a one-line stderr warning so future drift in the
             # SESSION_START block surfaces during testing instead of silently
-            # degrading to the fallback.
+            # degrading to the fallback. The empty block that
+            # ensure_project_memory_md creates is no drift: no warning.
             print(
                 "session_resume: _extract_prev_session_dir regex failed on "
                 "existing CLAUDE.md, falling back to Resume-line; file may "
@@ -1870,6 +1880,28 @@ def _session_ended(session_dir: str) -> bool:
         return False
 
 
+def _task_folders_of(session_dir: str, recorded_team: str) -> list[str]:
+    """Every folder under tasks/ that can hold the tasks of session_dir's
+    session: the team it recorded last, the teams its journal names (a launch
+    can replace the record without a team_realigned event, so each start also
+    names the team it replaced), the team whose config names it as lead, and
+    the two folders named for its id. A folder can also hold another session's
+    tasks, or old copies of tasks re-created under a later team."""
+    session_id = Path(session_dir).name
+    folders = [recorded_team]
+    for event in read_events_from(session_dir):
+        if event.get("type") == "session_start":
+            folders += [event.get("saved_team"), event.get("team")]
+        elif event.get("type") == "team_realigned":
+            folders += [event.get("from"), event.get("to")]
+    folders += [
+        identity_matched_team(session_id),
+        generate_team_name({"session_id": session_id}),
+        session_id,
+    ]
+    return list(dict.fromkeys(f for f in folders if is_safe_path_component(f)))
+
+
 def _in_flight_prompt(
     claim_dir: str,
     own_session_dir: str | None,
@@ -1881,7 +1913,9 @@ def _in_flight_prompt(
     rewrites it: for this session's own dir that is ``own_saved_team``, the
     value the caller read first. Another session's dir counts only once that
     session has ended, so a live parallel session is never read as this
-    one's predecessor.
+    one's predecessor. Each folder of _task_folders_of that holds in-progress
+    tasks is named, and the lead is asked to check each task: nothing on disk
+    settles whose it is or whether it was finished elsewhere.
     """
     own = _same_dir(claim_dir, own_session_dir)
     if not own and not _session_ended(claim_dir):
@@ -1890,16 +1924,61 @@ def _in_flight_prompt(
     if not is_safe_path_component(team):
         team = ""
     phases = open_workflow_phases(claim_dir)
-    ids = in_progress_task_ids(team) if team else []
-    if not phases and not ids:
+    held = []
+    for folder in _task_folders_of(claim_dir, team):
+        ids = in_progress_task_ids(folder)
+        if ids:
+            held.append(
+                f"{', '.join(_sanitize_prompt_field(i) for i in ids)} "
+                f"in `tasks/{_sanitize_prompt_field(folder)}/`"
+            )
+    if not phases and not held:
         return None
     phase_text = ", ".join(_sanitize_prompt_field(p) for p in phases) or "none"
-    id_text = ", ".join(_sanitize_prompt_field(i) for i in ids) or "none"
     team_text = _sanitize_prompt_field(team) if team else "none"
+    task_text = " and ".join(held) or f"none in `tasks/{team_text}/`"
+    # A new session reads the claim of the one before it: to that reader "this
+    # session" and "another session" both name the wrong one.
+    whose = "this session" if own else "the earlier session"
+    other = "another session" if own else "a session other than the earlier one"
+    check_text = (
+        f" Before you resume one of these tasks, check it: it can belong to {other}, "
+        "or can already have been re-created and finished under another "
+        f"team. When it is {whose}'s and unfinished but `TaskList` does not "
+        "show it, create it again."
+    ) if held else ""
     return (
-        f"Work was in progress when this session last ran: phases "
-        f"{phase_text}; in-progress tasks {id_text} in `tasks/{team_text}/`. "
-        f"Treat this as a resume."
+        f"Work was in progress when {whose} last ran: phases "
+        f"{phase_text}; in-progress tasks {task_text}. "
+        f"Treat this as a resume.{check_text}"
+    )
+
+
+def _other_folders_note(claim_dir: str, own: bool, own_saved_team: str | None) -> str:
+    """The sentence a claim needs when it sends the lead to ``TaskList``, which
+    shows only the current team's folder: a HALT in another folder of the
+    claim's session would look resolved. A folder counts when it holds a task
+    file, readable or not: one emptied at a session's end shows nothing. ""
+    when that session has no other such folder. When another session has none
+    at all, only the user can say whether a HALT is still open."""
+    team = (own_saved_team or "") if own else _saved_team_of(claim_dir)
+    tasks_root = get_claude_config_dir() / "tasks"
+    holding = [f for f in _task_folders_of(claim_dir, team) if any(iter_team_task_files(f))]
+    if not own and not holding:
+        return (
+            " No task file of the earlier session is left, so its tasks cannot "
+            "be checked: before you resume, ask the user whether a HALT or other "
+            "work of that session is still open."
+        )
+    shown = str(tasks_root / task_store_name(get_team_name()))
+    others = [f for f in holding if not _same_dir(str(tasks_root / f), shown)]
+    if not others:
+        return ""
+    whose = "this session" if own else "the earlier session"
+    named = " and ".join(f"`tasks/{_sanitize_prompt_field(f)}/`" for f in others)
+    return (
+        f" `TaskList` can leave out {whose}'s tasks: read the task files in "
+        f"{named} too."
     )
 
 
@@ -1923,8 +2002,8 @@ def check_resume_state(
     On a launch (``launch`` True: a startup or a resume, never a compaction
     or a clear), when neither claim survives, a third arm with the lowest
     precedence reports work left in flight: phases started and unfinished,
-    or in-progress tasks in the claim dir's recorded team. It returns None
-    when there is none.
+    or in-progress tasks in a folder of the claim dir's session (see
+    _in_flight_prompt). It returns None when there is none.
 
     The two per-event-type interpreters stay SEPARATE functions because
     their fail directions are opposite and must never share a predicate:
@@ -1971,9 +2050,15 @@ def check_resume_state(
     )
     # Each message exists only when its event does; the None checks say so.
     if paused is not None and refreshed is not None and paused_msg and refresh_msg:
-        return _arbitrate(paused, paused_msg, refreshed, refresh_msg)
-    if refresh_msg or paused_msg:
-        return refresh_msg or paused_msg
+        claim = _arbitrate(paused, paused_msg, refreshed, refresh_msg)
+    else:
+        claim = refresh_msg or paused_msg
+    if claim:
+        if "TaskList" in claim:
+            claim += _other_folders_note(
+                claim_dir, _same_dir(claim_dir, own_session_dir), own_saved_team
+            )
+        return claim
     if not launch:
         return None
     return _in_flight_prompt(claim_dir, own_session_dir, own_saved_team)
@@ -2356,8 +2441,8 @@ def _arbitrate(
 def has_unspent_refresh(session_dir: str | None) -> bool:
     """True iff the dir's latest session_refreshed exists and is unconsumed.
 
-    Presentation-only signal for session_init's compact branch (suppress
-    'Re-engage secretary', re-label the agent list). The FULL prompt comes
+    Presentation-only signal for session_init's compact branch (replace
+    the message to the secretary, re-label the agent list). The FULL prompt comes
     only from check_resume_state at step 8 — this helper never composes
     surfacing text. Any internal error returns False (the directive keeps
     its current wording — degraded, not broken).

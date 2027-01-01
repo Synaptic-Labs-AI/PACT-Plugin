@@ -14,7 +14,8 @@ Every frame is SYNTHESIZED from the key sets measured by the WP0 probe (CC
   - PreToolUse Agent (lead): cwd, effort, hook_event_name, permission_mode,
     prompt_id, scratchpad_dir, session_id, tool_input{description, name,
     prompt, run_in_background, subagent_type}, tool_name, tool_use_id,
-    transcript_path. No agent_id.
+    transcript_path. No agent_id. A shipped spawn adds tool_input.team_name,
+    which the probe's calls did not send.
   - SubagentStart: agent_id (a<16hex>), agent_type (the TYPE), cwd,
     hook_event_name, prompt_id, scratchpad_dir, session_id, transcript_path.
     No tool_use_id, no name. meta.json did NOT exist yet.
@@ -99,10 +100,12 @@ def read_roster(config_root: Path, team: str) -> list:
 
 def pre_agent_frame(config_root: Path, tu: str, name: str | None,
                     subagent_type: str, agent_type: str | None = LEAD_AGENT_TYPE) -> dict:
+    """A spawn by the lead. A named one carries `team_name`, as the shipped
+    commands send it; the hooks resolve the team themselves and only log it."""
     tool_input = {"description": "spawn", "prompt": "Check TaskList.",
                   "run_in_background": False, "subagent_type": subagent_type}
     if name is not None:
-        tool_input["name"] = name
+        tool_input.update(name=name, team_name="session-synthetic")
     frame = {
         "hook_event_name": "PreToolUse", "tool_name": "Agent",
         "tool_input": tool_input, "tool_use_id": tu,

@@ -950,7 +950,7 @@ The feature-level CalibrationRecord above coexists with per-dispatch variety sta
 
 > **Inheritance fallback (resolver-side, not stamp-side).** If a Task B is dispatched WITHOUT a resolvable `metadata.variety` despite the requirement above, the band resolver inherits the band from the PARENT (Plan/feature/umbrella) task that Task B blocks — so `reasoning_reconstruction` stays resolvable rather than silently mis-resolving as `skipped` (consultation Task Bs are frequently 11-13). This is a read-time SAFETY NET for an omission, NOT a license to skip stamping: orchestrators still stamp each Task B afresh per the directive above. Inheritance fires only when the parent pointer is unambiguous (Task B blocks exactly one task) and that parent is itself stamped; otherwise the resolver fails open to `unresolvable`.
 
-> **Enforcement split (dispatch-boundary vs advisory).** A dispatched Task B whose stamp is missing or resolves to no total is REFUSED at the terminal dispatch-wiring write (the `TaskUpdate` setting `owner`+`addBlockedBy`) only when its owner is listed in the team config as a non-exempt pact specialist: `PACT_DISPATCH_VARIETY_MODE` defaults to `deny`, and `warn` or `shadow` opts a consumer DOWN. A first dispatch, whose owner is listed only after the spawn, an owner-only write, and any write in a resumed session whose context still names the old team while both teams have a task folder are never refused, and neither is a stamp that resolves to a total but is otherwise invalid: in each case a missing or invalid stamp is reported to you in a non-blocking advisory when your own spawn or write records the dispatch; a teammate's write or claim that records it gives no advisory. `warn` refuses nothing, and a write that `deny` would refuse can give two advisories; `shadow` refuses nothing and gives no advisory. On that advisory, write the whole `metadata.variety` block in one `TaskUpdate`; a stamp written then still counts.
+> **Enforcement split (dispatch-boundary vs advisory).** A dispatched Task B whose stamp is missing or resolves to no total is REFUSED at the terminal dispatch-wiring write (the `TaskUpdate` setting `owner`+`addBlockedBy`) only when its owner is a non-exempt pact specialist you have already spawned, known from the team config or, when there is none, from PACT's record of your spawns: `PACT_DISPATCH_VARIETY_MODE` defaults to `deny`, and `warn` or `shadow` opts a consumer DOWN. A first dispatch, whose owner is known only after the spawn, an owner-only write, and any write in a resumed session whose context still names the old team while both teams have a task folder are never refused, and neither is a stamp that resolves to a total but is otherwise invalid: in each case a missing or invalid stamp is reported to you in a non-blocking advisory when your own spawn or write records the dispatch; a teammate's write or claim that records it gives no advisory. `warn` refuses nothing, and a write that `deny` would refuse can give two advisories; `shadow` refuses nothing and gives no advisory. On that advisory, write the whole `metadata.variety` block in one `TaskUpdate`; a stamp written then still counts.
 
 > **Journal mirror (per-dispatch `variety_assessed` event).** Every dispatch site that stamps `metadata.variety` on a Task B also writes a `variety_assessed` journal event keyed on THAT task's id, carrying the four dimension scores and the total (`*_rationale` strings omitted), with the TOP-LEVEL `"scope": "dispatch"` discriminator present. The FEATURE-level assessment event carries NO `scope` field, and journal readers key on that difference: arc-start resolution and first-event feature derivation exclude dispatch-marked events, and the wrap-up Q5 join consumes them as an as-dispatched fallback source. A hand-written emission that omits the field degrades to feature-level (the legacy behavior), never silently corrupts dispatch semantics — but omit it and the dispatch site loses its journal mirror, so write it.
 
@@ -1130,7 +1130,7 @@ Carve-outs apply across all workflows: signal-tasks (blocker + algedonic), sessi
 | Redo prior phase | Issue is upstream in P→A→C→T | Re-delegate to relevant agent(s) to redo the prior phase |
 | Augment present phase | Need help in current phase | Re-invoke blocked agent with additional context + parallel agents |
 | Invoke rePACT | Sub-task needs own P→A→C→T cycle | Use `/PACT:rePACT` for nested cycle |
-| Terminate agent | Agent unrecoverable (infinite loop, context exhaustion, stall after resume) | `TaskStop(task_id=taskId)` (force-stop) + `TaskUpdate(taskId, status="completed", metadata={"terminated": true, "reason": "..."})` + fresh spawn with partial handoff |
+| Terminate agent | Agent unrecoverable (infinite loop, context exhaustion, stall after resume) | `TaskStop("{agent-name}")` (force-stop) + `TaskUpdate(taskId, status="completed", metadata={"terminated": true, "reason": "..."})` + fresh spawn with partial handoff |
 | Not truly blocked | Neither question is "Yes" | Instruct agent to continue with clarified guidance |
 | Escalate to user | 3+ imPACT cycles without resolution | Proto-algedonic signal—systemic issue needs user input |
 
@@ -1504,18 +1504,24 @@ Skip for simple features or when "just build it."
 **Stalled indicators** (Agent Teams model):
 - TeammateIdle event received but no completion message or blocker was sent via `SendMessage`
 - Task status in `TaskList` shows `in_progress` but no `SendMessage` activity from the teammate
-- Teammate process terminated without sending a completion message or blocker via `SendMessage`
+- Teammate process terminated without sending a completion message or blocker via `SendMessage`, and its task carries no `intentional_wait`, stale or not
 
 Detection is event-driven: check at signal monitoring points (after dispatch, on TeammateIdle events, on `SendMessage` receipt). If a teammate goes idle without sending a completion message or blocker, treat as
 stalled immediately — UNLESS the idle crosses a directive you just sent in
 either order (a tick whose timestamp predates your send is a straggler from
 prior-turn state; a tick that postdates it may simply not have been acted on
-yet), or the task carries a live `intentional_wait`: those idles are
+yet), or the task carries an `intentional_wait`, stale or not: those idles are
 delivery-ordering artifacts, not stalls. Discriminate by direction in
 [pact-completion-authority.md](pact-completion-authority.md#crossed-wake-idles-discriminate-by-timestamp-direction)
 — a predating tick takes no action, a postdating tick gets the
 one-redundant-confirm rule — and escalate to stall diagnosis only on
 task-file-mtime plus sustained-silence evidence.
+A run that ended with a report is not a stall either when its task carries an
+`intentional_wait`, stale or not: the teammate is waiting, and your next
+`SendMessage` resumes it. If you can resolve the wait, do so, stale or not. If you
+cannot and the wait is stale, ask once whether the teammate still waits. A reply or a
+new wait report is an answer: do not ask again about that wait. Go on to stall
+diagnosis only when neither comes.
 
 **Relationship to agent state model**: Stall detection is the binary endpoint (active vs. stalled). For finer-grained mid-execution assessment (converging/exploring/stuck), see the agent state model in [pact-variety.md](pact-variety.md#agent-state-model). An agent assessed as "stuck" via progress signals may stall if not intervened upon.
 
@@ -2548,11 +2554,12 @@ Events are JSONL entries with common fields `v` (schema version), `type`, and `t
 
 | Type | Written By | Fields | Recovery Use |
 |------|-----------|--------|--------------|
-| `session_start` | session_init hook (lead sessions); bootstrap_prompt_gate hook (once, for a lead the session_init hook did not record, at the first prompt whose recording completes. A recording whose CLAUDE.md block rewrite fails in a way that may clear is retried on later prompts, and the third such failure records the lead anyway; a failed `session_start` append is retried quietly on later prompts) | `team`, `session_id`, `project_dir`, `worktree`, `source`; optional: `prev_session_dir` (the session this one follows, when it is another session) | Session boundary marker; `source` names the start that wrote it: `startup` (new session, or a start that reported no source), `resume` (resumed session), `compact` (after compaction), `clear` (after `/clear`), `fork` (session forked from another session), `unknown` (a start that reported any other source), `prompt` (recorded at a prompt instead of at the start) |
-| `team_realigned` | session_init hook (a resume or compaction that moves the session to the team the platform is using); bootstrap_marker_writer hook (a lead prompt or spawn that does so); the `realign_team` command | `from`, `to` | Locate the earlier team's task store, `tasks/{from}/`, for carry-across and harvest |
+| `session_start` | session_init hook (lead sessions); bootstrap_prompt_gate hook (once, for a lead the session_init hook did not record, at the first prompt whose recording completes. A recording whose CLAUDE.md block rewrite fails in a way that may clear is retried on later prompts, and the third such failure records the lead anyway; a failed `session_start` append is retried quietly on later prompts) | `team`, `session_id`, `project_dir`, `worktree`, `source`; optional: `prev_session_dir` (the session this one follows, when it is another session), `saved_team` (the team recorded for this session before this start) | Session boundary marker; `source` names the start that wrote it: `startup` (new session, or a start that reported no source), `resume` (resumed session), `compact` (after compaction), `clear` (after `/clear`), `fork` (session forked from another session), `unknown` (a start that reported any other source), `prompt` (recorded at a prompt instead of at the start) |
+| `team_realigned` | session_init hook (a resume or compaction that moves the session to the team the platform is using); bootstrap_marker_writer hook (a lead prompt or spawn that does so); the `realign_team` command | `from`, `to` | Locate the earlier team's task store, `tasks/{from}/`, for carry-across; the harvest takes `from` and `to` as names of the session |
 | `session_end` | session_end hook, wrap-up command | `warning` (optional, hook); `source`, `pr_state`, `pr_number`, `pr_source` (optional, wrap-up: `"wrap-up"`, one of `MERGED` / `OPEN` / `CLOSED` / `NONE` / `UNKNOWN`, the PR number as an int for the first three, and `cwd` when the current directory is that PR's worktree or `review` when the state came from the review record outside it) | Detect incomplete shutdowns. A wrap-up `session_end` with `pr_state` `MERGED` and a PR's `pr_number`, at or after the latest `review_dispatch` (at any time, when there is none), records that wrap-up closed that merged PR; one at or after a `session_paused` event for that PR also retires that paused claim |
 | `session_paused` | pause command | `pr_number`, `pr_url`, `branch`, `worktree_path`, `consolidation_completed`, `team_name` | Resume paused PR work |
 | `session_refreshed` | refresh command | `consolidation_completed`, `halt_active`; optional: `halt_task_ids`, `feature_task_id`, `feature_subject`, `team_name`, `next_phase`, `worktrees`, `pr_number` | Resume mid-workstream after context refresh |
+| `teammates_stopped` | pause command, wrap-up command (end-session step) | none | Written just before the lead stops the secretary, after the other teammates: the next `/PACT:bootstrap` in this session respawns it |
 | `session_refresh_consumed` | bootstrap command | `refresh_ts` | Retire a consumed refresh prompt (fire-once) |
 | `session_consolidated` | wrap-up, pause commands | `pass`, `task_count`, `memories_saved` (all optional int) | Signal that Pass 2 memory consolidation ran this session — consumed by `check_unpaused_pr`: one at or after the latest `review_dispatch` silences the SessionEnd warning for an open PR or one whose state cannot be read, never for a merged one; with no `review_dispatch`, any consolidation silences it |
 | `variety_assessed` | orchestrate, comPACT, rePACT commands (feature level); any dispatch path (per-dispatch mirror) | `task_id`, `variety`; optional: `scope` (= `dispatch` on per-dispatch mirrors) | Restore variety context |
@@ -2600,11 +2607,11 @@ Events are JSONL entries with common fields `v` (schema version), `type`, and `t
 4. Journal is authoritative when task metadata is unavailable
 5. If the journal's latest `team_realigned` event names a `from` store whose in-flight tasks you have not re-created, run the team-split recovery below from its step 3. Skip tasks already re-created: their description cites the old id.
 
-`{config_dir}` is this session's Claude config root — the value of `$CLAUDE_CONFIG_DIR` when set and non-empty, otherwise `$HOME/.claude`. Take it from `{session_dir}`, which is `{config_dir}/pact-sessions/<project>/<session id>`, by dropping its last three path segments, rather than shelling out for the variable. If `{session_dir}` is unavailable, read it with one `Bash` call, `echo "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"`, and use the path it prints. Substitute it before running any command; never assume `~/.claude`.
+`{config_dir}` is this session's Claude config root — the value of `$CLAUDE_CONFIG_DIR` when set and non-empty, otherwise `$HOME/.claude`. Take it from `{session_dir}`, which is `{config_dir}/pact-sessions/<project>/<session id>`, by dropping its last three path segments, rather than shelling out for the variable. If `{session_dir}` is unavailable, read it with one `Bash` call, `echo "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"`, and use the path it prints. Substitute it before running any command; never assume `~/.claude`. When `{config_dir}/tasks/` has no folder named `{team_name}`, use the session id, which is the last path segment of `{session_dir}`, in place of this session's team name in every `tasks/` path, here and in every other PACT text.
 
 **In-flight work detection** (via `check_resume_state`, on a new or resumed session when no paused or refreshed prompt surfaced):
 
-1. Read the open workflow phases (a `phase_transition` started and not completed since the last `session_consolidated`) and the in-progress tasks in the previous session's team store
+1. Read the open workflow phases (a `phase_transition` started and not completed since the last `session_consolidated`) and the in-progress tasks in every task store of the previous session: the team its context file records, each team its journal names, the team whose config names it as lead, and the folders named for its id
 2. Either present → return a prompt naming them; treat it as a resume
 
 **Team-split recovery** (when a notice, a SessionStart line or a refused spawn says PACT moved this session to another team, says PACT cannot tell which team is this session's, or says PACT's recorded team has no config):
@@ -2614,7 +2621,7 @@ Events are JSONL entries with common fields `v` (schema version), `type`, and `t
 3. Read the latest `team_realigned` event: `python3 "{plugin_root}/hooks/shared/session_journal.py" read --session-dir '{session_dir}' --type team_realigned`. Its `from` is the earlier team. Its `to` is this session's team: use it as `{team_name}` from here on, in place of any team name the SessionStart context gave.
 4. `TaskList` shows only `{team_name}`'s tasks. Read the in-progress tasks in `{config_dir}/tasks/{from}/` (the realign notice lists their ids), and re-create in `{team_name}` with `TaskCreate` each one whose work is still in flight, carrying its subject, description, owner and, on a work task, its `variety` stamp, and citing its `tasks/{from}/` id in the new description. Reference a submitted teachback or handoff you still need by its old task-file path. Do not edit or delete the files in `tasks/{from}/`.
 5. When you re-create a teachback task and the work task it gates, link them again: `TaskUpdate(<teachback id>, addBlocks=[<work id>])` and `TaskUpdate(<work id>, addBlockedBy=[<teachback id>])`. Finish steps 4 and 5 for every in-flight task before you spawn a specialist for any of them.
-6. At the next harvest, tell the secretary the journal holds a `team_realigned` event; the harvest reads `tasks/{from}/` as well.
+6. At the next harvest, tell the secretary the journal holds a `team_realigned` event, so that the harvest covers the session's other names.
 
 ### Crash Recovery
 

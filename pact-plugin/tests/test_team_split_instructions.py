@@ -150,8 +150,6 @@ PINS = [
     (BOOTSTRAP, "Normally a consumption write follows a confirmed resumption, "
                 "as the refresh write does. This one follows surfacing alone", 1),
     # Old-store harvest.
-    (HARVEST, "read `team_realigned` events the same way as source 1 "
-              "(`--type team_realigned`)", 1),
     (HARVEST, "Those task ids belong to team `{from}`, not to your team", 1),
     # The bootstrap exception, beside the rule it qualifies.
     # The spawn rule: no specialist before the recovery; no one at all while

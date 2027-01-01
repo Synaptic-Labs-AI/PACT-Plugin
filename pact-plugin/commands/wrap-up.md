@@ -290,22 +290,36 @@ Use `AskUserQuestion` with these exact options:
 
 ### Teammate shutdown — end-session branch only
 
-Run this **only** on the end-session branch. Shut down each active teammate **by name**, staggered 1 teammate per turn, the secretary last and only as the cases for it below say.
+Run this **only** on the end-session branch. Shut down each active teammate **by name**, staggered 1 teammate per turn, the secretary last.
 
 ```
-For each active teammate:
+For each active teammate except the secretary:
   TaskStop("{teammate_name}")
 ```
 
 Treat a `TaskStop` not-found / already-exited error as already-stopped success and CONTINUE the loop — never abort mid-iteration; an abort strands later teammates unstopped.
 
-The secretary is included in the loop. Stop it LAST. Take the first case that applies:
-- It is no longer running (an idle teammate is still running): there is nothing to stop, and you send no reminder. If step 6 sent it a propagate request and it did not report the `sync_status` of the sync that request asked for, tell the user that the Working Memory block may not be updated.
-- Step 6 sent it no propagate request, or it has reported the `sync_status` of the sync that request asked for: stop it. A `sync_status` it reported before the request does not count.
-- Step 6 sent it a propagate request, and that report has not come: send it one reminder and end your turn. In your next turn, stop it; if the report has still not come, also tell the user that the Working Memory block may not be updated.
+Then the secretary. Take the first case that applies, and run the **stop steps** below only when it says so:
+- It is no longer running (an idle teammate is still running): send no reminder and run the stop steps. If step 6 sent it a propagate request and it did not report the `sync_status` of the sync that request asked for, tell the user that the Working Memory block may not be updated.
+- Step 6 sent it no propagate request, or it has reported the `sync_status` of the sync that request asked for: run the stop steps. A `sync_status` it reported before the request does not count.
+- Step 6 sent it a propagate request, and that report has not come: send it one reminder and end your turn. In your next turn, run the stop steps; if the report has still not come, also tell the user that the Working Memory block may not be updated. If the user goes on with work instead, do not run them: the secretary still runs and needs no respawn. The other teammates are stopped: spawn each again before you message it.
 
-**If step 5 took its cannot-confirm branch**, the secretary may still be mid-harvest: stop it all the same, and say so in the report, so an undrained journal is visible rather than silent.
+**If step 5 took its cannot-confirm branch**, the secretary may still be mid-harvest: take the same cases, and say so in the report, so an undrained journal is visible rather than silent.
+
+**Stop steps.** Record the secretary's stop, so that `/PACT:bootstrap` respawns it if work goes on:
+
+```bash
+python3 "{plugin_root}/hooks/shared/session_journal.py" write \
+  --type teammates_stopped --session-dir '{session_dir}' --stdin <<'JSON' &&
+{}
+JSON
+python3 -I "{plugin_root}/hooks/shared/session_journal.py" verify-last --stdin <<'JSON' || { rc=$?; echo "[JOURNAL WRITE FAILED] wrap-up.md: write or read-back failed, exit=$rc" >&2; exit $rc; }
+{"session_dir":"{session_dir}","exact":{"type":"teammates_stopped"}}
+JSON
+```
+
+If this block fails, run it once more; a second copy of the event does no harm. Then stop the secretary at once with `TaskStop("secretary")`, whether or not the block succeeded; a not-found error counts as stopped. If it failed twice and work goes on after the stop, spawn the secretary again without the journal check, with steps 1 to 3 of `/PACT:bootstrap` Step 2, before any message to that name.
 
 EXPECTED post-state: each stop removes that member's roster entry — the config FILE and the team IDENTITY survive; a lead-only roster is the correct post-shutdown state, not corruption. Do NOT delete the team.
 
-Then report: "Session complete. All teammates stopped. Team and task directories (`{config_dir}/teams/`, `{config_dir}/tasks/`) are reaped after 30 days by PACT's own `session_end` hook."
+After the stop steps, report: "Session complete. All teammates stopped. Team and task directories (`{config_dir}/teams/`, `{config_dir}/tasks/`) are reaped after 30 days by PACT's own `session_end` hook."

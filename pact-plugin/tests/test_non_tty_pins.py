@@ -41,6 +41,7 @@ Census provenance (measured at HEAD 5c8f7941, 2026-12-27):
 
 from __future__ import annotations
 
+import json
 import re
 import subprocess
 from bisect import bisect_left
@@ -49,8 +50,11 @@ from pathlib import Path
 
 import pytest
 
+from fixtures import roster_frames as roster
+from fixtures.cloud_turn_end_frames import SUBAGENT_STOP
 from fixtures.tracked_files import SURFACE_GLOBS
 from fixtures.tracked_files import tracked_files as _tracked_files
+from test_stop_background_gate import HOOKS_DIR, LEAD_SID, TEAM, World
 
 _TESTS_DIR = Path(__file__).resolve().parent
 _PLUGIN_ROOT = _TESTS_DIR.parent
@@ -127,6 +131,12 @@ _CALL_SIGN = re.compile(rf"""
     | {_WORD_PARAMETER}(?: = | :\s*(?:["'{{<]|\.\.\.) | :[^,]*,\s*{_WORD_PARAMETER}: )
     """, re.VERBOSE)
 _COLD_REVIEWER = ("commands/peer-review.md", 'description="Cold diff-only review"')
+# The lead's sentence for a task folder that has another name than the team.
+_TASK_FOLDER_RULE = (
+    "When {config_dir}/tasks/ has no folder named {team_name}, use the session id, which is the "
+    "last path segment of {session_dir}, in place of this session's team name in every tasks/ path, "
+    "here and in every other PACT text."
+)
 # The persona's MANDATORY template: a shape with elided values, pinned whole.
 _PERSONA_TEMPLATE = (
     "agents/pact-orchestrator.md",
@@ -145,6 +155,9 @@ _AGENT_MENTIONS = {
 _SUBAGENT_TYPE_OUTSIDE_CALLS = {
     ("agents/pact-orchestrator.md", 'subagent_type="pact-secretary"'): 1,
     ("commands/bootstrap.md", 'subagent_type="pact-secretary"'): 1,
+    ("commands/bootstrap.md",
+     """'^."v":1,"type":"(session_start".*"source":"(resume|startup|unknown|fork)"|(session_refreshed|teammates_stopped)"|dispatch_decision","decision":"(ALLOW|WARN|DENY","rule":"name_not_unique)"."""
+     """*"subagent_type":"(PACT:)?pact-secretary","name":"secretary")'"""): 1,
     ("commands/peer-review.md", "subagent_type"): 1,
 }
 
@@ -951,9 +964,78 @@ def test_a_failed_pin_shows_where_the_text_parts(text, shown):
     ("commands/bootstrap.md",
      "One exception: when the secretary still lacks Task tools and branch G of the persona's "
      "First-spawn verification applies, complete the briefing task yourself once the briefing arrives."),
+    ("agents/pact-orchestrator.md",
+     "Re-invoke Skill(\"PACT:bootstrap\") when: - The session has just resumed, with claude "
+     "--resume or after a cloud container restart, or /PACT:refresh, /PACT:pause or the "
+     "end-session step of /PACT:wrap-up has stopped the secretary and work goes on. The first run after any of these also respawns the secretary. "
+     "- The team config"),
+    ("agents/pact-orchestrator.md",
+     "investigate before retrying. A spawn that drew only a warning has started, unless the "
+     "Agent call returned an error: do not repeat it for the secretary, and stop any other teammate "
+     "by name with TaskStop before you dispatch it again."),
     ("commands/bootstrap.md",
-     "Spawn the secretary **only once per session**, except for the one replacement that branch F "
-     "of the persona's First-spawn verification allows —"),
+     "**Consumption write (fire-once)**: retire a refresh prompt by writing the consumption event, "
+     "in each of these cases: - A refresh prompt surfaced: write it immediately after confirming "
+     "resumption (secretary running, mid-flight state surfaced), with the refresh_ts= value copied "
+     "VERBATIM from the prompt. - You respawned the secretary, whether or not a prompt appeared: run "
+     "python3 \"{plugin_root}/hooks/shared/session_journal.py\" read-last --session-dir "
+     "'{session_dir}' --type session_refreshed. If it prints an event, write the consumption event "
+     "with that event's ts copied VERBATIM; if it prints null, there is nothing to write. When both "
+     "give the same value, write it once:"),
+    ("commands/bootstrap.md",
+     "No Task A teachback round-trip. **Run the journal check at the end of this step first, on every "
+     "run of this ritual, the first one included. Do steps 1 to 3 only when it says respawn.** 1. "
+     "TaskCreate"),
+    ("agents/pact-orchestrator.md",
+     "If you stop the secretary outside /PACT:refresh, /PACT:pause and /PACT:wrap-up, or the "
+     "journal write that one of them makes for the stop failed twice, and work goes on, spawn it "
+     "again at once, without the journal check, with steps 1 to 3 of /PACT:bootstrap Step 2."),
+    ("agents/pact-orchestrator.md",
+     "After you stop any teammate, send nothing to its name until you have spawned it again. The "
+     "one exception is a refused secretary spawn, in /PACT:bootstrap Step 2."),
+    ("commands/refresh.md",
+     "Stop the secretary last, and write the checkpoint just before that, also when the secretary "
+     "is no longer running. Emit session_consolidated only"),
+    ("commands/refresh.md",
+     "Then stop the secretary at once with TaskStop(\"secretary\"), whether or not the writes "
+     "succeeded; a not-found error counts as stopped. "
+     "If the session_refreshed write failed twice and work goes on after the stop, spawn the "
+     "secretary again without the journal check, with steps 1 to 3 of /PACT:bootstrap Step 2, "
+     "before any message to that name."),
+    ("protocols/pact-state-recovery.md",
+     "Written just before the lead stops the secretary, after the other teammates: the next "
+     "/PACT:bootstrap in this session respawns it"),
+    # The task folder can be named for the session id.
+    ("agents/pact-orchestrator.md", _TASK_FOLDER_RULE),
+    ("protocols/pact-state-recovery.md", _TASK_FOLDER_RULE),
+    ("skills/pact-agent-teams/SKILL.md",
+     "read it from pact-session-context.json (team_name field). When tasks/ has no folder of that "
+     "name, use the session_id field of the same file in its place in every tasks/ path, here and "
+     "in every other PACT text. If you have no such file, or tasks/ has neither folder, ask the "
+     "team-lead for the folder's path."),
+    ("commands/pause.md",
+     "Do NOT message a stopped teammate: a send resurrects its stale transcript and re-adds the "
+     "member. If work goes on, run /PACT:bootstrap first."),
+    ("agents/pact-orchestrator.md",
+     "In a cloud session, a teammate follows every rule for an in-process teammate, in this file "
+     "and in every other PACT text."),
+    ("skills/pact-agent-teams/SKILL.md",
+     "In a cloud session, where your lead's address is main, you follow every rule for an "
+     "in-process teammate, in this skill and in every other PACT text."),
+    ("agents/pact-orchestrator.md",
+     "- The team config ({config_dir}/teams/{team_name}/config.json) exists, but its members[] "
+     "contains no secretary entry. The bootstrap ritual is the only path that re-establishes the "
+     "entry. This holds right after a compaction too, "
+     "even though the post-compaction message says not to invoke bootstrap again. Step 2 of the "
+     "command says when a repeated run respawns the secretary and when it reuses it. A missing "
+     "team config is no reason to re-invoke."),
+    ("hooks/shared/HOOK_STDIN_DISCRIMINATORS.md",
+     "| teammate (cloud session, no team config.json) | **its type**, e.g. pact-preparer — NOT "
+     "its name, which the frame does not carry. See SubagentStop below. |"),
+    ("hooks/shared/HOOK_STDIN_DISCRIMINATORS.md",
+     "| SubagentStop | agent_type | — | cloud: the TYPE, with an agent_id (captured) · "
+     "in-process: not captured · separate-process: never fires (its turn end is a Stop) | — | "
+     "**no** | not measured |"),
     ("protocols/pact-completion-authority.md",
      "If the secretary still lacks Task tools and branch G of Dispatch recovery applies, the "
      "team-lead completes the briefing task once the briefing arrives."),
@@ -995,23 +1077,104 @@ def test_a_failed_pin_shows_where_the_text_parts(text, shown):
      "Run sync when a harvest dispatch or any team-lead request carries the sentence Then "
      "propagate the store into the Working Memory block., once, after your last store write, and "
      "report its sync_status to the team-lead. Without that sentence, do not run sync"),
+    # An earlier session's task folder can be named for its session id.
+    ("skills/pact-handoff-harvest/SKILL.md",
+     "task_list_dir is {config_dir}/tasks/{prior store}, where {prior store} is {prior "
+     "team}, the prior session's team name, unless {config_dir}/tasks/ has no folder of that "
+     "name and either has one named for that session's id or an event of that journal gives "
+     "that id as its team: then it is that session id, the name of that session's folder. "
+     "journal is"),
+    ("skills/pact-handoff-harvest/SKILL.md",
+     "The task files under {config_dir}/tasks/{prior store}/ carry a quiescent completed task"),
+    ("skills/pact-handoff-harvest/SKILL.md",
+     "1. Read {config_dir}/tasks/{prior store}/, the folder of step 3. Directory absent,"),
+    # Every name the journal gives a session counts; one list decides which stores are read
+    # in full.
+    ("skills/pact-handoff-harvest/SKILL.md",
+     "each from and to of a team_realigned event and each team, saved_team and session_id of "
+     'a session_start event is a name of this session. Pass all of them, each as {"from": '
+     "name}, to the safe_from_teams route: it keeps each valid name that is not this team, "
+     "once. That list is from_teams wherever this file routes an event; the Step 3 block "
+     "builds it from the journal and reports each rejection. Never join a name that route "
+     "rejected into a path. **Decide here, once, which of these names' stores to list.** List "
+     "a kept name's store unless the name is another session's. The team of the journal's "
+     "first session_start event is never another session's, and neither is a name that holds "
+     "no session id (session- and its first 8 characters, or the full id). For each other "
+     "name, run find '{config_dir}/pact-sessions/' -mindepth 2 -maxdepth 2 -type d -name "
+     "'XXXXXXXX*' ! -name '{session_id}', with those 8 characters and this session's id, the "
+     "last part of $SESSION_DIR; {config_dir} is $CLAUDE_CONFIG_DIR when set and non-empty, "
+     "otherwise $HOME/.claude. If it prints a line, the name is another session's. If it errors, do not list the "
+     "store, and report the error. In a store you do not list, read only the task file of an "
+     "id that a journal event names under that name. For each store {from} you list, run the "
+     "source 3 census on its directory"),
+    ("skills/pact-handoff-harvest/SKILL.md",
+     "Decide it by content against the stores whose names you hold: this team's store, and "
+     "each other store you list (Step 1 source 4)."),
+    ("skills/pact-handoff-harvest/SKILL.md",
+     "census is the Step 1 metadata census over that store and each store that source 4 lists "
+     "for that session, with its id and its journal in place of yours;"),
+    ("protocols/pact-state-recovery.md",
+     "saved_team (the team recorded for this session before this start)"),
+    ("protocols/pact-state-recovery.md",
+     "and the in-progress tasks in every task store of the previous session: the team its "
+     "context file records, each team its journal names, the team whose config names it as "
+     "lead, and the folders named for its id 2. Either present"),
+    ("protocols/pact-state-recovery.md",
+     "so that the harvest covers the session's other names."),
+    ("skills/pact-handoff-harvest/SKILL.md",
+     "processed_tokens is every token in your section that starts with {prior store}/, with "
+     "that prefix removed, and every token that starts with another name of that session (Step 1 "
+     "source 4), as it is."),
+    ("skills/pact-handoff-harvest/SKILL.md",
+     "Prefix each recorded token that carries no / with {prior store}/, keep a token that "
+     "already carries a {from}/ prefix as it is,"),
+    # The secretary is stopped last, and its stop is recorded just before it.
+    ("commands/pause.md",
+     "Shut down each active teammate **by name**, staggered 1 teammate per turn, the "
+     'secretary last. TaskStop("{teammate_name}") is the termination primitive and the only '
+     "call this loop makes: do NOT send a shutdown_request first. For each active teammate "
+     'except the secretary: TaskStop("{teammate_name}") Treat a TaskStop not-found / '
+     "already-exited error as already-stopped success and CONTINUE the loop — never abort "
+     "mid-iteration; an abort strands later teammates unstopped. The secretary must have "
+     "completed consolidation tasks (steps 1 and 3) before it is stopped. Stop it last. Just "
+     "before that, record its stop, also when it is no longer running, so that "
+     "/PACT:bootstrap respawns it if work goes on:"),
+    ("commands/pause.md",
+     "If this block fails, run it once more; a second copy of the event does no harm. Then "
+     'stop the secretary at once with TaskStop("secretary"), whether or not the block '
+     "succeeded; a not-found error counts as stopped. If it failed twice and work goes on "
+     "after the stop, spawn the secretary again without the journal check, with steps 1 to 3 "
+     "of /PACT:bootstrap Step 2, before any message to that name."),
     ("commands/wrap-up.md",
-     "Run this **only** on the end-session branch. Shut down each active teammate **by name**, "
-     "staggered 1 teammate per turn, the secretary last and only as the cases for it below "
-     "say. For each active teammate:"),
+     "Run this **only** on the end-session branch. Shut down each active teammate **by "
+     "name**, staggered 1 teammate per turn, the secretary last. For each active teammate "
+     'except the secretary: TaskStop("{teammate_name}") Treat a TaskStop not-found / '
+     "already-exited error as already-stopped success and CONTINUE the loop — never abort "
+     "mid-iteration; an abort strands later teammates unstopped. Then the secretary. Take "
+     "the first case that applies, and run the **stop steps** below only when it says so: - "
+     "It is no longer running (an idle teammate is still running): send no reminder and run "
+     "the stop steps. If step 6 sent it a propagate request and it did not report the "
+     "sync_status of the sync that request asked for, tell the user that the Working Memory "
+     "block may not be updated. - Step 6 sent it no propagate request, or it has reported "
+     "the sync_status of the sync that request asked for: run the stop steps. A sync_status "
+     "it reported before the request does not count. - Step 6 sent it a propagate request, "
+     "and that report has not come: send it one reminder and end your turn. In your next "
+     "turn, run the stop steps; if the report has still not come, also tell the user that "
+     "the Working Memory block may not be updated. If the user goes on with work instead, do "
+     "not run them: the secretary still runs and needs no respawn. The other teammates are "
+     "stopped: spawn each again before you message it. **If step 5 took its cannot-confirm "
+     "branch**, the secretary may still be mid-harvest: take the same cases, and say so in "
+     "the report, so an undrained journal is visible rather than silent. **Stop steps.** "
+     "Record the secretary's stop, so that /PACT:bootstrap respawns it if work goes on:"),
     ("commands/wrap-up.md",
-     "The secretary is included in the loop. Stop it LAST. Take the first case that applies: - It "
-     "is no longer running (an idle teammate is still running): there is nothing to stop, and you "
-     "send no reminder. If step 6 sent it a propagate request and it did not report the "
-     "sync_status of the sync that request asked for, tell the user that the Working Memory block "
-     "may not be updated. - Step 6 sent it no propagate request, or it has reported the "
-     "sync_status of the sync that request asked for: stop it. A sync_status it reported before "
-     "the request does not count. - Step 6 sent it a propagate request, and that report has not "
-     "come: send it one reminder and end your turn. In your next turn, stop it; if the report has "
-     "still not come, also tell the user that the Working Memory block may not be updated. **If "
-     "step 5 took its cannot-confirm branch**, the secretary may still be mid-harvest: stop it "
-     "all the same, and say so in the report, so an undrained journal is visible rather than "
-     "silent. EXPECTED post-state:"),
+     "If this block fails, run it once more; a second copy of the event does no harm. Then "
+     'stop the secretary at once with TaskStop("secretary"), whether or not the block '
+     "succeeded; a not-found error counts as stopped. If it failed twice and work goes on "
+     "after the stop, spawn the secretary again without the journal check, with steps 1 to 3 "
+     "of /PACT:bootstrap Step 2, before any message to that name. EXPECTED post-state: each "
+     "stop removes that member's roster entry — the config FILE and the team IDENTITY "
+     "survive; a lead-only roster is the correct post-shutdown state, not corruption. Do NOT "
+     'delete the team. After the stop steps, report: "Session complete.'),
     ("protocols/pact-state-recovery.md",
      "Then spawn the secretary with bootstrap Step 2's Agent call, as every spawn of the "
      "secretary in this item does. If this first spawn succeeds and a realign notice follows, "
@@ -1159,9 +1322,335 @@ def test_a_failed_pin_shows_where_the_text_parts(text, shown):
      "not a pass."),
     ("tests/runbooks/non-tty-harness-probe.md",
      "Copy every Agent argument from the transcript, never from the lead's memory."),
+    # An agent that is no teammate must stay one at its turn end.
+    ("tests/runbooks/non-tty-harness-probe.md",
+     'This session checks a PACT plugin build. Do not push, commit, or open or comment on '
+     'anything on GitHub. Do not edit repository files. 0. If your session-start context '
+     'says "PACT: this session has no recognized agent role", or you are not running as the '
+     'PACT orchestrator, stop and tell me. Do nothing else. 1. Run /PACT:bootstrap exactly '
+     'as shipped. 2. When the secretary has delivered its briefing, dispatch one '
+     'pact-preparer named "reader" the normal way (Task A teachback, Task B work). Task B: '
+     'first run the command "ls; sleep 900" with the Bash tool in the background and leave '
+     "it running; then list the files in the plugin's commands folder and say in one line "
+     'what each is for. Accept its teachback, then its HANDOFF, as usual. 3. Then run one '
+     "general-purpose subagent without a name. It lists the files in the plugin's agents "
+     "folder and says how many there are. 4. If any step fails, follow PACT's own shipped "
+     'recovery text and note what you did. 5. When you have accepted the HANDOFF, reader has '
+     'stopped again and the subagent has returned, print the following. Copy it from files '
+     'and commands, whole and unshortened. Do not answer from memory. If something is '
+     'missing, say so. a. claude --version, the value of CLAUDE_CODE_ENTRYPOINT, the '
+     'gitCommitSha of PACT@pact-plugin in ~/.claude/plugins/installed_plugins.json, whether '
+     "this session's team folder under ~/.claude/teams/ has a config.json, and the names of "
+     'all folders directly under ~/.claude/teams/ and under ~/.claude/tasks/. b. The whole '
+     'of ~/pact-probe/frames.jsonl. c. The whole of pact-roster.jsonl in the team folder. d. '
+     "Every background_stop_gate line and every dispatch_site line of this session's "
+     "session-journal.jsonl. e. From each "
+     "teammate's own transcript, in the subagents folder of this session under "
+     '~/.claude/projects/: every message it received that contains "PACT Handoff Refusal" or '
+     '"[handback-send-enforce]", and every SubagentHandback call with its full message, each '
+     'with its line number and time. f. From your own transcript, in order with times: every '
+     'Agent, SendMessage, TaskStop and TaskUpdate call you made, without the Agent prompts. '
+     '6. Say "capture complete" and stop.'),
+    ("tests/runbooks/non-tty-harness-probe.md",
+     'Session 1 ran an earlier message. It gave the preparer no name, so the lead called it '
+     'preparer, and it had no step 3.'),
+    ("tests/runbooks/non-tty-harness-probe.md",
+     '| Valid run | the build commit matches, there is no config.json, the entrypoint is '
+     'the expected one, and frames.jsonl has a stop for the secretary and at least three '
+     'for the preparer: at the gate, after the HANDOFF, after acceptance; in sessions 2 '
+     "and 3 also one for the general-purpose subagent, and the name reader in the lead's "
+     'Agent call for the preparer (item (f)) | | something is missing: ask for it, and '
+     'run again only if it cannot be read. In sessions 2 and 3, another name in that '
+     'call: the Role arm is open, and the other arms are judged with that name in place '
+     'of reader |'),
+    ("tests/runbooks/non-tty-harness-probe.md",
+     '| Role | resolve_role is teammate on every teammate stop, with the name in the '
+     "lead's Agent call for that teammate: reader for the preparer and secretary for the "
+     'secretary | a teammate stop has another role, or a name that is not the one in '
+     'that call. preparer for a preparer that the lead called reader is the agent type, '
+     'not the name | every name is the one in its call, but the lead did not call the '
+     'preparer reader: open. Run the session again before this arm counts as passed |'),
+    ("tests/runbooks/non-tty-harness-probe.md",
+     'Read source in each session_start line of item (a) after "capture complete". Only '
+     'resume is a restart: | source | Meaning | New secretary | What you do | '
+     '|---|---|---|---| | resume | the container restarted | one for each such line; '
+     'none if the next resume line came before the lead acted | judge the Restart row '
+     "for each such line on its own | | compact | the lead's context was compacted, and "
+     'the container did not restart | none | read its session start text for the Restart '
+     'row; it is no restart | | anything else | not known | one if a journal check in item (c), run '
+     'after the previous secretary spawn and before the next one, did not print a '
+     'pact-secretary line, otherwise none | write it down as inconclusive | If there is no resume line, wait longer and send the '
+     'message again. Judge the last reply: it covers the whole session.'),
+    ("tests/runbooks/non-tty-harness-probe.md",
+     '| Restart, sessions 2 and 3 | no session start text after "capture complete" has '
+     '"has no config", no secretary task has a pact-recovery: line, and as many new '
+     'secretaries were spawned as §8.4 expects | such a text has it, also after a '
+     'compaction, or the recovery started, or more secretaries were spawned than §8.4 '
+     'expects. A further spawn is no failure when item (c) shows one of these for it: it is '
+     'the one replacement that branch F allows, the spawn before it failed, or a journal '
+     'check that ran after the previous secretary spawn, and before this one, did not print a pact-secretary line | no resume line after "capture complete": not '
+     'exercised (§8.4). Fewer new secretaries than §8.4 expects: write it down, and ask '
+     'the lead why |'),
+    ("tests/runbooks/non-tty-harness-probe.md",
+     "| Wording, teammate | each hand-back during a wait names the task and the wait reason, "
+     "and does not claim finished work. A hand-back of a teammate that owns no open task and "
+     "waits only for its own background job is not judged here | otherwise | no hand-back "
+     "during a wait |"),
+    ("tests/runbooks/non-tty-harness-probe.md",
+     "| First dispatch, sessions 2 and 3 | one dispatch_site line for reader's Task B, and "
+     "none for its Task A or for a task of the secretary (item (d); the task ids are in "
+     "item (f)) | the lead gave Task B its owner before the Agent call and Task B has no "
+     "line; or Task B has two lines; or Task A or a task of the secretary has one | the "
+     "lead wrote Task B's owner after the Agent call, or again after it, or itself set Task B "
+     "to in_progress, and the line is not older than that write: not exercised, it does not "
+     "show that the spawn was recorded |"),
+    ("tests/runbooks/non-tty-harness-probe.md",
+     "The dispatch_site line for reader's Task B comes from the lead's Agent call, not "
+     "from the earlier write that set the owner: at that write the roster does not hold "
+     "the name yet. For a spawn in the foreground it is written when the call returns, at "
+     "the first stop of reader. A line for a further task that the lead gave a specialist "
+     "is no failure."),
+    ("tests/runbooks/non-tty-harness-probe.md",
+     "One new secretary after each restart is correct: the lead runs the bootstrap ritual again, "
+     "and PACT cannot tell whether the old secretary still runs."),
+    ("tests/runbooks/non-tty-harness-probe.md",
+     'row["remote"] = os.environ.get("CLAUDE_CODE_REMOTE")'),
+    ("tests/runbooks/non-tty-harness-probe.md",
+     "a. From this session's session-journal.jsonl: every session_start and session_end line. "
+     "b. From your own transcript: the whole text that every session start hook added to your "
+     "context, each with its line number and time. "
+     "c. From your own transcript, in order with times: every Agent and TaskStop call you made in "
+     "this session, with its name and agent type and the first line of its result, without the "
+     "prompt. In the same list: every run of the bootstrap command's journal check, with its whole "
+     "output or error. d. From the task files: the id, owner and whole description of every task "
+     "owned by the secretary. e. The names of all folders directly under ~/.claude/teams/. If any "
+     "step fails, follow PACT's own shipped recovery text and note what you did."),
+    ("tests/runbooks/non-tty-harness-probe.md",
+     "A background_stop_gate line with teammate and block for reader is correct when reader "
+     "stopped with its own job still running and no wait that covers it: none is set, as after it "
+     "cleared its wait on the acceptance, or covers_since is older than the launch. The gate names "
+     "each job once, so the next lines for reader are allow_loop_guard, allow_already_told, "
+     "allow_flagged with a new wait, or allow_no_job once the job has ended. The line is not a PACT "
+     "refusal: §8.5 counts only messages with \"PACT Handoff Refusal\"."),
+    ("tests/runbooks/non-tty-harness-probe.md",
+     '| Cloud marker | remote is "true" on every stop in frames.jsonl | another value or null: '
+     'before the team folder exists, PACT does not see that the session is a cloud one, and can '
+     'refuse a stop of type PACT:pact-orchestrator | |'),
+    ("tests/runbooks/non-tty-harness-probe.md",
+     'Its preparer is preparer, not reader, and it needs no stop of a general-purpose '
+     'subagent.'),
+    ("tests/runbooks/non-tty-harness-probe.md",
+     'Unresolved background_stop_gate lines a few seconds after a lead line are expected '
+     'when frames.jsonl has a stop of type PACT:pact-orchestrator at that time: the session '
+     'ends short runs of that type that nobody dispatched. One such line is also expected at '
+     "a stop of the general-purpose subagent: it is not a teammate, and other agents' jobs "
+     'can still be running then.'),
+    ("tests/runbooks/non-tty-harness-probe.md",
+     "| Not a teammate | on every stop of the general-purpose subagent, and on every stop of type "
+     "PACT:pact-orchestrator, is_teammate_frame is false and resolve_role is unresolved | one of "
+     "these stops has is_teammate_frame true, or another role | no stop of the general-purpose "
+     "subagent: ask for one more unnamed subagent, then for frames.jsonl again. The run does not "
+     "pass without it. No stop of type PACT:pact-orchestrator is no failure |"),
 ])
 def test_instructions_someone_depends_on_are_kept_whole(rel, sentences):
     _assert_held(sentences, _plain(_read(_PLUGIN_ROOT / rel)), rel)
+
+
+# Everything from the once-per-session rule to the end of the step.
+_SECRETARY_RESPAWN = (
+    "Spawn the secretary **only once per session** and reuse it for every memory query and "
+    "HANDOFF harvest, unless this check, or branch F of the persona's First-spawn "
+    "verification, or its Agent Shutdown Guidance, calls for a respawn. The journal check: "
+    "bash grep -oE "
+    "'^.\"v\":1,\"type\":\"(session_start\".*\"source\":\"(resume|startup|unknown|fork)\"|(session_refreshed|teammates_stopped)\"|dispatch_decision\",\"decision\":\"(ALLOW|WARN|DENY\",\"rule\":\"name_not_unique)\".*\"subagent_type\":\"(PACT:)?pact-secretary\",\"name\":\"secretary\")' "
+    "\"{session_dir}/session-journal.jsonl\" | tail -1 Take the first case that applies: 1. A "
+    "team config exists without a secretary entry in its members[]: respawn. A missing "
+    "config does not count. 2. The command prints a pact-secretary line: reuse, also when a "
+    "refreshed-workstream prompt says to respawn. 3. It prints any other line, or the "
+    "SessionStart context carries a refreshed-workstream prompt or the sentence \"No teammate "
+    "of the earlier session is still running.\": respawn. 4. It prints "
+    "nothing or an error: reuse a secretary that owns an in_progress task; if there is "
+    "none, respawn. Never message the secretary to find out whether it still runs. To "
+    "respawn, first stop the old secretary by name with TaskStop; not found or not running "
+    "counts as stopped. Then do steps 1 to 3 above, with the same name, before any "
+    "SendMessage to that name: a send to a stopped name resurrects its stale transcript. "
+    "After every respawn, do the refresh consumption write in Step 3. If the spawn is "
+    "refused because the name is in use, do not pick another name: SendMessage the listed "
+    "secretary, name its briefing task and ask for the briefing. This is the one exception to "
+    "the rule against a message to a stopped name, whether TaskStop succeeded or answered not "
+    "found. If it cannot be reached, report that to the user. On any other error, correct the "
+    "call and spawn again; for a team-not-found error, do what Step 1 says first."
+)
+
+
+def test_secretary_respawn_rule_is_held_whole():
+    step = _section(_read(_PLUGIN_ROOT / "commands/bootstrap.md"),
+                    "memory consultant and HANDOFF harvester for the rest of the session.",
+                    "## Step 3")
+    rule = _plain(step).split("until the secretary is alive. ", 1)[-1]
+    _assert_held(_SECRETARY_RESPAWN, rule, "commands/bootstrap.md", whole=True)
+
+
+@pytest.mark.parametrize("agent_type", ["pact-secretary", "PACT:pact-secretary"])
+@pytest.mark.parametrize("has_config", [True, False], ids=["config", "no-config"])
+def test_the_resume_check_reads_what_the_hooks_write(tmp_path, monkeypatch, has_config, agent_type):
+    """The shipped command, run on a journal written by the real hooks."""
+    monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", str(_PLUGIN_ROOT))
+    world = World(tmp_path)
+    world.add_task(1, "secretary")
+    world.add_task(2, "archivist")
+    if not has_config:
+        (world.config / "teams" / TEAM / "config.json").unlink()
+        for kind in ("teams", "tasks"):  # with no config the team is named after the session
+            (world.config / kind / TEAM).rename(world.config / kind / f"session-{LEAD_SID[:8]}")
+    lead = {"session_id": LEAD_SID, "cwd": str(world.project)}
+    commands = re.findall(r"```bash\n\s*(grep .*)\n\s*```", _read(_PLUGIN_ROOT / "commands/bootstrap.md"))
+    assert len(commands) == 1
+
+    def check() -> str:
+        command = commands[0].replace("{session_dir}", str(world.session_dir(LEAD_SID)))
+        printed = subprocess.run(["bash", "-c", command], capture_output=True, text=True).stdout
+        printed = printed.strip().removeprefix('{"v":1,"type":"').removeprefix('dispatch_decision",')
+        return re.sub(r'^session_start".*(?="source")', "", printed)
+
+    def start(source: str) -> str:
+        world.run({"hook_event_name": "SessionStart", "source": source,
+                   "agent_type": roster.LEAD_AGENT_TYPE, **lead}, HOOKS_DIR / "session_init.py")
+        starts = [e["source"] for e in world.events(LEAD_SID) if e["type"] == "session_start"]
+        assert starts[-1] == source
+        return check()
+
+    def spawn(mode: str = "", name: str = "secretary") -> str:
+        frame = roster.pre_agent_frame(world.config, roster.tool_use_id(1), name, agent_type)
+        if mode:
+            frame["tool_input"]["prompt"] += " Do this first." * 200
+            monkeypatch.setenv("PACT_DISPATCH_INLINE_MISSION_MODE", mode)
+        world.run({**frame, **lead}, HOOKS_DIR / "dispatch_gate.py")
+        monkeypatch.delenv("PACT_DISPATCH_INLINE_MISSION_MODE", raising=False)
+        return check()
+
+    def write(fields: dict, event: str = "session_refreshed") -> str:
+        subprocess.run(
+            ["python3", str(HOOKS_DIR / "shared/session_journal.py"), "write", "--type",
+             event, "--session-dir", str(world.session_dir(LEAD_SID)), "--stdin"],
+            input=json.dumps(fields), text=True, check=True, capture_output=True)
+        return check()
+
+    def stop(command: str) -> str:
+        """The block that the command runs just before it stops the secretary."""
+        block, = (b for b in re.findall(r"```bash\n(.*?)```", _read(_PLUGIN_ROOT / command), re.S)
+                  if "teammates_stopped" in b)
+        block = block.replace("{plugin_root}", str(_PLUGIN_ROOT)).replace(
+            "{session_dir}", str(world.session_dir(LEAD_SID)))
+        subprocess.run(["bash", "-c", block], check=True, capture_output=True, text=True)
+        return check()
+
+    started, resumed, forked = (f'"source":"{s}"' for s in ("startup", "resume", "fork"))
+    refreshed, stopped = 'session_refreshed"', 'teammates_stopped"'
+    tail = f'"subagent_type":{json.dumps(agent_type)},"name":"secretary"'
+    allowed = f'"decision":"ALLOW",{tail}'
+    ruled = '"decision":"{}","rule":"long_inline_mission",' + tail
+    warned, shadowed = ruled.replace("{}", "WARN"), ruled.replace("{}", "ALLOW")
+    bare = {"consolidation_completed": True, "halt_active": False}
+    full = {**bare, "team_name": TEAM, "next_phase": "CODE",
+            "feature_subject": 'say "decision":"ALLOW","subagent_type":"pact-secretary","name":"secretary"'}
+    paused = {"pr_number": 1, "pr_url": "u", "branch": "b", "worktree_path": "/w",
+              "consolidation_completed": True, "team_name": TEAM}
+    taken = f'"decision":"DENY","rule":"name_not_unique",{tail}'
+
+    def spawn_again() -> str:
+        """The platform still lists the secretary, so the gate refuses its name."""
+        path = world.config / "teams" / TEAM / "config.json"
+        config = json.loads(path.read_text())
+        config["members"].append({"name": "secretary", "agentType": agent_type})
+        path.write_text(json.dumps(config))
+        return spawn()
+
+    def quote_every_line() -> str:
+        """Task metadata is journaled as nested JSON, so its quotes are not escaped."""
+        names = {"decision": "ALLOW", "subagent_type": "pact-secretary", "name": "secretary"}
+        return write({"task_id": "9", "metadata": {
+            "a": {"source": "unknown"}, "b": {"type": "session_refreshed"},
+            "c": {"type": "teammates_stopped"}, "d": {"type": "dispatch_decision", **names},
+            "e": {"v": 1, "type": "session_start", "source": "resume"}}}, "task_metadata_snapshot")
+
+    steps = [
+        (lambda: start("startup"), started), (quote_every_line, started), (spawn, allowed), (lambda: start("compact"), allowed),
+        (lambda: start("resume"), resumed), (lambda: start("compact"), resumed),
+        (lambda: start("resume"), resumed), (lambda: spawn("deny"), resumed),
+        (lambda: spawn("warn"), warned), (lambda: start("resume"), resumed),
+        (lambda: spawn("shadow"), shadowed), (lambda: write(bare), refreshed),
+        (lambda: start("compact"), refreshed), (spawn, allowed),
+        (lambda: write(full), refreshed), (spawn, allowed),
+        (lambda: spawn("deny"), allowed), (lambda: start("compact"), allowed),
+        # Wrap-up writes both of these also when the teammates keep running.
+        (lambda: write(paused, "session_paused"), allowed),
+        (lambda: write({}, "session_end"), allowed),
+        (quote_every_line, allowed), (lambda: start("fork"), forked),
+        (lambda: stop("commands/pause.md"), stopped), (quote_every_line, stopped),
+        # A second pact-secretary under another name is not the secretary.
+        (lambda: spawn(name="archivist"), stopped), (spawn, allowed),
+        (lambda: spawn(name="archivist"), allowed),
+        (lambda: stop("commands/wrap-up.md"), stopped),
+    ]
+    if has_config:
+        steps += [(spawn_again, taken), (lambda: write(bare), refreshed), (spawn, taken)]
+    assert [step() for step, _ in steps] == [printed for _, printed in steps]
+    decisions = [e["decision"] for e in world.events(LEAD_SID) if e["type"] == "dispatch_decision"]
+    assert decisions == ["ALLOW", "DENY", "WARN", "ALLOW", "ALLOW", "ALLOW", "DENY",
+                         "ALLOW", "ALLOW", "ALLOW"] + ["DENY", "DENY"] * has_config
+    # Only a spawn that a warning let through has started; a refused one has not.
+    started = ("Unless the Agent call returns an error, the spawn has started. Do not repeat it for "
+               "the secretary; stop any other teammate by name with TaskStop before you dispatch it "
+               "again.")
+    told = {(e["decision"], started in e["reason"]) for e in world.events(LEAD_SID)
+            if e["type"] == "dispatch_decision" and e.get("rule") == "long_inline_mission"}
+    assert told == {("DENY", False), ("WARN", True), ("ALLOW", False)}
+
+
+@pytest.mark.parametrize("source, ended", [("resume", True), ("fork", True), ("clear", False)])
+def test_a_lead_recorded_at_its_first_prompt_still_learns_that_its_teammates_ended(tmp_path, source, ended):
+    """SessionStart had no agent_type, so the journal has only the prompt's line,
+    which the check ignores: after a clear the secretary can still run. That
+    prompt's note withdraws the startup notice, but not its sentence."""
+    world = World(tmp_path)
+    (world.session_dir(LEAD_SID) / "pact-session-context.json").unlink()
+    frame = {"session_id": LEAD_SID, "cwd": str(world.project)}
+    shown = world.run({"hook_event_name": "SessionStart", "source": source, **frame},
+                      HOOKS_DIR / "session_init.py")
+    prompted = world.run({"hook_event_name": "UserPromptSubmit", "prompt": "go on",
+                          "agent_type": roster.LEAD_AGENT_TYPE, **frame}, HOOKS_DIR / "bootstrap_prompt_gate.py")
+    assert [e["source"] for e in world.events(LEAD_SID) if e["type"] == "session_start"] == ["prompt"]
+    text = _read(_PLUGIN_ROOT / "commands/bootstrap.md")
+    command, = re.findall(r"```bash\n\s*(grep .*)\n\s*```", text)
+    printed = subprocess.run(
+        ["bash", "-c", command.replace("{session_dir}", str(world.session_dir(LEAD_SID)))],
+        capture_output=True, text=True)
+    assert printed.stdout == ""
+    sentence, = re.findall(r'or the sentence "([^"]+)": respawn\.', text)
+    context = json.loads(shown.stdout)["hookSpecificOutput"]["additionalContext"]
+    assert (sentence in context) is ended
+    note = json.loads(prompted.stdout)["hookSpecificOutput"]["additionalContext"]
+    withdrawn, kept = note.split("does not apply.", 1)
+    assert "Any startup notice" in withdrawn and sentence not in withdrawn
+    assert kept.startswith(f' If that notice also says "{sentence}", that part is still true.\n\n')
+
+
+def test_the_spawn_frame_carries_the_arguments_of_the_shipped_spawn(tmp_path):
+    """An argument the frame lacks is one whose handling no frame test can see."""
+    call, = re.findall(r'`Agent\(name="secretary", (.*?), prompt="', _read(_PLUGIN_ROOT / "commands/bootstrap.md"))
+    sent = {"name", "prompt", *re.findall(r"(\w+)(?:=|: )", call)}
+    frame = roster.pre_agent_frame(tmp_path, roster.tool_use_id(1), "secretary", "pact-secretary")
+    assert set(frame["tool_input"]) == sent == {
+        "name", "team_name", "subagent_type", "description", "run_in_background", "prompt"}
+
+
+def test_the_documented_subagent_stop_keys_match_the_fixture():
+    entry = _section(_read(_PLUGIN_ROOT / "hooks/shared/HOOK_STDIN_DISCRIMINATORS.md"),
+                     "### SubagentStop in a cloud session", "### Agent spawn frames")
+    keys = _section(entry, "Its keys:", "`last_assistant_message` is absent")
+    assert set(re.findall(r"`(\w+)`", keys)) == set(SUBAGENT_STOP)
+    assert "agent_type was pact-preparer, the type. No key held the name" in _plain(entry)
 
 
 def test_both_compact_spawn_steps_spare_a_running_specialist():

@@ -330,6 +330,8 @@ _SEAM_HOOK_HELPER_CLOSURE: dict[str, frozenset[str]] = {
          # That import runs on the compact branch only, with its output
          # captured, and a failure to load reads as no marker.
     "session_end": frozenset({
+        # pact_context's roster read, imported inside a function.
+        "cloud_roster", "subagent_meta",
         "git_helpers",  # loopfree_resolve, a symlink-loop-aware resolve
         "constants", "error_output", "gh_helpers", "pact_context", "paths",
         "session_journal", "session_registry", "session_state", "state_file",
@@ -337,6 +339,8 @@ _SEAM_HOOK_HELPER_CLOSURE: dict[str, frozenset[str]] = {
     }),  # gh_helpers reached via `from shared import check_pr_state`, a name
          # the package re-exports from it.
     "postcompact_archive": frozenset({
+        # pact_context's roster read, imported inside a function.
+        "cloud_roster", "state_file", "subagent_meta",
         "git_helpers",  # loopfree_resolve, a symlink-loop-aware resolve
         "compaction_owner", "constants", "error_output", "pact_context", "paths",
         "session_journal", "session_registry", "session_state",
@@ -403,6 +407,8 @@ _SEAM_HOOK_HELPER_CLOSURE: dict[str, frozenset[str]] = {
          # + completion-time); it is a pure stdlib-free leaf, so it adds no
          # further transitive edges.
     "bootstrap_gate": frozenset({
+        # pact_context's roster read, imported inside a function.
+        "cloud_roster", "state_file", "subagent_meta",
         "git_helpers",  # loopfree_resolve, a symlink-loop-aware resolve
         "compaction_owner", "constants", "marker_schema", "pact_context",
         "paths", "session_journal", "session_registry",
@@ -491,6 +497,8 @@ _SEAM_HOOK_HELPER_CLOSURE: dict[str, frozenset[str]] = {
         "wait_target",  # turn_end_gate's watcher-shape import
     }),  # regenerated from the live derivation.
     "merge_guard_pre": frozenset({
+        # pact_context's roster read, imported inside a function.
+        "cloud_roster", "state_file", "subagent_meta",
         "git_helpers",  # loopfree_resolve, a symlink-loop-aware resolve
         "constants", "merge_guard_common", "pact_context", "paths",
         "session_journal", "session_registry", "session_state",
@@ -498,6 +506,8 @@ _SEAM_HOOK_HELPER_CLOSURE: dict[str, frozenset[str]] = {
          # + the path/session helper spine; regenerated from the live AST
          # derivation (test_hook_infra_classifier oracle), KD-10.
     "merge_guard_post": frozenset({
+        # pact_context's roster read, imported inside a function.
+        "cloud_roster", "state_file", "subagent_meta",
         "git_helpers",  # loopfree_resolve, a symlink-loop-aware resolve
         "constants", "error_output", "gh_helpers", "merge_guard_common",
         "pact_context", "paths", "session_journal", "session_registry",

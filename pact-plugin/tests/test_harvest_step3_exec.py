@@ -89,10 +89,11 @@ class Run:
         ns.update(
             Path=Path, datetime=datetime, timezone=timezone,
             task_list_dir=f"/cfg/tasks/{this}" if this else "",
-            realign_events=[{"type": "team_realigned", "from": t} for t in realign],
-            journal=list(journal),
+            journal=[*({"type": "team_realigned", "from": t} for t in realign), *journal],
             tasklist_ids=list(tasklist),
-            census={team: set(ids) for team, ids in (census or {}).items()},
+            # Step 1 gives every store it lists a key, also when it admits no id.
+            census={team: set((census or {}).get(team, ()))
+                    for team in (this, *realign, *(census or {}))},
             processed_tokens=set(processed),
             forced_ids=set(forced),
             report=self._report,
@@ -139,6 +140,119 @@ def test_this_team_event_is_processed_with_this_stores_metadata():
     assert handoff == H
     assert metadata == stores[THIS]["7"]["metadata"]
     assert run.count("identity mismatch") == 0
+
+
+# 1b -- mutant: this_team is the team's name where the folder has another
+@pytest.mark.parametrize("drained", [False, True], ids=["files", "journal-only"])
+def test_a_folder_named_for_the_session_id_is_this_section(drained):
+    """The hooks write the folder's name into `team`. The harvest of the own
+    session and the recovery of an earlier one give the block that folder; a
+    recovery keeps the folder's name in the ledger, and a later pass finds it."""
+    folder, team = "8a1f0c2e-0000-4000-8000-000000000001", "session-8a1f0c2e"
+    journal = [created("7", folder), ev("7", folder)]
+    stores = {} if drained else {folder: {"7": task(sib="a"), "8": task(_handoff("quiet"))}}
+    census = {} if drained else {folder: {"7", "8"}}
+
+    lost = Run(journal, stores, this=team, realign=())
+    assert (lost.processed, lost.recorded) == ([], [])
+    assert lost.count(f"journal event names team {folder}") == 1
+
+    run = Run(journal, stores, this=folder, realign=(), census=census)
+    assert run.sections() == [None] * (1 if drained else 2)
+    assert run.count("identity mismatch") == 0
+
+    line = "Processed task IDs: " + ", ".join(sorted(_ledger(run, folder)))
+    known = _known(handoff_merge.parse_ledger_tokens(line), folder)
+    # The files can be gone by the later pass: a token names content, not a folder.
+    for later in (stores, {}):
+        assert Run(journal, later, this=folder, realign=(), census=census if later else {},
+                   processed=known).processed == []
+
+
+_MIDDLE, _SID = "session-mid", "8a1f0c2e-0000-4000-8000-000000000001"
+
+
+# 1c -- mutants: one of the name fields is dropped; the other names are censused
+@pytest.mark.parametrize("naming, name", [
+    ({"type": "team_realigned", "from": FROM, "to": _MIDDLE}, _MIDDLE),
+    ({"type": "team_realigned", "from": _MIDDLE, "to": THIS}, _MIDDLE),
+    ({"type": "session_start", "team": _MIDDLE}, _MIDDLE),
+    ({"type": "session_start", "team": THIS, "saved_team": _MIDDLE}, _MIDDLE),
+    ({"type": "session_start", "team": THIS, "session_id": _SID}, _SID),
+], ids=["to", "from", "team", "saved_team", "session_id"])
+@pytest.mark.parametrize("drained", [False, True], ids=["files", "journal-only"])
+def test_every_name_the_journal_gives_the_session_is_its_own(naming, name, drained):
+    """A resume can leave a team that no `from` names. Its events are the
+    session's; its folder can be another live session's, so only the file of a
+    task that such an event names is read, never what else is there."""
+    stores = {} if drained else {name: {"5": task(sib="a"), "6": task(_handoff("not ours"))}}
+    journal = [naming, ev("5", name), ev("7", THIS), ev("9", OTHER)]
+    run = Run(journal, stores, realign=())
+    assert sorted(run.sections(), key=str) == [None, f"team={name}"]
+    assert run.recorded == [f"{name}/5#{key(H)}", f"7#{key(H)}"]
+    assert [m and m.get("sib") for s, _, m in run.processed if s] == [None if drained else "a"]
+    assert (name, "6") not in run.reads
+    assert run.count(f"journal event names team {OTHER}") == 1
+    ledger = "Processed task IDs: " + ", ".join(run.recorded)
+    again = Run(journal, {}, realign=(), processed=handoff_merge.parse_ledger_tokens(ledger))
+    assert again.processed == []
+
+
+# 1d -- mutant: an identity that differs is united with the other session's file
+def test_another_sessions_file_of_the_same_number_is_not_united():
+    stores = {_MIDDLE: {"5": task(_handoff("not ours"), owner="other", sib="x")}}
+    run = Run([{"type": "session_start", "team": _MIDDLE}, ev("5", _MIDDLE)], stores, realign=())
+    assert [(h, m) for _, h, m in run.processed] == [(H, None)]
+
+
+# 1e -- mutant: an old event is compared with a store that Step 1 did not list
+@pytest.mark.parametrize("naming", [
+    {"type": "session_start", "team": _MIDDLE},
+    {"type": "team_realigned", "from": _MIDDLE, "to": THIS},
+], ids=["start", "from"])
+@pytest.mark.parametrize("listed", [False, True])
+def test_an_old_format_event_is_compared_with_the_listed_stores_only(naming, listed):
+    run = Run([naming, ev("5")], {_MIDDLE: {"5": task()}}, realign=(),
+              census={_MIDDLE: ()} if listed else {})
+    assert run.sections() == [f"team={_MIDDLE}" if listed else None]
+    assert ((_MIDDLE, "5") in run.reads) == listed
+
+
+def _ledger(run, store):
+    """The ledger tokens a recovery of `store` adds, by step 4 of the skill."""
+    return {t if "/" in t else f"{store}/{t}" for t in run.recorded}
+
+
+def _known(ledger, store):
+    """The `processed_tokens` of a recovery of `store`, by step 3 of the skill."""
+    return {t.removeprefix(f"{store}/") for t in ledger}
+
+
+# 1f -- mutant: the recovery records this store's tokens under the team's name
+@pytest.mark.parametrize("first, later", [(_SID, _SID), ("session-8a1f0c2e", _SID)],
+                         ids=["id-folder", "both-folders-then-none"])
+def test_a_recovery_of_a_session_with_both_names_takes_each_handoff_once(first, later):
+    team = "session-8a1f0c2e"
+    journal = [{"type": "session_start", "team": team, "session_id": _SID},
+               ev("5", team, handoff=_handoff("a")), ev("5", _SID, handoff=_handoff("b"))]
+    run = Run(journal, {}, this=first, realign=())
+    assert sorted(h["produced"] for _, h, _ in run.processed) == ["a", "b"]
+    known = _known(_ledger(run, first), later)
+    assert Run(journal, {}, this=later, realign=(), processed=known).processed == []
+
+
+# 1g -- mutant: the recovery takes the prefix off every name's tokens
+def test_a_recovered_task_of_another_store_does_not_hide_this_stores_same_numbered_task():
+    """Task 5 of each store has the same HANDOFF; an earlier recovery could not
+    read this store, so the ledger holds only the other store's task."""
+    ledger = _ledger(Run([ev("5", FROM)], {FROM: {"5": task()}}), THIS)
+    assert ledger == {f"{FROM}/5#{key(H)}"}
+    stores = {THIS: {"5": task(owner="other", sib="T")}, FROM: {"5": task()}}
+    census = {THIS: ["5"], FROM: ["5"]}
+    run = Run([ev("5", FROM)], stores, census=census, processed=_known(ledger, THIS))
+    assert [(s, m["sib"]) for s, _, m in run.processed] == [(None, "T")]
+    ledger |= _ledger(run, THIS)
+    assert Run([ev("5", FROM)], stores, census=census, processed=_known(ledger, THIS)).processed == []
 
 
 # 2 -- mutant: the from section reads THIS team's store

@@ -2,18 +2,20 @@
 """
 Location: pact-plugin/hooks/validate_handoff.py
 Summary: SubagentStop hook. Validates the prose HANDOFF of Agent-tool PACT
-         subagents, and refuses an in-process teammate's turn end over its
-         unacknowledged background work (shared/turn_end_gate.py).
+         subagents, and refuses an in-process or cloud teammate's turn end over
+         its unacknowledged background work (shared/turn_end_gate.py).
 Used by: Claude Code hooks.json, as the only SubagentStop hook, so each
          subagent turn end gets one decision.
 
 Validated population: Agent-tool subagents whose agent_type carries a PACT
 prefix must complete with proper handoff information (produced, decisions,
-next steps) in their transcript text. In-process Agent Teams teammates are
-excluded from that check on purpose: a teammate's HANDOFF is its task
-metadata, which the task gates validate, and its turn ends are ordinary
+next steps) in their transcript text. Agent Teams teammates, in-process or
+cloud, are excluded from that check on purpose: a teammate's HANDOFF is its
+task metadata, which the task gates validate, and its turn ends are ordinary
 idles, so a prose check would refuse every idle. Teammates get only the
-background-work check.
+background-work check. In a cloud session the session agent's own type is
+excluded too: SubagentStop frames of that type, for runs nobody dispatched,
+were seen there.
 
 Note: Task protocol compliance (status, metadata) is NOT validated here.
 Task state may still be in flux at SubagentStop time (agents self-manage
@@ -29,7 +31,7 @@ emit-eligibility short-circuits on an absent handoff — and therefore fires in
 BOTH teammate modes (in-process AND separate-process). (A completion-time
 advisory branch that once emitted `handoff_missing` / `handoff_schema_invalid`
 there was permanently dormant under the bare-owner convention and has been
-retired.) This prose check runs for NO teammate: an in-process teammate is
+retired.) This prose check runs for NO teammate: an in-process or cloud teammate is
 excluded in main (see _is_teammate_frame), and a separate-process (e.g.
 tmux/iTerm2) teammate fires its OWN Stop/SessionEnd, never a SubagentStop in
 the lead's process. That absence is intentional and acceptable: the lead-side
@@ -54,6 +56,7 @@ Output: JSON `{"decision": "block", "reason": ...}` refusing the stop when the
 from __future__ import annotations
 
 import json
+import os
 import sys
 import re
 
@@ -272,7 +275,7 @@ def _background_verdict(input_data: dict):
 
 
 def _is_teammate_frame(input_data: dict) -> bool:
-    """True iff this SubagentStop belongs to an in-process Agent Teams teammate.
+    """True iff this SubagentStop belongs to an in-process or cloud teammate.
 
     A teammate skips the prose HANDOFF check even when its agent_type carries
     a PACT prefix: its HANDOFF is its task metadata, which the task gates
@@ -284,7 +287,31 @@ def _is_teammate_frame(input_data: dict) -> bool:
 
         pact_context.init(input_data)
         team = pact_context.get_team_name()
-        return bool(turn_end_gate.teammate_identity(input_data, team))
+        return turn_end_gate.is_teammate_turn_end(input_data, team)
+    except Exception:
+        return False
+
+
+def _is_cloud_session_agent_frame(input_data: dict) -> bool:
+    """True iff this SubagentStop is a run of the session agent's own type that
+    nobody dispatched, and the team is a cloud team (no config). A dispatched
+    agent has a metadata file and the platform's own runs have none, so a file
+    that cannot be read keeps the check. Before the team folder exists, only the
+    environment says that the session is a cloud one. Any error yields False,
+    which keeps the check."""
+    if not pact_context.is_lead(input_data):
+        return False
+    try:
+        from shared import cloud_roster, subagent_meta
+
+        if subagent_meta.has_subagent_metadata(input_data):
+            return False
+        pact_context.init(input_data)
+        team = pact_context.get_team_name()
+        return cloud_roster.applies(team) or (
+            pact_context.is_cloud_session()
+            and not os.path.lexists(cloud_roster.teams_root() / team / "config.json")
+        )
     except Exception:
         return False
 
@@ -326,9 +353,9 @@ def main():
     Reads the subagent's stop frame from stdin and makes ONE decision from two
     checks: the prose HANDOFF check for PACT Agent-tool subagents, and the
     background-work check (shared/turn_end_gate.py), which refuses an
-    in-process teammate's turn end over its unacknowledged recorded jobs.
-    Their reasons are joined into a single `decision: block`, fed back to the
-    agent. When `stop_hook_active` is set — the agent is already continuing
+    in-process or cloud teammate's turn end over its unacknowledged recorded
+    jobs. Their reasons are joined into a single `decision: block`, fed back to
+    the agent. When `stop_hook_active` is set — the agent is already continuing
     from a stop-hook block — the refusal degrades to a `systemMessage`
     warning so an agent that cannot satisfy the check is not looped forever.
     A degraded HANDOFF refusal also appends a `handoff_refusal_degraded`
@@ -349,7 +376,7 @@ def main():
         transcript = input_data.get("last_assistant_message", "") or input_data.get("transcript", "")
         # #812 role-class gate: key on the harness-set ``agent_type``, NOT
         # ``agent_id``. The prose check below runs only for PACT agents, and
-        # never for an in-process teammate (see _is_teammate_frame).
+        # never for a teammate (see _is_teammate_frame).
         agent_type = input_data.get("agent_type", "")
 
         # Evaluated before the PACT-agent gate: an in-process teammate's frame
@@ -361,7 +388,11 @@ def main():
         refusal_classes = []
         # The teammate test imports the gate, so it runs only where its answer
         # changes the output: for a frame the prose check would otherwise see.
-        if is_pact_agent(agent_type) and not _is_teammate_frame(input_data):
+        if (
+            is_pact_agent(agent_type)
+            and not _is_cloud_session_agent_frame(input_data)
+            and not _is_teammate_frame(input_data)
+        ):
             refusals, refusal_classes = _handoff_refusals(agent_type, transcript)
 
         reasons = list(refusals)

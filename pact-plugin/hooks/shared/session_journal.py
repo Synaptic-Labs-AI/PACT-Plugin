@@ -317,7 +317,9 @@ _REQUIRED_FIELDS_BY_TYPE: dict[str, dict[str, type]] = {
         "worktree_path": str,
         "consolidation_completed": bool,
     },
-    # commands/refresh.md writes session_refreshed at the PERSIST/VERIFY step with
+    # commands/refresh.md writes session_refreshed just before it stops the
+    # secretary, after the other teammates: commands/bootstrap.md reads it as that
+    # stop. Required:
     # consolidation_completed (unquoted bool) and halt_active (unquoted bool).
     # Optional mid-flight fields (halt_task_ids, feature_task_id, feature_subject,
     # team_name, next_phase, worktrees, pr_number) are validated when present via
@@ -346,6 +348,12 @@ _REQUIRED_FIELDS_BY_TYPE: dict[str, dict[str, type]] = {
     "session_pause_consumed": {
         "pause_ts": str,
     },
+    # commands/pause.md and commands/wrap-up.md (end-session step only) write
+    # teammates_stopped just before they stop the secretary, last. No fields: the lead's
+    # secretary check in commands/bootstrap.md reads only that it is the last
+    # relevant line. It is separate from session_paused and session_end because
+    # wrap-up writes those also when the teammates keep running.
+    "teammates_stopped": {},
     # hooks/session_init.py writes session_resumption_surfaced at step 8, in
     # THIS session's journal, when check_resume_state produced a resume prompt.
     # NO REQUIRED FIELDS, and that is the design, not an omission: the reader
@@ -514,12 +522,16 @@ _OPTIONAL_FIELDS_BY_TYPE: dict[str, dict[str, type]] = {
     # paths and emits a non-str source. Both writers add `prev_session_dir`,
     # the session dir the project CLAUDE.md named before this one, when there
     # is one and it is not this session's own; session_resume walks it to
-    # reach a claim behind sessions that did nothing. session_init writes
+    # reach a claim behind sessions that did nothing. Both also add
+    # `saved_team`, the team the context file named before this start, when
+    # it named one: a start can replace it with no team_realigned event, and
+    # the resume text looks for tasks under it. session_init writes
     # `lead_address` on lead frames: the in-hook reading of the cloud signal
     # (docs/architecture/session-start-lead-address.md §4.3).
     "session_start": {
         "source": str,
         "prev_session_dir": str,
+        "saved_team": str,
         "entrypoint": str,
         "lead_address": str,
     },

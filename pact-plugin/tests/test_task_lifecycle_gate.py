@@ -6783,3 +6783,35 @@ def test_blockers_are_read_from_the_named_store_so_the_arm_matches_the_watcher(
     )
     assert bool(arms) is armed, arms
     assert wait_target.evaluate_target("S-Team", "B", "handoff") == watcher
+
+
+@pytest.mark.parametrize("name, rules", [("secretary", []), ("coder", ["self_completion"])])
+def test_a_local_completion_looks_up_the_owner_under_the_team_not_the_task_folder(
+    tmp_path, name, rules
+):
+    """The team config and the task folder have different names. A project agent
+    file shadows the secretary's bare type, so the actor has no type, and only
+    the owner's agentType in the team config can exempt the completion."""
+    from test_cloud_owner_is_specialist import _rules, _send
+    from test_stop_background_gate import LEAD_SID, TEAM, World
+
+    world = World(tmp_path)
+    config_path = world.config / "teams" / TEAM / "config.json"
+    config = json.loads(config_path.read_text())
+    config["members"] += [
+        {"name": "secretary", "agentType": "pact-secretary"},
+        {"name": "coder", "agentType": "pact-backend-coder"},
+    ]
+    config_path.write_text(json.dumps(config))
+    agents = world.project / ".claude" / "agents"
+    agents.mkdir(parents=True)
+    (agents / "pact-secretary.md").write_text("---\nname: pact-secretary\n---\n")
+    world.add_task(2, name, status="completed")
+    (world.config / "tasks" / TEAM).rename(world.config / "tasks" / LEAD_SID)
+
+    _send(world, "task_lifecycle_gate.py", hook_event_name="PostToolUse", tool_name="TaskUpdate",
+          agent_id=f"a{name}-0123456789abcdef", agent_type=name,
+          tool_input={"taskId": "2", "status": "completed"},
+          tool_response={"success": True, "taskId": "2", "updatedFields": ["status"],
+                         "statusChange": {"from": "in_progress", "to": "completed"}})
+    assert _rules(world) == rules

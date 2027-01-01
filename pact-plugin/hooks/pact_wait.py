@@ -548,11 +548,13 @@ def _take_watcher_lock(path, root, until: float | None = None) -> ExitStack:
                 state_file.hold_lock_nonblocking(path, root)
             )
             if _names_locked_file(lock_fd, path):
-                _record_holder(lock_fd, until)
                 # Runs before the lock's own release (LIFO): the name goes
                 # while the lock is still held, so expired locks do not pile
                 # up, and an arm that opened this inode first re-opens.
+                # Registered before the record is written: a stop during the
+                # write must remove the file too.
                 held.callback(_unlink_if_named, lock_fd, path)
+                _record_holder(lock_fd, until)
                 return held
         except state_file.AlreadyLocked:
             if _held_exclusively(path):
@@ -624,16 +626,29 @@ def wait_for_deliverable(
             team_name, task_id, predicate_name, tasks_base_dir,
             poll_interval, deadline_at, deadline,
         )
-    with ExitStack() as stack:
+    # A SIGTERM waits while locks are taken and while they are released: one
+    # that lands between a lock file's creation and the point where `stack` owns
+    # it, or before its removal, would leave the file behind. `ending` closes
+    # first and blocks the signal; the first callback of `stack` runs last and
+    # restores the mask, so a stop that waited still exits 143. A second stack,
+    # because a signal that lands before `ending` blocks still unwinds `stack`.
+    with ExitStack() as stack, ExitStack() as ending:
+        mask = signal.pthread_sigmask(signal.SIG_BLOCK, ())
+        stack.callback(signal.pthread_sigmask, signal.SIG_SETMASK, mask)
+        ending.callback(signal.pthread_sigmask, signal.SIG_BLOCK, {signal.SIGTERM})
         path = None
         held: list = []
         try:
-            root = get_claude_config_dir()
-            for path in _watcher_lock_paths(
-                team_name, task_id, predicate_name, tasks_base_dir=tasks_base_dir
-            ):
-                stack.enter_context(_hold_watcher_lock(path, root, until))
-                held.append(path)
+            signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
+            try:
+                root = get_claude_config_dir()
+                for path in _watcher_lock_paths(
+                    team_name, task_id, predicate_name, tasks_base_dir=tasks_base_dir
+                ):
+                    stack.enter_context(_hold_watcher_lock(path, root, until))
+                    held.append(path)
+            finally:
+                signal.pthread_sigmask(signal.SIG_SETMASK, mask)
         # AlreadyLocked is itself an OSError: it must be matched first.
         except state_file.AlreadyLocked:
             if wait_target.evaluate_target(

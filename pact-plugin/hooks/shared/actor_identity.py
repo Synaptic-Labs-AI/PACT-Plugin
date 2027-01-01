@@ -4,7 +4,11 @@ Summary: Resolve WHO made a hook frame's tool call (role, name, type) from
          harness-written data only.
 Used by: task_lifecycle_gate.py (the self-completion rule and the
          lifecycle_decision journal event), task_claim_gate.py (its cloud
-         branch names the actor from a roster-backed name) and
+         branch names the actor from a roster-backed name),
+         shared/turn_end_gate.py and shared/background_work.py
+         (roster_backed_name: a cloud teammate's turn end and launches),
+         file_tracker.py (roster_backed_name: the editor's name),
+         shared/dispatch_helpers.py (typed_without_frame) and
          shared/intentional_wait.py (typed_without_frame: the shadow check
          for the cloud owner-type exemption lookup).
 
@@ -177,6 +181,10 @@ class ActorIdentity:
 
 _UNKNOWN = ActorIdentity(ROLE_UNKNOWN, None, None, SOURCE_NONE)
 
+# The sources whose name the cloud roster backs. `subagent_meta` also carries a
+# name, but that one is only the agent's own claim.
+ROSTER_BACKED_SOURCES = frozenset({SOURCE_ROSTER_VERIFIED, SOURCE_ROSTER})
+
 
 def resolve_actor(input_data: Any, team_name: str) -> ActorIdentity:
     """Resolve the frame's actor. Never raises.
@@ -192,6 +200,14 @@ def resolve_actor(input_data: Any, team_name: str) -> ActorIdentity:
         return _resolve(input_data, team_name if isinstance(team_name, str) else "")
     except Exception:  # noqa: BLE001 — totality is the contract
         return _UNKNOWN
+
+
+def roster_backed_name(input_data: Any, team_name: str) -> str:
+    """The frame's teammate name when the cloud roster backs it, else "". Never raises."""
+    if not cloud_roster.applies(team_name):
+        return ""  # local: skip resolve_actor's scan of the agent definition files
+    actor = resolve_actor(input_data, team_name)
+    return (actor.name or "") if actor.source in ROSTER_BACKED_SOURCES else ""
 
 
 def _resolve(input_data: Any, team_name: str) -> ActorIdentity:

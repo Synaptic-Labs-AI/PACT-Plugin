@@ -44,7 +44,11 @@ from session_init import (  # noqa: E402
 from shared import BOOTSTRAP_MARKER_NAME, compaction_owner  # noqa: E402
 import shared.pact_context as pact_context  # noqa: E402
 import shared.session_resume as session_resume  # noqa: E402
-from shared.constants import COMPACT_SUMMARY_NAME, get_compact_summary_path  # noqa: E402
+from shared.constants import (  # noqa: E402
+    COMPACT_SUMMARY_NAME,
+    NO_TEAMMATE_RUNS,
+    get_compact_summary_path,
+)
 from shared.pact_context import _build_session_path, project_slug  # noqa: E402
 from shared.paths import get_claude_config_dir  # noqa: E402
 
@@ -57,6 +61,13 @@ USER_MD = "# My project\n\nBuild with make.\n"
 
 # The five lifecycle sources plus one the source ladder does not recognize.
 SOURCES = ("startup", "resume", "compact", "clear", "fork", "a-source-nobody-has-added-yet")
+
+
+def _context(source):
+    """What an unknown frame receives: a start that continues an earlier session
+    also says that its teammates ended."""
+    continued = source in ("resume", "fork")
+    return f"{_UNKNOWN_FRAME_CONTEXT} {NO_TEAMMATE_RUNS}" if continued else _UNKNOWN_FRAME_CONTEXT
 
 
 def _run_main(frame, source, monkeypatch, tmp_path):
@@ -144,7 +155,7 @@ class TestUnknownFrameIsInert:
         self, source, monkeypatch, tmp_path
     ):
         out = _run_main({}, source, monkeypatch, tmp_path)
-        assert out == _UNKNOWN_FRAME_CONTEXT, (
+        assert out == _context(source), (
             f"an unknown frame (source={source!r}) must receive exactly "
             f"_UNKNOWN_FRAME_CONTEXT, with no orchestrator ladder. got: {out[:200]!r}"
         )
@@ -254,7 +265,7 @@ class TestSafetyNetUnknownFrame:
         monkeypatch.setattr(session_init, "strip_orphan_kernel_block", _fail)
         output = _run_real(monkeypatch, project, _frame(source))
 
-        assert output["hookSpecificOutput"]["additionalContext"] == _UNKNOWN_FRAME_CONTEXT
+        assert output["hookSpecificOutput"]["additionalContext"] == _context(source)
         warning = "PACT hook warning (session_init): forced failure"
         if source == "fork":
             expected = f"{_UNKNOWN_ROLE_NOTICE} {_FORK_RECOGNISED_LATER} | {warning}"
@@ -276,7 +287,7 @@ class TestUnknownFrameOutputIsExact:
         output = _run_real(monkeypatch, project, _frame(source))
         assert output["hookSpecificOutput"] == {
             "hookEventName": "SessionStart",
-            "additionalContext": _UNKNOWN_FRAME_CONTEXT,
+            "additionalContext": _context(source),
         }
         if source == "fork":
             assert output.get("systemMessage") == (
@@ -736,7 +747,7 @@ class TestResumedLeadIsRecognised:
         _session_dir(plain).mkdir(parents=True)
         before = _sandbox_state(tmp_path)
         output = _run_real(monkeypatch, plain, _frame(source="resume"))
-        assert output["hookSpecificOutput"]["additionalContext"] == _UNKNOWN_FRAME_CONTEXT
+        assert output["hookSpecificOutput"]["additionalContext"] == _context("resume")
         assert _changed(before, _sandbox_state(tmp_path)) == [], (
             "an unknown resumed frame wrote into the sandbox"
         )

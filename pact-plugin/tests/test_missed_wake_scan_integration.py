@@ -63,6 +63,7 @@ import missed_wake_scan as mw  # noqa: E402
 import teammate_idle  # noqa: E402
 from shared import task_utils  # noqa: E402
 from shared.session_journal import read_events  # noqa: E402
+from fixtures.team_split import seed_team  # noqa: E402
 from fixtures.role_frames import (  # noqa: E402
     captured_lead_userpromptsubmit_qualified,
     captured_plain_userpromptsubmit,
@@ -300,34 +301,59 @@ class TestResolverMatrix:
 #   Uses the tasks_base_dir seam at the RESOLVER level.
 # ===========================================================================
 class TestEmptyTeamDirInvariant:
-    """A team session (team_name truthy) with an empty/absent team dir returns
-    None — it MUST NOT fall through to a populated foreign session_id /
-    TASK_LIST_ID dir. The branch key is 'is this a team session?', not 'did the
-    team dir have tasks?'. (Structurally guaranteed by the return INSIDE the
-    `if team_name:` block; this formalizes it as a committed test.)"""
+    """A team session (team_name truthy) whose team dir exists and is empty
+    returns None: that dir is the live store, so no other dir may be read in
+    its place. With NO team dir, the session's own session_id dir is not a
+    foreign one: the platform can key the store by the session id, and then it
+    is the live store. CLAUDE_CODE_TASK_LIST_ID is consulted in neither case,
+    because the branch key is 'is this a team session?', not 'did the team dir
+    have tasks?'."""
 
-    def test_empty_team_dir_returns_none_not_foreign_session(self, live_task_env):
+    def test_empty_team_dir_returns_none_not_the_session_id_dir(self, live_task_env):
         # Team dir EXISTS but empty.
         live_task_env.dir_for(TEAM).mkdir(parents=True, exist_ok=True)
-        # POPULATED foreign session_id dir that a fall-through would wrongly read.
-        _write_task(live_task_env.dir_for(LEAD_SID), task_id="999", owner="foreign")
+        # POPULATED session_id dir that a fall-through would wrongly read.
+        _write_task(live_task_env.dir_for(LEAD_SID), task_id="999", owner="stale")
         tasks = task_utils.get_task_list(tasks_base_dir=str(live_task_env.tasks_root))
         assert tasks is None, (
             "empty team dir -> None; MUST NOT fall through to the populated "
-            "foreign session_id dir (got %r)" % (tasks,)
+            "session_id dir (got %r)" % (tasks,)
         )
 
-    def test_absent_team_dir_returns_none_not_foreign_session(self, live_task_env, monkeypatch):
-        # Team dir ABSENT entirely; foreign session_id dir AND a TASK_LIST_ID
-        # dir both populated -> still None (no fall-through on either tier).
-        _write_task(live_task_env.dir_for(LEAD_SID), task_id="999", owner="foreign")
+    @pytest.mark.parametrize("store, ids", [(LEAD_SID, ["7"]), (OTHER_SID, None)],
+                             ids=["own_session", "foreign_session"])
+    def test_absent_team_dir_reads_only_the_sessions_own_dir(
+        self, live_task_env, monkeypatch, store, ids,
+    ):
+        live_task_env.dir_for(TEAM).rmdir()  # the context fixture makes it
+        _write_task(live_task_env.dir_for(store), task_id="7")
         _write_task(live_task_env.dir_for("env-pointer-dir"), task_id="888", owner="envdecoy")
         monkeypatch.setenv("CLAUDE_CODE_TASK_LIST_ID", "env-pointer-dir")
         tasks = task_utils.get_task_list(tasks_base_dir=str(live_task_env.tasks_root))
-        assert tasks is None, (
-            "absent team dir -> None; neither the foreign session_id dir nor the "
-            "CLAUDE_CODE_TASK_LIST_ID dir may be read in a team session"
+        assert (tasks and [t["id"] for t in tasks]) == ids, (
+            "absent team dir -> the session's own session_id dir, never another "
+            "session's or the CLAUDE_CODE_TASK_LIST_ID dir (got %r)" % (tasks,)
         )
+
+    @pytest.mark.parametrize("team_dir_exists, ids", [(True, None), (False, ["888"])],
+                             ids=["team_dir_empty", "team_dir_absent"])
+    def test_with_a_saved_name_dir_and_a_session_id_dir_no_dir_is_guessed(
+        self, live_task_env, team_dir_exists, ids,
+    ):
+        """The team is the session id (what a config-less session aligns to)
+        and the saved name is another. With a dir for each the resolver gives
+        none, and the empty team dir is read, not the saved name's. Without the
+        team dir, only the saved name's is left."""
+        seed_team(live_task_env.home / ".claude", LEAD_SID, lead_sid=LEAD_SID,
+                  corroborate=False, store=False)
+        assert task_utils.get_team_name() == LEAD_SID, "precondition"
+        _write_task(live_task_env.dir_for(TEAM), task_id="888")
+        if team_dir_exists:
+            live_task_env.dir_for(LEAD_SID).mkdir(parents=True)
+        root = str(live_task_env.tasks_root)
+        assert (task_utils.resolve_task_dir(root) is None) is team_dir_exists
+        tasks = task_utils.get_task_list(tasks_base_dir=root)
+        assert (tasks and [t["id"] for t in tasks]) == ids
 
 
 # ===========================================================================

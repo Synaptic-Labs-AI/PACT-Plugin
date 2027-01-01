@@ -87,6 +87,11 @@ def _shipped_population(relative_dir, pattern=None):
 # pause.md, refresh.md and wrap-up.md; a future edit that breaks that identity
 # breaks the pins, which is the point.
 SHUTDOWN_LOOP_CALL = 'For each active teammate:\n  TaskStop("{teammate_name}")'
+# Each of the three stops the secretary after the loop: the journal records its
+# stop just before it. Both calls must stand, in this order.
+SHUTDOWN_LOOP_THEN_SECRETARY = re.compile(
+    re.escape(SHUTDOWN_LOOP_CALL).replace("teammate:", "teammate\\ except\\ the\\ secretary:")
+    + r'.*stop the secretary at once with `TaskStop\("secretary"\)`', re.S)
 
 # ---------------------------------------------------------------------------
 # KNOWN LIMITS of the shutdown pins below — the SET, in one place, because a
@@ -415,7 +420,7 @@ class TestAskUserQuestionOptions:
         assert -1 not in (yes, pause, end) and yes < pause < end, (
             "step 8's three options must be present in continue/pause/end order"
         )
-        assert SHUTDOWN_LOOP_CALL in section[end:], (
+        assert SHUTDOWN_LOOP_THEN_SECRETARY.search(section[end:]), (
             "the end-session branch must carry the shutdown loop. Anchored on "
             "the LOOP form because the end-session slice contains five prose "
             "mentions of TaskStop against one real call, so a bare-word "
@@ -1535,7 +1540,8 @@ class TestRefreshCommandStructure:
         post-state', not its exact line: a move lower inside the section is
         not detected. --keep 1 is held with a digit boundary so --keep 10
         cannot satisfy it."""
-        region = _command_section(refresh_text, "### 5. SHUTDOWN teammates")
+        region = _command_section(
+            refresh_text, "### 5. Write the checkpoint, then SHUTDOWN the secretary")
         assert "review_scratch.py" in region, (
             "refresh.md lost its review-scratch sweep — a refreshed session "
             "keeps every round directory on disk"
@@ -1574,6 +1580,16 @@ class TestRefreshCommandStructure:
             "the review-scratch prune moved above the shutdown loop's close "
             "paragraph — it must run after the loop"
         )
+
+    def test_the_checkpoint_is_written_between_the_other_stops_and_the_secretarys(self, refresh_text):
+        """`session_refreshed` tells the next bootstrap that the secretary was
+        stopped. Written before the other stops, a compaction between two of them
+        would replace a secretary that still runs."""
+        others = refresh_text.index(SHUTDOWN_LOOP_CALL.replace("teammate:", "teammate except the secretary:"))
+        writes = [m.start() for m in re.finditer(r"--type session_refreshed", refresh_text)]
+        secretary = refresh_text.index('stop the secretary at once with `TaskStop("secretary")`')
+        assert len(writes) == 2
+        assert others < min(writes) and max(writes) < secretary
 
     def test_canonical_write_template_present(self, refresh_text):
         """The journal write mirrors pause.md byte-conventions: shell-clamped
@@ -1631,8 +1647,8 @@ class TestBootstrapRefreshClauses:
         return (COMMANDS_DIR / "bootstrap.md").read_text(encoding="utf-8")
 
     def test_secretary_respawn_carveout(self, bootstrap_text):
-        assert "respawn it after `/PACT:refresh`" in bootstrap_text
-        assert "resurrects its stale pre-refresh transcript" in bootstrap_text
+        assert "2. The command prints a `pact-secretary` line: reuse, also when" in bootstrap_text
+        assert "resurrects its stale transcript" in bootstrap_text
 
     def test_refreshed_state_paragraph(self, bootstrap_text):
         assert "Refreshed workstream detected" in bootstrap_text
@@ -1645,7 +1661,7 @@ class TestBootstrapRefreshClauses:
         assert '{"refresh_ts": "{refresh_ts}"}' in bootstrap_text
         assert "refresh_ts=UNAVAILABLE" in bootstrap_text
         assert (
-            "Never write a consumption event when no refresh prompt surfaced."
+            "In no other case write a refresh consumption event."
             in bootstrap_text
         )
 
@@ -1824,7 +1840,7 @@ class TestPauseShutdownStructure:
         Anchored on the LOOP form: pause.md names the call in the prose
         sentence introducing the loop as well as in the loop itself, so a
         bare-call anchor stays green when the loop body is deleted."""
-        assert SHUTDOWN_LOOP_CALL in pause_text
+        assert SHUTDOWN_LOOP_THEN_SECRETARY.search(pause_text)
 
     def test_expected_post_state_note_present(self, pause_text):
         """Detects: removal of the post-state expectation. A lead-only
@@ -1997,7 +2013,7 @@ def test_no_graceful_request_in_shutdown_loops(relpath):
 # direction the prior guard was structurally blind to.
 SESSION_TERMINATING_FLOWS = {
     "commands/pause.md":   "### 6. Shut Down Teammates",
-    "commands/refresh.md": "### 5. SHUTDOWN teammates",
+    "commands/refresh.md": "### 5. Write the checkpoint, then SHUTDOWN the secretary",
     "commands/wrap-up.md": "### Teammate shutdown — end-session branch only",
 }
 
@@ -2039,7 +2055,9 @@ def _section_by_heading(text, heading):
 def test_terminal_flow_carries_taskstop(relpath, heading):
     text = (COMMANDS_DIR.parent / relpath).read_text(encoding="utf-8")
     section = _section_by_heading(text, heading)
-    assert SHUTDOWN_LOOP_CALL in section, (
+    stops = ('TaskStop("secretary")' in section if relpath == "commands/refresh.md"
+             else SHUTDOWN_LOOP_THEN_SECRETARY.search(section))
+    assert stops, (
         f"{relpath}'s terminal flow ({heading}) does not call TaskStop. A "
         f"lifecycle command that ends teammate participation must stop them; "
         f"reporting that they will stop is not stopping them."
@@ -2486,6 +2504,7 @@ JOURNAL_READBACK_MATRIX = {
     ("orchestrate.md", 18): _expect("agent_dispatch", 'str(event.get("task_id")) == "{taskId}"', 'event.get("agent") == "test-engineer"', 'event.get("phase") == "TEST"'),
     ("pause.md", 1): _expect("session_consolidated", 'event.get("pass") == 2', 'event.get("task_count") == {task_count}', 'event.get("memories_saved") == {memories_saved}'),
     ("pause.md", 2): _expect("session_paused", 'event.get("pr_number") == {pr_number}', 'str(event.get("consolidation_completed")).lower() == "{true_or_false}"', 'str(event.get("team_name")) == "{team_name}"'),
+    ("pause.md", 3): _expect("teammates_stopped"),
     ("peer-review.md", 1): _expect("variety_assessed", 'str(event.get("task_id")) == "{taskId}"', 'event.get("scope") == "dispatch"'),
     ("peer-review.md", 2): _expect("review_dispatch", 'event.get("pr_number") == {pr_number}'),
     ("peer-review.md", 3): _expect("artifact_paths", 'event.get("workflow") == "peer-review"', 'str(event.get("feature")) == "{feature}"'),
@@ -2507,6 +2526,7 @@ JOURNAL_READBACK_MATRIX = {
     ("refresh.md", 2): _expect("session_refreshed", 'str(event.get("consolidation_completed")).lower() == "{true_or_false}"', 'str(event.get("halt_active")).lower() == "{halt_active}"', 'str(event.get("feature_task_id")) == "{feature_task_id}"', 'str(event.get("team_name")) == "{team_name}"'),
     ("refresh.md", 3): _expect("session_refreshed", 'str(event.get("consolidation_completed")).lower() == "{true_or_false}"', 'event.get("halt_active") is False'),
     ("wrap-up.md", 1): _expect("session_consolidated", 'event.get("pass") == 2', 'event.get("task_count") == {task_count}', 'event.get("memories_saved") == {memories_saved}'),
+    ("wrap-up.md", 2): _expect("teammates_stopped"),
 }
 
 EXPECTED_JOURNAL_WRITE_COUNTS = Counter(filename for filename, _ordinal in JOURNAL_READBACK_MATRIX)
@@ -2577,7 +2597,7 @@ _STRUCTURE_SESSION_DIR = "/tmp/journal-structure"
 
 
 def _matrix_spec(expectation):
-    """Translate the established 50-site matrix into the JSON-data contract."""
+    """Translate the established matrix into the JSON-data contract."""
     event_type, assertions = expectation
     spec = {"session_dir": "{session_dir}", "exact": {"type": event_type}}
     raw_tokens = set()
@@ -3777,11 +3797,11 @@ def test_read_verbs_are_excluded_from_write_census():
     assert _parse_journal_sites("orchestrate.md", text) == []
 
 
-def test_51st_split_write_fails_census(journal_site_map):
+def test_one_extra_split_write_fails_census(journal_site_map):
     key = ("orchestrate.md", 3)
     extra = _one_synthetic_site(key, _canonical_readback(key), spelling="split-write")
     problems = _journal_census_problems([*journal_site_map.values(), extra])
-    assert any("site count 51" in problem for problem in problems)
+    assert any(f"site count {EXPECTED_JOURNAL_WRITE_TOTAL + 1}," in problem for problem in problems)
     assert any("orchestrate.md" in problem for problem in problems)
 
 

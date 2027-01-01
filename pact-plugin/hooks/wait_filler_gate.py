@@ -353,7 +353,7 @@ OUTLET = {
     },
     "in_process": {
         "preamble": (
-            "As an in-process teammate, a background watcher's completion "
+            "As an in-process or cloud teammate, a background watcher's completion "
             "will NOT wake you — the lead's message will."
         ),
         "resolver": "`lead`",
@@ -738,7 +738,7 @@ def _escalate_verdict(input_data, normalized, turn, base=None):
             # team gets the no-command text (nothing to watch); a resolved
             # NON-member non-lead frame — an Agent-tool subagent — gets the
             # dedicated subagent text (its completion IS its report;
-            # teammate_launch_name refuses its subagent-shaped id); a
+            # teammate_launch_name finds no name for its id); a
             # separate-process teammate gets the lead-accurate wake
             # statement; an in-process teammate gets the teammate
             # guidance; a lead keeps the lead text. Only the lead and
@@ -752,8 +752,8 @@ def _escalate_verdict(input_data, normalized, turn, base=None):
                 template = _TIER3_REASON
             elif not member:
                 # agent_type present and non-lead, but member resolution
-                # refused: an Agent-tool subagent (its subagent-shaped id
-                # is refused by teammate_launch_name). Its completion IS
+                # refused: an Agent-tool subagent (teammate_launch_name
+                # finds no name for its id). Its completion IS
                 # its report — no wake promise of any kind.
                 template = _TIER3_SUBAGENT_REASON
             elif separate:
@@ -818,8 +818,8 @@ def _escalate_verdict(input_data, normalized, turn, base=None):
 # is the decision it addresses. It is advice, not enforcement: nothing
 # downstream may assume the agent acted on it.
 _BACKGROUND_ADVISORY = (
-    "This Bash call runs in the background. As an in-process teammate, "
-    "NOTHING WILL WAKE YOU when it "
+    "This Bash call runs in the background. As an in-process or cloud "
+    "teammate, NOTHING WILL WAKE YOU when it "
     "finishes — the result waits for you to collect it. Before you end this "
     "turn, either collect the result or SET metadata.intentional_wait on "
     "every task the wait covers, naming what you are waiting for. "
@@ -936,9 +936,9 @@ def _tier3_frame_identity(input_data):
     - ``team``: the store team an arm command names; "" when no store
       resolves (the no-command text's trigger).
     - ``member``: this frame's teammate name, "" for a lead, a plain frame,
-      or an Agent-tool subagent (whose subagent-shaped ``agent_id`` is
-      refused, the SAME rule that keeps the launch advisory off subagent
-      frames).
+      or an Agent-tool subagent (no roster-backed name for its
+      ``agent_id``, the SAME rule that keeps the launch advisory off
+      subagent frames).
     - ``separate_process``: ``teammate_is_separate_process`` under the
       membership team, FALSE on every doubt.
 

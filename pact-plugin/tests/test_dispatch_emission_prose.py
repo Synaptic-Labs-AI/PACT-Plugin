@@ -243,10 +243,12 @@ class TestPopulationAndAuditorWording:
         "A dispatched Task B whose stamp is missing or resolves to no "
         "total is REFUSED at the terminal dispatch-wiring write (the "
         "`TaskUpdate` setting `owner`+`addBlockedBy`) only when its owner "
-        "is listed in the team config as a non-exempt pact specialist: "
+        "is a non-exempt pact specialist you have already spawned, known from "
+        "the team config or, when there is none, from PACT's record of your "
+        "spawns: "
         "`PACT_DISPATCH_VARIETY_MODE` defaults to `deny`, and `warn` or "
         "`shadow` opts a consumer DOWN. A first dispatch, whose owner is "
-        "listed only after the spawn, an owner-only write, and any write in "
+        "known only after the spawn, an owner-only write, and any write in "
         "a resumed session whose context still names the old team while both "
         "teams have a task folder are never refused, and neither is a stamp that resolves to a total but is "
         "otherwise invalid: in each case a missing or invalid stamp is "
@@ -334,9 +336,11 @@ class TestPopulationAndAuditorWording:
         assert (
             ": a dispatch-wiring `TaskUpdate` whose Task B carries no "
             "resolvable `metadata.variety` is blocked when its owner is "
-            "listed in the team config as a non-exempt pact specialist. Where "
+            "a non-exempt pact specialist the lead has already spawned, known "
+            "from the team config or, when there is none, from PACT's record "
+            "of the lead's spawns. Where "
             "that write is not checked, as on a first dispatch, whose owner is "
-            "listed only after the spawn, nothing is blocked; a missing or "
+            "known only after the spawn, nothing is blocked; a missing or "
             "invalid stamp gets an advisory. "
         ) in rows[0]
         assert "(nothing is blocked; a missing or invalid stamp is reported in an advisory" in rows[0]

@@ -505,44 +505,15 @@ class TestTaskClaimGateCloud:
 
 
 # =============================================================================
-# dispatch_helpers: the owner lookup of the dispatch_site record
+# dispatch_helpers: the owner's type in a team config
 # =============================================================================
 
 
-class TestDispatchSiteOwnerLeg:
-    """is_pact_specialist_owner(..., cloud_roster_leg=True). The whole path,
-    through real hooks, is in test_spawn_dispatch_record_seam.py."""
-
-    @pytest.fixture(autouse=True)
-    def registry(self, monkeypatch):
-        # Cached like the original: conftest clears this cache after each test.
-        monkeypatch.setattr(dispatch_helpers, "_specialist_registry", functools.lru_cache(
-            lambda: frozenset({"pact-backend-coder", "pact-secretary", "pact-orchestrator"})))
-
-    @pytest.mark.parametrize("types,expected", [
-        (["pact-backend-coder"], True),
-        (["PACT:pact-backend-coder"], True),
-        (["pact-backend-coder", "PACT:pact-backend-coder"], True),
-        (["pact-backend-coder", "general-purpose"], False),
-        (["PACT:pact-orchestrator"], False),
-        ([], False),
-    ])
-    def test_every_recorded_type_must_be_a_specialist(self, cloud, types, expected):
-        write_roster(cloud, TEAM, [intent(tool_use_id(9), "other", "pact-backend-coder")] + [
-            intent(tool_use_id(i), "coder", t) for i, t in enumerate(types, 1)])
-        ask = dispatch_helpers.is_pact_specialist_owner
-        assert ask("coder", TEAM, cloud_roster_leg=True) is expected
-        assert ask("coder", TEAM) is False, "the leg is off unless asked for"
-
-    def test_a_config_answers_alone(self, cloud):
-        write_roster(cloud, TEAM, [intent(TU1, "coder", "pact-backend-coder")])
-        write_team_config(cloud, TEAM, [{"name": "lead", "agentType": "team-lead"}])
-        assert not dispatch_helpers.is_pact_specialist_owner(
-            "coder", TEAM, cloud_roster_leg=True)
-
-    @pytest.mark.parametrize("ns, expected", [
-        ("", True), ("PACT:", True), ("PACT:PACT:", False)])
-    def test_one_prefix_is_stripped_from_a_config_type(self, cloud, ns, expected):
-        write_team_config(
-            cloud, TEAM, [{"name": "coder", "agentType": f"{ns}pact-backend-coder"}])
-        assert dispatch_helpers.is_pact_specialist_owner("coder", TEAM) is expected
+@pytest.mark.parametrize("ns, expected", [("", True), ("PACT:", True), ("PACT:PACT:", False)])
+def test_one_prefix_is_stripped_from_a_config_type(cloud, monkeypatch, ns, expected):
+    """The cloud side of this lookup is in test_cloud_owner_is_specialist.py."""
+    # Cached like the original: conftest clears this cache after each test.
+    monkeypatch.setattr(dispatch_helpers, "_specialist_registry", functools.lru_cache(
+        lambda: frozenset({"pact-backend-coder"})))
+    write_team_config(cloud, TEAM, [{"name": "coder", "agentType": f"{ns}pact-backend-coder"}])
+    assert dispatch_helpers.is_pact_specialist_owner("coder", TEAM) is expected

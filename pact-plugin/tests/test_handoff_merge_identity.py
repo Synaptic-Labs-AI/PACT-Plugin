@@ -931,7 +931,8 @@ class TestHarvestRuleProse:
         """P6: a filter-shaped fix fails here — the realigned earlier team is
         routed to its own section, not dropped."""
         assert (
-            "Each partition naming a team the journal realigned FROM"
+            "Each partition naming another of the session's names (Step 1 "
+            "source 4) is THAT team's work unit"
             in SKILL_TEXT
         )
         assert "synthesize it under that team's `team={from}` label" in SKILL_TEXT
@@ -1275,8 +1276,8 @@ class TestHarvestRuleProse:
         is ONLY this team's must never admit a same-numbered stranger's file,
         and admission is per store."""
         assert (
-            "for team in from_teams:\n"
-            "    for task_id in census.get(team, set()):\n"
+            "for team in from_stores:\n"
+            "    for task_id in census[team]:\n"
             "        candidates.add((team, task_id))" in SKILL_TEXT
         )
         disk_only = self._from_disk_only_branch()
@@ -1358,12 +1359,12 @@ class TestHarvestRuleProse:
     def test_orphan_recovery_sets_the_block_inputs_for_the_prior_session(self):
         """Orphan Recovery runs the Step 3 block with the prior session as
         THIS section, reads that session's whole journal, and prefixes the
-        unprefixed tokens it records with the prior team."""
+        unprefixed tokens it records with the prior store."""
         orphan = SKILL_TEXT.split("## Orphaned Handoff Recovery", 1)[1]
         assert "RUN THE STEP 3 BLOCK WITH THE PRIOR SESSION AS THIS SECTION" in orphan
-        assert "`task_list_dir` is `{config_dir}/tasks/{prior team_id}`" in orphan
+        assert "`task_list_dir` is `{config_dir}/tasks/{prior store}`" in orphan
         assert "`read_events_from(session_dir)` with no type" in orphan
-        assert "Prefix each recorded token that carries no `/` with `{prior team}/`" in orphan
+        assert "Prefix each recorded token that carries no `/` with `{prior store}/`" in orphan
         assert "read_events_from(session_dir, 'agent_handoff')" not in SKILL_TEXT
         assert "re-derives its processed set" not in SKILL_TEXT
 
@@ -1457,7 +1458,7 @@ class TestHarvestRuleProse:
         )
         assert "recorded_tokens.append(token)" in SKILL_TEXT
         assert "**append** the recorded tokens" in SKILL_TEXT
-        assert "Prefix each recorded token that carries no `/` with `{prior team}/`" in SKILL_TEXT
+        assert "Prefix each recorded token that carries no `/` with `{prior store}/`" in SKILL_TEXT
         assert "WRITE THIS TEAM'S IDS ONLY" not in SKILL_TEXT
         assert "{comma-separated IDs}" not in SKILL_TEXT
 
@@ -1689,16 +1690,14 @@ class TestHarvestRuleProse:
         assert "Skipping leaves the event UNMATCHED" not in SKILL_TEXT
 
     def test_s3_realign_team_names_go_through_the_shared_filter(self):
-        """`from_teams` is built from journal-supplied `team_realigned` `from`
-        fields, so it goes through `safe_from_teams`: a non-str, an unsafe
-        path component and this team's own name never enter the list, and
-        each rejection is reported."""
-        assert (
-            "from_teams, from_reports = safe_from_teams(realign_events, this_team)"
-            in SKILL_TEXT
-        )
-        assert "for line in from_reports:" in SKILL_TEXT
-        assert "Never join a `from` that route rejected into a path" in SKILL_TEXT
+        """`from_teams` is built from journal-supplied names, so they go
+        through `safe_from_teams`: a non-str, an unsafe
+        path component and this team's own name never enter a list, and
+        each rejection is reported. `from_stores` only narrows that list."""
+        assert "from_teams, from_reports = safe_from_teams(\n    [{\"from\": e.get(field)}" in SKILL_TEXT
+        assert "from_stores = [team for team in from_teams if team in census]" in SKILL_TEXT
+        assert "for line in dict.fromkeys(from_reports):" in SKILL_TEXT
+        assert "Never join a name that route rejected into a path" in SKILL_TEXT
 
     def test_step31_item1_uses_only_the_metadata_step3_passed(self):
         """Step 3.1 reads task-file siblings ONLY through the metadata Step 3

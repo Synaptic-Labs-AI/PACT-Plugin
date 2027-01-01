@@ -32,11 +32,11 @@ Use refresh when the context window is near exhaustion while work is still mid-f
 
 ## Steps
 
-> **CRITICAL ordering**: HARVEST (step 2) MUST be drain-confirmed complete BEFORE the shutdown (step 5). The secretary must be alive to process HANDOFFs.
+> **CRITICAL ordering**: HARVEST (step 2) MUST be drain-confirmed complete BEFORE the shutdown (steps 4 and 5). The secretary must be alive to process HANDOFFs.
 
 ### 1. Preflight — degenerate case
 
-Scan `TaskList` for an in_progress feature task. If NONE exists, tell the user refresh will proceed as harvest-only and `/PACT:wrap-up` may fit better; on their confirm, CONTINUE. Once proceeding, the journal write in step 4 is unconditional — the degenerate case writes a minimal event carrying the two required fields only.
+Scan `TaskList` for an in_progress feature task. If NONE exists, tell the user refresh will proceed as harvest-only and `/PACT:wrap-up` may fit better; on their confirm, CONTINUE. Once proceeding, the journal write in step 5 is unconditional — the degenerate case writes a minimal event carrying the two required fields only.
 
 ### 2. HARVEST — memory consolidation (Pass 2)
 
@@ -46,7 +46,7 @@ TaskCreate(subject="secretary: session consolidation (Pass 2)",
 TaskUpdate(taskId, owner="secretary")
 ```
 
-**Drain-confirmation gate (MUST)**: before ANY shutdown step, verify the consolidation task's status is `completed` by READING the task (`TaskGet`, or the raw task JSON on disk) — an explicit completion check, not ordering prose. Not completed ⇒ wait or nudge the secretary; do not proceed to step 5.
+**Drain-confirmation gate (MUST)**: before ANY shutdown step, verify the consolidation task's status is `completed` by READING the task (`TaskGet`, or the raw task JSON on disk) — an explicit completion check, not ordering prose. Not completed ⇒ wait or nudge the secretary; do not proceed to step 4.
 
 ### 3. PERSIST/VERIFY — read-only state check + payload computation
 
@@ -61,7 +61,20 @@ Then compute the checkpoint payload:
 - `worktrees`: JSON list of ABSOLUTE paths of the active worktrees.
 - `pr_number`: only when a PR is open — informational surface data; it never gates anything.
 
-### 4. Write the checkpoint to the session journal
+### 4. SHUTDOWN the other teammates
+
+Shut down each active teammate except the secretary **by name**, staggered 1 teammate per turn. `TaskStop("{teammate_name}")` is the termination primitive and the only call this loop makes: do NOT send a `shutdown_request` first.
+
+```
+For each active teammate except the secretary:
+  TaskStop("{teammate_name}")
+```
+
+Treat a `TaskStop` not-found / already-exited error as already-stopped success and CONTINUE the loop — never abort mid-iteration; an abort strands later teammates unstopped.
+
+### 5. Write the checkpoint, then SHUTDOWN the secretary
+
+Stop the secretary last, and write the checkpoint just before that, also when the secretary is no longer running.
 
 Emit `session_consolidated` only when step 2's consolidation actually completed, then write the `session_refreshed` checkpoint. The flag is **shell-clamped** via a three-branch `case`: `true` emits, `false` is a no-op, anything else fails fast as a template-substitution bug. Pass the literal string `true` or `false` for `{true_or_false}`.
 
@@ -124,16 +137,7 @@ JSON
 
 The timestamp (`ts`) is set automatically by the journal writer and becomes the checkpoint's claim id — bootstrap's consumption write binds to it.
 
-### 5. SHUTDOWN teammates
-
-Shut down each active teammate **by name**, staggered 1 teammate per turn. `TaskStop("{teammate_name}")` is the termination primitive and the only call this loop makes: do NOT send a `shutdown_request` first.
-
-```
-For each active teammate:
-  TaskStop("{teammate_name}")
-```
-
-Treat a `TaskStop` not-found / already-exited error as already-stopped success and CONTINUE the loop — never abort mid-iteration; an abort strands later teammates unstopped.
+Then stop the secretary at once with `TaskStop("secretary")`, whether or not the writes succeeded; a not-found error counts as stopped. If the `session_refreshed` write failed twice and work goes on after the stop, spawn the secretary again without the journal check, with steps 1 to 3 of `/PACT:bootstrap` Step 2, before any message to that name.
 
 EXPECTED post-state: each stop removes that member's roster entry — the config FILE and the team IDENTITY survive; a lead-only roster is the correct post-refresh state, not corruption. Do NOT add a synchronous confirmation step — verify by a disk re-read of the team config, or simply proceed. Do NOT delete the team.
 

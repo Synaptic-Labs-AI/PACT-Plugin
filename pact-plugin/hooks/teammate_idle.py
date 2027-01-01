@@ -31,6 +31,7 @@ Used by: hooks.json TeammateIdle hook
 
 Idle cleanup: Track consecutive idle events for completed agents. After 3,
 suggest shutdown. After 5, advise the team-lead to `TaskStop` the teammate.
+The secretary is never counted: it stays on duty with its briefing completed.
 
 Input: JSON from stdin with teammate_name, team_name
 Output: JSON with systemMessage (shutdown suggestion / stop advisory); never
@@ -62,7 +63,7 @@ from shared.background_work import (
 from shared.intentional_wait import validate_wait
 from shared.paths import get_claude_config_dir
 from shared.session_state import is_safe_path_component
-from shared.task_utils import iter_team_task_jsons
+from shared.task_utils import iter_team_task_jsons, task_store_name
 from shared import state_file
 
 
@@ -361,6 +362,10 @@ def check_idle_cleanup(
         - should_force_shutdown: True if the team-lead should be advised to
           `TaskStop` this teammate
     """
+    # The secretary stays on duty after its briefing task is completed.
+    if teammate_name == "secretary":
+        return None, False
+
     task = find_teammate_task(tasks, teammate_name)
 
     # Only track idles for completed tasks
@@ -604,7 +609,8 @@ def main():
             print(_SUPPRESS_OUTPUT)
             sys.exit(0)
 
-        tasks = list(iter_team_task_jsons(team_name))
+        store = task_store_name(team_name)
+        tasks = list(iter_team_task_jsons(store))
         if not tasks:
             print(_SUPPRESS_OUTPUT)
             sys.exit(0)
@@ -622,7 +628,7 @@ def main():
                 ),
             ) is not None:
                 # The hold may have outlived task changes; cleanup must see current state.
-                tasks = list(iter_team_task_jsons(team_name))
+                tasks = list(iter_team_task_jsons(store))
         except Exception as hold_error:
             # Fall through to the ordinary output; stderr only, so stdout and exit stay unchanged.
             # Non-printables (ANSI ESC, BEL, line breaks) become spaces: one plain, bounded line.

@@ -103,7 +103,7 @@ def _stdin_payload(
     return json.dumps(payload)
 
 
-def _assert_unknown_frame_body(additional: str) -> None:
+def _assert_unknown_frame_body(additional: str, source: str | None = None) -> None:
     """Assert that ``additional`` is the body an UNKNOWN frame receives.
 
     Paired with each lead-frame arm in the same class: the lead fixture repair
@@ -113,12 +113,13 @@ def _assert_unknown_frame_body(additional: str) -> None:
 
     An unknown frame has no PACT role (plain `claude`, `claude -p`, an eval
     run), so it receives exactly _UNKNOWN_FRAME_CONTEXT: the notice, and no
-    orchestrator ladder or other PACT directive. EXACT EQUALITY is the pin: any
-    emission added later that reaches an unknown frame fails it.
+    orchestrator ladder or other PACT directive. On a resume it also hears that
+    no earlier teammate runs. EXACT EQUALITY is the pin: any emission added
+    later that reaches an unknown frame fails it.
     """
-    from session_init import _UNKNOWN_FRAME_CONTEXT
+    from session_init import _unknown_frame_context
 
-    assert additional == _UNKNOWN_FRAME_CONTEXT, (
+    assert additional == _unknown_frame_context(source), (
         "an unknown frame must receive exactly _UNKNOWN_FRAME_CONTEXT. got: "
         f"{additional[:200]!r}"
     )
@@ -788,10 +789,9 @@ class TestRefreshSurfacingMatrix:
     def test_compact_branch_byte_identity_without_refresh(
         self, monkeypatch, tmp_path
     ):
-        """refresh_pending False ⇒ the compact directive and checkpoint
-        block are byte-identical to the pre-refresh-aware wording: the
-        legacy Re-engage-secretary sentence, the auto-compacted line, and
-        the Active Agents label all present verbatim."""
+        """refresh_pending False ⇒ the compact directive carries the secretary
+        message with its call text, and the checkpoint block the
+        auto-compacted line and the Active Agents label, all verbatim."""
         session_id = "aabb1122-0000-0000-0000-00000000cafe"
         project_dir, _ = self._seed(tmp_path, session_id, refresh=False)
         output = self._run_main(
@@ -803,7 +803,7 @@ class TestRefreshSurfacingMatrix:
         )
         additional = output["hookSpecificOutput"]["additionalContext"]
         assert (
-            "Re-engage secretary: SendMessage(to='secretary', "
+            "re-engage it: SendMessage(to='secretary', "
             "message='Post-compaction: deliver session briefing with current state.')."
         ) in additional
         assert "Prior conversation auto-compacted." in additional
@@ -814,7 +814,7 @@ class TestRefreshSurfacingMatrix:
     def test_compact_branch_suppression_and_relabel_with_refresh(
         self, monkeypatch, tmp_path
     ):
-        """refresh_pending True ⇒ the Re-engage-secretary sentence is
+        """refresh_pending True ⇒ the message to the secretary is
         REPLACED by the respawn-before-send directive, the compaction line
         reads neutrally, and the agents line is re-labeled STOPPED — while
         the agent names still come from live task data."""
@@ -830,7 +830,8 @@ class TestRefreshSurfacingMatrix:
         additional = output["hookSpecificOutput"]["additionalContext"]
         assert "Teammates were shut down by /PACT:refresh" in additional
         assert "Run /PACT:bootstrap to respawn the secretary first." in additional
-        assert "Re-engage secretary" not in additional
+        assert "SendMessage(to='secretary'" not in additional
+        assert "If work goes on" not in additional
         assert "Context was compacted." in additional
         assert "Prior conversation auto-compacted." not in additional
         assert "Pre-refresh agents (STOPPED — respawn before messaging)" in additional
@@ -846,8 +847,8 @@ class TestRefreshSurfacingMatrix:
     def test_spent_refresh_reverts_compact_branch_to_legacy_wording(
         self, monkeypatch, tmp_path
     ):
-        """A consumed refresh is not pending: the compact branch keeps the
-        legacy wording (has_unspent_refresh False) and step 8 surfaces no
+        """A consumed refresh is not pending: the compact branch has its
+        ordinary wording (has_unspent_refresh False) and step 8 surfaces no
         refresh prompt."""
         session_id = "aabb1122-0000-0000-0000-00000000cafe"
         project_dir, session_dir = self._seed(tmp_path, session_id)
@@ -868,9 +869,63 @@ class TestRefreshSurfacingMatrix:
             tasks=self._in_progress_tasks(),
         )
         additional = output["hookSpecificOutput"]["additionalContext"]
-        assert "Re-engage secretary" in additional
+        assert "SendMessage(to='secretary'" in additional
         assert "Refreshed workstream detected" not in additional
         assert "Pre-refresh agents" not in additional
+
+    @pytest.mark.parametrize("events", [
+        [],
+        ["spawn"],
+        ["spawn", "stop"],
+        ["spawn", "stop", "spawn"],
+        None,
+    ], ids=["empty-journal", "running", "stopped", "spawned-again", "unreadable-journal"])
+    @pytest.mark.parametrize("root", [True, False], ids=["plugin-root", "no-plugin-root"])
+    def test_a_compaction_sends_the_lead_to_the_journal_check_whatever_the_journal_holds(
+        self, monkeypatch, tmp_path, events, root
+    ):
+        """Step 2 of the bootstrap command alone decides between reuse and
+        respawn. The hook gives no opinion of its own, so its text is the same
+        for every journal: the check first, the message only on reuse."""
+        import subprocess
+
+        session_id = "aabb1122-0000-0000-0000-00000000cafe"
+        project_dir, session_dir = self._seed(tmp_path, session_id, refresh=False)
+        journal_cli = Path(__file__).resolve().parents[1] / "hooks" / "shared" / "session_journal.py"
+        written = {
+            "spawn": ("dispatch_decision", {"decision": "ALLOW", "name": "secretary",
+                                            "subagent_type": "PACT:pact-secretary"}),
+            "stop": ("teammates_stopped", {}),
+        }
+        for event in events or []:
+            kind, data = written[event]
+            subprocess.run(
+                [CHILD_PYTHON, str(journal_cli), "write", "--type", kind,
+                 "--session-dir", session_dir, "--data", json.dumps(data)],
+                check=True, capture_output=True, timeout=60,
+            )
+        if events is None:
+            (Path(session_dir) / "session-journal.jsonl").mkdir()
+        if root:
+            monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", "/plugin")
+        else:
+            monkeypatch.delenv("CLAUDE_PLUGIN_ROOT", raising=False)
+        output = self._run_main(
+            monkeypatch, tmp_path,
+            {"session_id": session_id, "source": "compact", "agent_type": _LEAD_AGENT_TYPE},
+            project_dir,
+        )
+        additional = output["hookSpecificOutput"]["additionalContext"]
+        path = "`/plugin/commands/bootstrap.md`" if root else "the PACT plugin's `commands/bootstrap.md`"
+        assert (
+            f"If work goes on, first read {path}, run the journal check of Step 2 and do what it "
+            "decides, before any message to the secretary. Only when it decides to reuse the "
+            "secretary, re-engage it: SendMessage(to='secretary', "
+            "message='Post-compaction: deliver session briefing with current state.'). "
+            "Any other teammate that was stopped must be spawned again before you message it."
+        ) in additional
+        assert additional.count("SendMessage(to='secretary'") == 1
+        assert "stopped by" not in additional
 
 
 class TestCompactSummaryCleanup:
@@ -2717,6 +2772,57 @@ class TestExtractPrevSessionDirDualLocation:
         assert "_extract_prev_session_dir regex failed" in captured.err
         assert "falling back to Resume-line" in captured.err
 
+    def test_block_pact_creates_does_not_log_warning(
+        self, tmp_path, monkeypatch, capsys,
+    ):
+        """The project CLAUDE.md PACT itself creates has an empty session block.
+
+        That is the normal state on the first start in a folder, not format
+        drift, so nothing is printed. The file comes from the real writer, so a
+        change of its template reaches this test.
+        """
+        from session_init import _extract_prev_session_dir
+        from shared.claude_md_manager import ensure_project_memory_md
+
+        monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+        project_dir = tmp_path / "MyProject"
+        project_dir.mkdir()
+        created = ensure_project_memory_md(doc_at(str(project_dir)))
+        assert created == "Created project CLAUDE.md with memory sections"
+
+        result = _extract_prev_session_dir(str(project_dir), doc=doc_at(str(project_dir)))
+
+        assert result is None
+        assert capsys.readouterr().err == ""
+
+    @pytest.mark.parametrize("line", [
+        "- Team: `pact-abcdef01`",
+        "* Session dir: `/some/dir`",
+        "  - Session dir: `/some/dir`",
+    ])
+    def test_created_block_with_unreadable_line_logs_warning(
+        self, line, tmp_path, monkeypatch, capsys,
+    ):
+        """One line beside the heading and the comment is enough to warn."""
+        from session_init import _extract_prev_session_dir
+        from shared.claude_md_manager import SESSION_END_MARKER, ensure_project_memory_md
+
+        monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+        project_dir = tmp_path / "MyProject"
+        project_dir.mkdir()
+        doc = doc_at(str(project_dir))
+        ensure_project_memory_md(doc)
+        text = doc.path.read_text(encoding="utf-8")
+        doc.path.write_text(
+            text.replace(SESSION_END_MARKER, f"{line}\n{SESSION_END_MARKER}"),
+            encoding="utf-8",
+        )
+
+        result = _extract_prev_session_dir(str(project_dir), doc=doc_at(str(project_dir)))
+
+        assert result is None
+        assert "_extract_prev_session_dir regex failed" in capsys.readouterr().err
+
     def test_regex_match_does_not_log_warning(
         self, tmp_path, monkeypatch, capsys,
     ):
@@ -3409,7 +3515,10 @@ class TestRecoveryFrameNamesAReadableSurface:
                 r"State recovery: \(1\) TaskList for current tasks, "
                 r"\(2\) read the task files of in-progress tasks "
                 r"\(TaskGet does not surface metadata\)\. "
-                r"Re-engage secretary: SendMessage\("
+                r"When /PACT:bootstrap reused the secretary instead of spawning it, "
+                r"re-engage it: SendMessage\(to='secretary', message='Context "
+                r"cleared: deliver fresh briefing with current project state\.'\)\. "
+                r"Any other teammate that was stopped must be spawned again before you message it\."
             ),
         ),
     ]
@@ -4324,7 +4433,7 @@ class TestSourceAwareness:
             agent_type=None,
         )
 
-        _assert_unknown_frame_body(additional)
+        _assert_unknown_frame_body(additional, source)
         assert "provided by the platform for this session" not in additional
 
     def test_startup_no_team_creates_team(self, monkeypatch, tmp_path):
@@ -5260,7 +5369,7 @@ class TestTeamReuseStringResumedSession:
             agent_type=None,
         )
 
-        _assert_unknown_frame_body(additional)
+        _assert_unknown_frame_body(additional, "resume")
         assert "provided by the platform for this session" not in additional
 
     def test_does_not_contain_old_conditional_directive(self, monkeypatch, tmp_path):
@@ -7480,13 +7589,13 @@ class TestCompactionSeats:
         self._stamp_marker(monkeypatch, tmp_path)
         context = self._context(monkeypatch, tmp_path)
         assert self.RAN in context
-        assert f"{self.TASK_FILES}{self._step_at_root()} Re-engage secretary: " in context
+        assert f"{self.TASK_FILES}{self._step_at_root()} If work goes on, first read " in context
 
     def test_the_marker_absent_compaction_carries_the_reread_step(self, monkeypatch, tmp_path):
         monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", str(self.PLUGIN_ROOT))
         context = self._context(monkeypatch, tmp_path)
         assert self.INVOKE in context
-        assert f"{self.TASK_FILES}{self._step_at_root()} Re-engage secretary: " in context
+        assert f"{self.TASK_FILES}{self._step_at_root()} If work goes on, first read " in context
 
     def test_the_refresh_pending_compaction_carries_the_reread_step_before_the_refresh_clause(self, monkeypatch, tmp_path):
         self._stamp_marker(monkeypatch, tmp_path)
@@ -7511,7 +7620,7 @@ class TestCompactionSeats:
     def test_an_empty_plugin_root_names_the_command_file_without_a_broken_path(self, monkeypatch, tmp_path):
         monkeypatch.delenv("CLAUDE_PLUGIN_ROOT", raising=False)
         context = self._context(monkeypatch, tmp_path)
-        assert f"{self.TASK_FILES}{self._step(self.FALLBACK_FILE)} Re-engage secretary: " in context
+        assert f"{self.TASK_FILES}{self._step(self.FALLBACK_FILE)} If work goes on, first read " in context
         assert "/commands/<name>.md" not in context
 
     def test_the_reread_step_is_in_every_compaction_and_no_other_source(self, monkeypatch, tmp_path):
@@ -7616,7 +7725,7 @@ class TestCompactionSeats:
 
     def test_the_real_hook_renders_the_reread_step_with_the_plugin_path(self, tmp_path):
         context = self._run_real_hook(tmp_path)
-        assert f"{self.TASK_FILES}{self._step_at_root()} Re-engage secretary: " in context
+        assert f"{self.TASK_FILES}{self._step_at_root()} If work goes on, first read " in context
 
     def test_the_real_hook_says_bootstrap_already_ran_when_the_marker_is_signed(self, tmp_path):
         """Option C through a real process, where the hook imports bootstrap_gate
@@ -7632,7 +7741,7 @@ class TestCompactionSeats:
         assert context.startswith(f"{self.MARKER}{self.CLAUSE}\n\n{self.RAN}\n\n")
         assert self.INVOKE not in context and self.WAIT not in context
         assert f"Recover session state: (1) Run Glob with path `{session_dir}` and pattern `./compact-summary.txt`, " in context
-        assert f"{self.TASK_FILES}{self._step_at_root()} Re-engage secretary: " in context
+        assert f"{self.TASK_FILES}{self._step_at_root()} If work goes on, first read " in context
 
     def test_a_compaction_keeps_the_recorded_start_and_rewrites_both_files_byte_identically(self, monkeypatch, tmp_path):
         self._run(monkeypatch, tmp_path, source="startup")

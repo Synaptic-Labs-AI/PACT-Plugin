@@ -1011,8 +1011,8 @@ def test_poll_prohibition_is_lead_only():
 _TIER3_TEAMMATE_REASON_PIN = (
     "FILLER-LOCK: this exact call has been denied {count} times this "
     "session ({total} filler calls in total). PACT-WAIT-OUTLET: stop "
-    "re-filling — end this wait structurally instead. As an in-process "
-    "teammate, a background watcher's completion will NOT wake you — "
+    "re-filling — end this wait structurally instead. As an "
+    "in-process or cloud teammate, a background watcher's completion will NOT wake you — "
     "the lead's message will. If the event you await is something only "
     "YOU can write (your own notes or a summary), do NOT arm and do not "
     "wait: write it now, in this turn — nothing wakes you later to write "

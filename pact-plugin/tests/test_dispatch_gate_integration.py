@@ -145,6 +145,14 @@ class TestTaskAssignmentInTheLiveStore:
     def test_a_task_in_the_session_id_store_allows(self, tmp_path, configs):
         assert self._spawn(tmp_path, stores=[SID], owner_in=SID, configs=configs) == (0, "")
 
+    @pytest.mark.parametrize("owner_in, code", [(SHORT, 0), ("session-00000000", 2)])
+    def test_the_teams_own_folder_counts_alone(self, tmp_path, owner_in, code):
+        """The context file names an older team and both have a task folder."""
+        got, _ = self._spawn(
+            tmp_path, stores=[self.SHORT, self.OLD], owner_in=owner_in,
+            configs=self.CONFIG, ctx_team=self.OLD)
+        assert got == code
+
     @pytest.mark.parametrize("stores,owner_in", [
         pytest.param([SID], None, id="no-task-for-the-name"),
         pytest.param([SHORT, SID], SID, id="team-store-exists-without-the-task"),

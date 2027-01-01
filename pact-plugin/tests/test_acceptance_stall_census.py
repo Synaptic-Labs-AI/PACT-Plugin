@@ -504,6 +504,8 @@ COVERED = {
         "Teammate raises `metadata.revision_number`": None,
     },
     "OR": {
+        # The nudge for a stale wait; the resolving message is another row's.
+        "**A hand-back during a wait is not a result.**": "OR-637",
         "Addressee is **team-lead or teammate**": "OR-466",
         "Addressee is **both**": "OR-466",
         "**Format-cue hijack.**": "OR-466",
@@ -527,6 +529,9 @@ COVERED = {
         # One line, two calls: the stop of the failed teammate, then its respawn.
         "**Replace the failed teammate once, after a correction.**": "CA-56a",
         "spawns one replacement: the corrected call": "CA-17/respawn",
+        # One line, two calls: the stop of a teammate that started, then its new dispatch.
+        "A spawn that drew only a warning has started": "CA-56a",
+        "before you dispatch it again": "CA-150/spawn",
         "**Relay residual structured content.**": "CA-22",
         "the lead sends the teammate a `SendMessage` that recovery is finished": "CA-224/message",
         "**Stop on messaging failure.**": None,

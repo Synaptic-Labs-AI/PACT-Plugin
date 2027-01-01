@@ -64,8 +64,11 @@ branch and `extend_records_for_claim` are two of them.
 THE SAME CLAIM FROM THE READER'S SIDE, because the paragraph above instructs
 whoever adds a ROW and the person who needs it most is whoever adds a READER: a
 new name-keyed reader must EXCLUDE rows that are not a member's — both of those
-do it with `not record.get("owner_role")` — because matching a name says
-nothing about whether the row belongs to a member at all.
+test `owner_role` before they compare a name — because matching a name says
+nothing about whether the row belongs to a member at all. The turn-end reader
+then matches a marked row by the `agent_id` of the frame, never by a member's
+name: that is how a cloud teammate finds its own launches
+(`turn_end_gate._is_own_row`).
 
 MEASURED FROM SOURCE, NOT COPIED FROM A LIST. Which consumers exist is a
 DECISION to re-derive rather than an inventory to trust: sweep `hooks/**/*.py`
@@ -130,11 +133,11 @@ LEAD_UNIDLED_STALE_MINUTES = 30
 
 UNFLAGGED_IDLE_THRESHOLD = 3
 
-# The owner role a row carries when its launcher is an Agent-tool subagent
-# rather than a teammate. Written only on those rows: a row without it is a
-# teammate row, which is also what every row written before this field existed
-# is, so absence defaulting to "teammate" is correct rather than merely
-# convenient.
+# The owner role a row carries when its launcher has a subagent's agent_id: an
+# Agent-tool subagent, or a cloud teammate, whose id has the same shape.
+# Written only on those rows: a row without it is a local teammate's row, which
+# is also what every row written before this field existed is, so absence
+# defaulting to "teammate" is correct rather than merely convenient.
 #
 # WHY A SUBAGENT ROW EXISTS AT ALL. A shell launched inside a subagent appears
 # in the LEAD's background_tasks with no owner and outlives the subagent, and
@@ -142,16 +145,20 @@ UNFLAGGED_IDLE_THRESHOLD = 3
 # Unrecorded, it is charged to the lead, which is refused a turn end over a job
 # it did not start and cannot flag. The row is what marks it as someone else's.
 #
-# WHY THE ROW CARRIES NO TASK IDS. A subagent holds no task by construction, so
-# there is no anchor task to list. The task-keyed readers of this store —
+# WHY THE ROW CARRIES NO TASK IDS. A subagent holds no task by construction, and
+# a cloud teammate's launch is stored under its agent_id with no name or task
+# lookup. The task-keyed readers of this store —
 # matching_outstanding, any_listed_task_flagged, has_live_listed_task,
 # discharge_acknowledged_for_owner and missed_wake_scan.find_unanchored_waits —
 # skip a row they cannot match a task to, except that has_live_listed_task
 # passes any row whose anchor_completed is True, whatever its task list. So the
-# empty list keeps a subagent row out of every TEAMMATE surface as
-# record_background_launch writes it, with anchor_completed False. This marker
-# is what AUTHORISES that empty list past _sanitize_record, and what states the
-# role rather than leaving the next reader to infer it from an empty field.
+# empty list keeps the row out of every TASK-KEYED surface as
+# record_background_launch writes it, with anchor_completed False. Turn end does
+# read it: the gate matches it by the agent_id of the stopping frame
+# (turn_end_gate._is_own_row), so a cloud teammate answers for its own job.
+# This marker is what AUTHORISES that empty list past _sanitize_record, and what
+# states the role rather than leaving the next reader to infer it from an empty
+# field.
 OWNER_ROLE_SUBAGENT = "subagent"
 
 WAIT_CLASS_MISSING = "missing"
@@ -329,8 +336,9 @@ def _sanitize_record(raw: Any) -> dict | None:
     # GRANT. Only the exact value "subagent" survives this function. Any other
     # value is not kept: a row carrying task ids is then read as a teammate's,
     # and a row without them is dropped whole. Past this function
-    # the marker is read only by the two readers that match on a member's name,
-    # and each skips a marked row, which is what deleting the row would do.
+    # the marker is read only by the two readers that match on a member's name.
+    # Neither matches a marked row by that name, which is what deleting the row
+    # would do; turn end still matches it by the stopping frame's own agent_id.
     # Deletion is the STRONGER power, not an equal one: it also removes the row
     # from every reader keyed on the job id or the task ids, which still read a
     # marked row. Anyone able to write the marker can already delete the row.
@@ -1195,11 +1203,12 @@ def teammate_launch_name(input_data: Any, team_name: str) -> str:
       2. `agent_type` names a member: an in-process teammate, whose frame
          carries its own name in that field. Returns that name (a
          subagent-shaped `agent_id` is refused here even then).
-      3. An `agent_id` is present. `name@<this team>` returns `name`. Any other
-         id, such as a bare hex id, is an Agent-tool subagent, because an
-         in-process teammate already matched at step 2. No captured frame has
-         the `name@team` shape: a measured separate-process teammate frame
-         carries no `agent_id` and resolves at step 4.
+      3. An `agent_id` is present. A subagent-shaped id returns the name the
+         cloud roster backs for it: a cloud teammate, or "" for an ordinary
+         subagent. `name@<this team>` returns `name`. Any other id is not a
+         teammate, because an in-process one already matched at step 2. No
+         captured frame has the `name@team` shape: a measured separate-process
+         teammate frame carries no `agent_id` and resolves at step 4.
       4. No `agent_id`, a `session_id` that is not the lead's, and a session
          registry entry for this team: a separate-process teammate. Returns
          the registry's name.
@@ -1217,6 +1226,11 @@ def teammate_launch_name(input_data: Any, team_name: str) -> str:
         agent_type, team_name, agent_id=input_data.get("agent_id")
     ):
         return agent_type
+    if subagent_launcher_id(input_data):
+        # Lazy: track_files loads this module on every Bash call.
+        from .actor_identity import roster_backed_name
+
+        return roster_backed_name(input_data, team_name)
     agent_id = input_data.get("agent_id")
     if agent_id:
         if not isinstance(agent_id, str):
@@ -1295,7 +1309,7 @@ def bind_launcher_identity(
     # arrives, and these imports are needed only once identity is being bound.
     from .pact_context import resolve_agent_name
     from .session_registry import resolve as registry_resolve
-    from .task_utils import iter_team_task_jsons
+    from .task_utils import iter_team_task_jsons, task_store_name
 
     if not isinstance(input_data, dict) or not team_name:
         return None
@@ -1367,7 +1381,7 @@ def bind_launcher_identity(
         return None
 
     task_ids, anchor_completed = owner_anchor_tasks(
-        list(iter_team_task_jsons(team_name)), agent_name
+        list(iter_team_task_jsons(task_store_name(team_name))), agent_name
     )
     if not task_ids:
         return None
@@ -1389,9 +1403,9 @@ def record_background_launch(input_data: Any, now: datetime | None = None) -> bo
     #
     # A TEAMMATE is decided by one predicate shared with the launch advisory,
     # so the two cover the same population. That predicate refuses the lead and
-    # an Agent-tool subagent: a subagent would otherwise reach the session
-    # registry on the LEAD's session id and be recorded against whichever
-    # member that id names.
+    # an ordinary Agent-tool subagent: a subagent would otherwise reach the
+    # session registry on the LEAD's session id and be recorded against
+    # whichever member that id names.
     #
     # A SUBAGENT is admitted here on its own EXPLICIT `agent_id`, and only
     # that. The shell it launches lands in the lead's background_tasks with no
@@ -1406,14 +1420,11 @@ def record_background_launch(input_data: Any, now: datetime | None = None) -> bo
     # the two id shapes cannot overlap. A subagent's id is "a" + 16 hex; an
     # in-process teammate's is "a" + its name + "-" + 16 hex, and the hyphen
     # means it can never fullmatch the subagent pattern. That format is the
-    # platform's, and nothing here checks that it holds. If a teammate's frame
-    # ever carried a bare "a" + 16 hex id, its launch would be filed as a
-    # subagent row, and that teammate's turn-end gate would skip it on two
-    # grounds at once — the row names the id rather than the member, and it
-    # carries the subagent marker — with nothing reporting the miss. That would
-    # not be a regression: before subagent rows existed, the teammate predicate
-    # already refused a subagent-shaped id, so the same frame was not recorded
-    # at all.
+    # platform's, and nothing here checks that it holds.
+    #
+    # A CLOUD TEAMMATE HAS THE SUBAGENT SHAPE, so its launch is filed as a
+    # subagent row too. Its turn-end gate finds the row by the frame's own
+    # agent_id (turn_end_gate._is_own_row), which needs no name at launch.
     subagent_id = subagent_launcher_id(input_data)
     if not subagent_id and not is_teammate_launch_frame(input_data, team_name):
         return False

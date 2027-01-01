@@ -127,8 +127,9 @@ def open_contained_directory(path: Path, root: Path) -> int:
                 raise _Refused(
                     f"state file {path}: {part} stopped being a directory under {root}"
                 ) from swapped
-            os.close(fd)
-            fd = next_fd
+            # Reassigned first: a stop after the close must not close it again.
+            closing, fd = fd, next_fd
+            os.close(closing)
     except BaseException:
         os.close(fd)
         raise

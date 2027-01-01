@@ -512,12 +512,15 @@ def evaluate_dispatch(
         return ("DENY",
                 f"PACT dispatch_gate: name {name!r} is already a live "
                 f"member of team {session_team!r}. Use a unique name "
-                "(append a numeric suffix or role-descriptor variant). "
+                "(append a numeric suffix or role-descriptor variant); for the "
+                "secretary, follow Step 2 of /PACT:bootstrap instead. "
                 "If this is a fresh review dispatch, create Task A "
                 "(teachback) and Task B (work) under a distinct new name "
                 "first, then spawn the reviewer under that name; do not "
                 "re-task the existing teammate. A verify-only re-review or "
-                "reviewer-to-fixer work reuses the reviewer by SendMessage.",
+                "reviewer-to-fixer work reuses the reviewer by SendMessage, "
+                "unless you stopped it; then give its open tasks a new owner "
+                "name and spawn it under that name.",
                 "name_not_unique")
 
     # ⑧ Task assignment — TaskCreate must precede Agent spawn so the
@@ -547,8 +550,7 @@ def evaluate_dispatch(
         msg = (f"PACT dispatch_gate: prompt is long ({len(prompt)} "
                f"chars, threshold {PROMPT_MAX_LENGTH}) or lacks a "
                "TaskList reference. Mission belongs in the Task "
-               "description, not the spawn prompt. WARN means STOP and "
-               "re-dispatch correctly: put the mission in "
+               "description, not the spawn prompt: put it in "
                "TaskCreate(description=...) and let the teammate read "
                "it via TaskList/TaskGet. See orchestrator persona §11.")
         if INLINE_MISSION_MODE == "deny":
@@ -556,7 +558,11 @@ def evaluate_dispatch(
         if INLINE_MISSION_MODE == "shadow":
             # Journal sees the rule fired; caller treats as ALLOW (no advisory).
             return ("ALLOW", msg, "long_inline_mission")
-        return ("WARN", msg, "long_inline_mission")
+        return ("WARN",
+                msg + " Unless the Agent call returns an error, the spawn has "
+                "started. Do not repeat it for the secretary; stop any other "
+                "teammate by name with TaskStop before you dispatch it again.",
+                "long_inline_mission")
 
     return ("ALLOW", None, None)
 
@@ -612,13 +618,12 @@ def _journal_decision(decision: str, reason: str | None, rule: str | None,
         # journal_emit_skipped naming this type when the write does not land,
         # so a lost dispatch_decision leaves a durable trace rather than
         # vanishing.
-        # NOTHING READS dispatch_decision TODAY. The liveness check that once
-        # treated it as its own witness was retired together with the Q5
-        # coverage ratio, and Q5's surviving sample-loss report reads only
-        # skipped_type == "dispatch_site". The capture stays — it is the cheap
-        # half, and a stream with no reader is harmless where a silently
-        # dropped one is not — but do NOT justify anything downstream on the
-        # claim that this event is watched.
+        # ONE READER: commands/bootstrap.md has the lead read which came last: a
+        # spawn of the secretary (ALLOW, WARN, or DENY with rule
+        # name_not_unique), or a session start, a refresh or a team stop. It
+        # greps one line for `v`, `type`, `decision`, `rule` right after it,
+        # then `subagent_type` and `name` right after it, so keep that order. No hook or script
+        # reads this event.
         append_event_checked(event, "dispatch_decision")
     except Exception:
         # Journal is best-effort; gate decision stands regardless.
@@ -923,7 +928,8 @@ def _team_alignment_diagnosis() -> str:
     """A paragraph naming why the session's team is in doubt, for the rule ⑧
     deny, or ``""``.
 
-    Empty unless ``teams/<session team>/config.json`` is absent. Then it is
+    Empty unless ``teams/<session team>/config.json`` is absent, and empty
+    for a cloud session's team in use, which never has one. Otherwise it is
     the shared describer's text (the recorded team, each live candidate with
     its verdict, and what to do), or a bare statement that the config is
     absent when the describer has nothing to explain. Never raises: ``""``
@@ -936,6 +942,8 @@ def _team_alignment_diagnosis() -> str:
         if (get_claude_config_dir() / "teams" / team / "config.json").exists():
             return ""
         detail = pact_context.describe_team_alignment().text
+        if not detail and pact_context.is_used_cloud_team(team):
+            return ""
         return "\n\n" + (detail or f"`teams/{team}/config.json` is absent.")
     except Exception:
         return ""

@@ -940,7 +940,11 @@ def test_deny_when_name_already_in_team_members(tmp_path, monkeypatch, capsys):
     code, out = _run_main(_make_input(), capsys)
     assert code == 2
     reason = out["hookSpecificOutput"]["permissionDecisionReason"]
-    assert "is already a live member" in reason
+    assert (
+        "is already a live member of team 'pact-test'. Use a unique name (append a "
+        "numeric suffix or role-descriptor variant); for the secretary, follow Step 2 of "
+        "/PACT:bootstrap instead. "
+    ) in reason
     # The hint ends the denial: name_not_unique is NOT in
     # _STALE_DIAGNOSABLE_RULES, so no legitimate suffix exists and appended
     # guidance is a defect. Pinning the tail makes an appended inversion or
@@ -951,7 +955,8 @@ def test_deny_when_name_already_in_team_members(tmp_path, monkeypatch, capsys):
         "Task B (work) under a distinct new name first, then spawn the "
         "reviewer under that name; do not re-task the existing teammate. "
         "A verify-only re-review or reviewer-to-fixer work reuses the "
-        "reviewer by SendMessage."
+        "reviewer by SendMessage, unless you stopped it; then give its open "
+        "tasks a new owner name and spawn it under that name."
     )
     assert hint in reason, (
         f"the duplicate-name denial lost or reworded its freshness hint: "

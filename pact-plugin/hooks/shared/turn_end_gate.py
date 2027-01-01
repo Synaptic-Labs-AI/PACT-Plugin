@@ -5,15 +5,15 @@ Summary: The turn-end background-work decision: who is ending the turn, which
          each has already been reported once.
 Used by: hooks/stop_background_gate.py (Stop: the lead and separate-process
          teammates) and hooks/validate_handoff.py (SubagentStop: in-process
-         teammates), so each turn end gets exactly one PACT decision.
+         and cloud teammates), so each turn end gets exactly one PACT decision.
 
 `evaluate` reads and never writes. The entry point that prints a block then
 calls `mark_told`, then `write_trace`, so an allowed stop never uses up a
 job's one-time report.
 
-Identification is positive-only. A plain session, an Agent-tool subagent and
-any frame this module does not recognise resolve to no role, and the stop is
-allowed.
+Identification is positive-only. A plain session, an ordinary Agent-tool
+subagent and any frame this module does not recognise resolve to no role, and
+the stop is allowed.
 
 CARVE-OUT: a running pact-wait watcher (the structural wait mechanism's
 watcher armed before ending a turn) is EXEMPT from the shell-job block for
@@ -42,13 +42,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import background_work, pact_context, state_file, turn_end_jobs
+from . import background_work, cloud_roster, pact_context, state_file, turn_end_jobs
+from .actor_identity import roster_backed_name
 # Re-exported: subagent_metadata moved to the registry-free subagent_meta
 # module (actor_identity reads it from there); callers here keep the old name.
-from .subagent_meta import META_MAX_BYTES, subagent_metadata  # noqa: F401  # re-export: moved to subagent_meta
+from .subagent_meta import META_MAX_BYTES, subagent_launcher_id, subagent_metadata  # noqa: F401  # re-export: moved to subagent_meta
 from .paths import get_claude_config_dir
 from .session_journal import append_event_checked, make_event
-from .task_utils import iter_team_task_jsons
+from .task_utils import iter_team_task_jsons, task_store_name
 # Re-exported: the watcher command shape lives beside the arm-command
 # builder, so the producer and this consumer cannot drift apart.
 from .wait_target import is_holder_wait_command, is_wait_watcher_command  # noqa: F401
@@ -278,12 +279,13 @@ def _stop_role(input_data: dict) -> "tuple[str, str, str]":
 
 
 def teammate_identity(input_data: Any, team: str) -> str:
-    """The member name of an in-process teammate ending its turn, or "".
+    """The name of the in-process or cloud teammate ending its turn, or "".
 
-    Either signal is enough: the platform's subagent metadata, which names the
-    teammate whatever the frame's agent_type holds, or an agent_type that is
-    itself a member's name. An Agent-tool subagent is refused by its agent_id
-    shape even when its agent_type matches a member's name.
+    Any one signal is enough: the platform's subagent metadata, which names the
+    teammate whatever the frame's agent_type holds; an agent_type that is
+    itself a member's name; or, with no team config (cloud), the name the
+    roster backs for the frame's agent_id. An ordinary Agent-tool subagent has
+    none of them, even when its agent_type matches a member's name.
     """
     if not isinstance(input_data, dict) or not _is_text(team):
         return ""
@@ -302,7 +304,43 @@ def teammate_identity(input_data: Any, team: str) -> str:
         agent_type, team, agent_id=input_data.get("agent_id")
     ):
         return agent_type
-    return ""
+    return roster_backed_name(input_data, team)
+
+
+def is_teammate_turn_end(input_data: Any, team: str) -> bool:
+    """True iff this SubagentStop ends a teammate's turn, named or not.
+
+    Wider than `teammate_identity`: a cloud teammate whose name is still
+    disputed counts too. Use it only where no name, role or job is granted.
+    """
+    return bool(teammate_identity(input_data, team)) or _spawned_by_lead(input_data, team)
+
+
+def _spawned_by_lead(input_data: Any, team: str) -> bool:
+    """True iff the agent's metadata names one of the lead's own named spawns
+    in the cloud roster: same tool_use_id, name and type, at depth 1. False when
+    the lead's own confirm gave that spawn to another agent; a bind alone can be
+    wrong, so it refuses nobody."""
+    agent_id = subagent_launcher_id(input_data)
+    if not agent_id:
+        return False
+    roster = cloud_roster.load_roster(team)
+    meta = subagent_metadata(input_data)
+    agent_type = input_data.get("agent_type")
+    if roster is None or meta.get("spawnDepth") != 1 or not _is_text(agent_type):
+        return False
+    intent = roster.intent(meta.get("toolUseId"))
+    return (
+        intent is not None
+        and intent.name == meta.get("name")
+        and cloud_roster.strip_type(intent.type) == cloud_roster.strip_type(agent_type)
+        and not any(
+            b.tool_use_id == intent.tool_use_id
+            and b.agent_id != agent_id
+            and b.strength == cloud_roster.STRENGTH_CONFIRMED
+            for b in roster.bindings.values()
+        )
+    )
 
 
 def _is_member(name: Any, team: str) -> bool:
@@ -361,10 +399,12 @@ def _candidates(input_data: dict, role: str, name: str, team: str, running: list
     if input_data.get("hook_event_name") == "SubagentStop":
         # The lead process's whole list: only this teammate's recorded jobs count.
         #
-        # `owner_role` EXCLUDES A NON-TEAMMATE ROW FROM THIS NAME MATCH, and the
-        # reason is semantic rather than defensive: a subagent's row is NOT a
-        # member's row, so matching it by MEMBER NAME is wrong whatever any
-        # member happens to be called. This and `extend_records_for_claim` are
+        # `owner_role` KEEPS A SUBAGENT'S ROW OUT OF THE NAME MATCH (_is_own_row),
+        # and the reason is semantic rather than defensive: that row names an
+        # agent_id, so matching it by MEMBER NAME is wrong whatever any member
+        # happens to be called. It is matched by the frame's own agent_id
+        # instead, which is how a cloud teammate finds its launches. This and
+        # `extend_records_for_claim` are
         # the two reads that compare a row's name with a member's, and both
         # exclude the row. The store's other name reads, in missed_wake_scan,
         # are safe for a different reason: they see only rows that
@@ -372,14 +412,12 @@ def _candidates(input_data: dict, role: str, name: str, team: str, running: list
         # with no task ids unless `anchor_completed` is set, which the recorder
         # never sets on a subagent's row.
         #
-        # The test is truthiness, not equality with one role, so a role added
-        # later is excluded here by default. That is the safe direction: a new
-        # owner role must opt IN to being treated as a member.
+        # A role added later matches neither way by default. That is the safe
+        # direction: a new owner role must opt IN to being charged to anyone.
         by_job = {
             r["harness_task_id"]: r for r in records
-            if r.get("agent_name") == name
-            and not r.get("owner_role")
-            and r.get("harness_task_id")
+            if r.get("harness_task_id")
+            and _is_own_row(r, name, input_data.get("agent_id"))
         }
         # JOB-ID REUSE HERE FAILS THE OTHER WAY. If a row of THIS teammate still
         # inside the TTL carries an id that another agent's running job in this
@@ -416,8 +454,21 @@ def _candidates(input_data: dict, role: str, name: str, team: str, running: list
     ]
 
 
+def _is_own_row(record: dict, name: str, agent_id: Any) -> bool:
+    """A member's row carries its name. A cloud teammate's launch is stored as
+    a subagent row, under the agent_id its own frames carry."""
+    owner_role = record.get("owner_role")
+    if not owner_role:
+        return record.get("agent_name") == name
+    return (
+        owner_role == background_work.OWNER_ROLE_SUBAGENT
+        and record.get("agent_name") == agent_id
+    )
+
+
 def _tasks_with_valid_wait(team: str, name: str) -> list:
-    tasks = list(iter_team_task_jsons(team))
+    # The task folder can have another name than the team.
+    tasks = list(iter_team_task_jsons(task_store_name(team)))
     anchor_ids, _anchor_completed = background_work.owner_anchor_tasks(tasks, name)
     return [
         t for t in tasks

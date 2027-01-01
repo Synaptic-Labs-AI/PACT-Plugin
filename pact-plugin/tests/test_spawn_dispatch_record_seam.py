@@ -202,11 +202,13 @@ class World:
     def spawn(self, name=CODER, agent_type=CODER_TYPE, *, joins="before", **kw):
         """Agent: the pre hooks, the new member unless refused, the post hooks.
         joins="after" adds the member only once the post hooks are done."""
-        runs = self.fire("PreToolUse", "Agent", spawn_input(name, agent_type))
+        call = {"tool_use_id": f"toolu_01Spawn{self.calls:04d}"}  # one id for the whole call
+        runs = self.fire("PreToolUse", "Agent", spawn_input(name, agent_type), **call)
         if refused(runs):
             return runs
         if joins == "before":
             self.join(name, agent_type)
+        kw["frame"] = {**call, **(kw.get("frame") or {})}
         runs += self.spawned(name, agent_type, **kw)
         if joins == "after":
             self.join(name, agent_type)
@@ -217,7 +219,7 @@ class World:
         """Only the event after a successful Agent call. agent_type is the
         spawned type; the caller's own type goes in frame."""
         if response == "default":
-            response = (cloud_response(agent_type) if self.cloud
+            response = (cloud_response(agent_type, f"a{self.calls:016x}") if self.cloud
                         else local_response(name, agent_type))
         return self.fire("PostToolUse", "Agent", spawn_input(name, agent_type),
                          response, **(frame or {}))
@@ -266,9 +268,9 @@ def local_response(name, agent_type):
             "tmux_pane_id": "in-process", "is_splitpane": False}
 
 
-def cloud_response(agent_type):
+def cloud_response(agent_type, agent_id):
     """A foreground cloud spawn: the event comes at the first hand-back."""
-    return {"status": "completed", "agentId": "a0123456789abcdef",
+    return {"status": "completed", "agentId": agent_id,
             "agentType": agent_type, "content": [], "totalDurationMs": 1}
 
 
@@ -1357,12 +1359,15 @@ class TestCloudFollowUps:
         assert cloud.sites == [("4", NUMBERS), ("9", NUMBERS)]
 
     @SPELLINGS
-    def test_unstamped_is_told_and_not_refused(self, cloud, ns):
-        """Also with blockers in the same write: no new refusal in the cloud."""
+    def test_unstamped_is_refused_with_blockers_and_else_told(self, cloud, ns):
+        """As in a local session."""
         self.spawn_with_task(cloud, CODER, ns + CODER_TYPE, "4")
         cloud.task("8", owner=CODER, subject=f"{CODER}: TEACHBACK for more")
         cloud.task("9")
-        assert refused(cloud.update("9", owner=CODER, addBlockedBy=["8"])) == []
+        assert refused(cloud.update("9", owner=CODER, addBlockedBy=["8"])) == [
+            "handoff_ordering_gate"]
+        assert cloud.sites == [("4", NUMBERS)]
+        assert refused(cloud.update("9", owner=CODER)) == []
         assert cloud.sites == [("4", NUMBERS), ("9", None)]
         assert cloud.advice == [advice_text(NO_STAMP, tasks=["9"])]
 
@@ -1387,6 +1392,13 @@ class TestCloudFollowUps:
         self.spawn_with_task(cloud, CODER, CODER_TYPE, "4")
         self.spawn_with_task(cloud, CODER, "PACT:pact-test-engineer", "5")
         assert self.follow_up(cloud, CODER)
+
+    def test_a_spawn_that_started_no_agent_is_no_dispatch_until_one_does(self, cloud):
+        """The owner write before the start is not lost: the spawn records it."""
+        cloud.fire("PreToolUse", "Agent", spawn_input(CODER, CODER_TYPE))
+        assert not self.follow_up(cloud, CODER)
+        assert refused(cloud.spawn()) == []
+        assert cloud.sites == [("9", NUMBERS)]
 
     def test_a_name_with_no_spawn_on_the_roster_is_not_recorded(self, cloud):
         self.spawn_with_task(cloud, CODER, CODER_TYPE, "4")

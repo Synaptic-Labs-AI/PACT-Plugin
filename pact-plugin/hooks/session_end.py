@@ -900,6 +900,7 @@ def _open_locked_ledger(ledger: Path, wait: bool = True) -> int | None:
             | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0),
             0o600,
         )
+        keep = False
         try:
             held = os.fstat(fd)
             if not stat.S_ISREG(held.st_mode):
@@ -907,18 +908,16 @@ def _open_locked_ledger(ledger: Path, wait: bool = True) -> int | None:
             if not _lock_ledger_bounded(fd, wait):
                 # Another session end holds the lock too long: skip this
                 # evidence line rather than hang the hook.
-                os.close(fd)
                 return None
             current = os.lstat(ledger)
+            keep = (current.st_dev, current.st_ino) == (held.st_dev, held.st_ino)
         except FileNotFoundError:
-            os.close(fd)
             continue
-        except BaseException:
-            os.close(fd)
-            raise
-        if (current.st_dev, current.st_ino) == (held.st_dev, held.st_ino):
+        finally:
+            if not keep:
+                os.close(fd)  # the only close, so no way out repeats it
+        if keep:
             return fd
-        os.close(fd)
     return None
 
 

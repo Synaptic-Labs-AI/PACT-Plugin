@@ -20,6 +20,8 @@ The platform manages exactly one team per session, named `{team_name}` — it is
 
 Spawn the session secretary using single-task dispatch — the `pact-secretary` agentType is exempt from the teachback gate. No Task A teachback round-trip.
 
+**Run the journal check at the end of this step first, on every run of this ritual, the first one included. Do steps 1 to 3 only when it says respawn.**
+
 1. `TaskCreate(subject="secretary: deliver session briefing", description="<full mission: deliver session briefing on spawn, answer memory queries during the session, process HANDOFFs at workflow boundaries; CONTEXT / MISSION / INSTRUCTIONS / GUIDELINES per the orchestrator persona §13 Recommended Agent Prompting Structure>")` — single work task. The subject names a **discrete deliverable** (the briefing), NOT the secretary's standing role; the standing duties (memory queries, HANDOFF harvest) live in the description as mission context and are tracked by their own later tasks.
 2. `TaskUpdate(task_id, owner="secretary")` — assign to the secretary; no `addBlockedBy` (no teachback gate)
 3. `Agent(name="secretary", team_name="{team_name}", subagent_type="pact-secretary", description="Spawn session secretary", run_in_background: false, prompt="YOUR PACT ROLE: teammate (secretary).\n\nYou are joining team {team_name}. Send messages for your lead to `{lead_address}`. Team config: {team_config_path}. As your FIRST action, Invoke Skill(\"PACT:pact-team-registration\") to record your identity. If the Task tools are deferred, load them with ToolSearch \"select:TaskCreate,TaskUpdate,TaskList,TaskGet,SendMessage\". Then check `TaskList` for tasks assigned to you.")` Pass `run_in_background: false` when the live `Agent` schema has this parameter, otherwise leave it out.
@@ -28,7 +30,24 @@ Spawn the session secretary using single-task dispatch — the `pact-secretary` 
 
 The secretary delivers the session briefing at spawn, answers memory queries during the session, and processes HANDOFFs at workflow boundaries. The briefing task is a discrete deliverable: the secretary MUST self-complete it (`TaskUpdate(status="completed")`) as the final act of delivering the briefing — you do NOT complete it, and you MUST NOT expect to. One exception: when the secretary still lacks Task tools and branch G of the persona's First-spawn verification applies, complete the briefing task yourself once the briefing arrives. Completing the task does NOT end the secretary's role; it continues as memory consultant and HANDOFF harvester for the rest of the session. Memory queries from any other agent are blocked until the secretary is alive.
 
-Spawn the secretary **only once per session**, except for the one replacement that branch F of the persona's First-spawn verification allows — reuse the same secretary for any subsequent memory queries or HANDOFF harvesting — AND respawn it after `/PACT:refresh`, whose shutdown stopped the previous secretary process. Post-refresh, respawning is MANDATORY BEFORE any `SendMessage` to the secretary name: a send to the stopped name resurrects its stale pre-refresh transcript instead of starting fresh.
+Spawn the secretary **only once per session** and reuse it for every memory query and HANDOFF harvest, unless this check, or branch F of the persona's First-spawn verification, or its Agent Shutdown Guidance, calls for a respawn. The journal check:
+
+```bash
+grep -oE '^."v":1,"type":"(session_start".*"source":"(resume|startup|unknown|fork)"|(session_refreshed|teammates_stopped)"|dispatch_decision","decision":"(ALLOW|WARN|DENY","rule":"name_not_unique)".*"subagent_type":"(PACT:)?pact-secretary","name":"secretary")' "{session_dir}/session-journal.jsonl" | tail -1
+```
+
+Take the first case that applies:
+
+1. A team config exists without a `secretary` entry in its `members[]`: respawn. A missing config does not count.
+2. The command prints a `pact-secretary` line: reuse, also when a refreshed-workstream prompt says to respawn.
+3. It prints any other line, or the SessionStart context carries a refreshed-workstream prompt or the sentence "No teammate of the earlier session is still running.": respawn.
+4. It prints nothing or an error: reuse a secretary that owns an `in_progress` task; if there is none, respawn.
+
+Never message the secretary to find out whether it still runs.
+
+To respawn, first stop the old secretary by name with `TaskStop`; not found or not running counts as stopped. Then do steps 1 to 3 above, with the same name, before any `SendMessage` to that name: a send to a stopped name resurrects its stale transcript. After every respawn, do the refresh consumption write in Step 3.
+
+If the spawn is refused because the name is in use, do not pick another name: `SendMessage` the listed secretary, name its briefing task and ask for the briefing. This is the one exception to the rule against a message to a stopped name, whether `TaskStop` succeeded or answered not found. If it cannot be reached, report that to the user. On any other error, correct the call and spawn again; for a team-not-found error, do what Step 1 says first.
 
 ## Step 3 — Surface paused state
 
@@ -36,7 +55,12 @@ Paused state is surfaced **automatically** by the `session_init` hook: when the 
 
 **Refreshed state**: also watch the SessionStart context for a refreshed-workstream prompt (a "Refreshed workstream detected" line carrying a `refresh_ts=` key). If present, this is a DECLARED CONTINUATION, not a fresh start: surface the mid-flight state to the user (feature, next phase, worktrees, any HALT line) and AUTO-PROCEED to respawn the specialists the named next phase needs. Ask the user ONLY on inconsistency: the prompt's HALT line has no matching live blocker task in `TaskList` (or live blockers exist the prompt doesn't mention), a listed worktree path does not exist on disk, or the prompt's `team_name` (when present) does not match the `team_name` in the **Current Session** block. A HALT line always surfaces to the user regardless.
 
-**Consumption write (fire-once)**: immediately after confirming resumption (secretary respawned, mid-flight state surfaced), retire the refresh prompt by writing the consumption event — substitute the `refresh_ts=` value copied VERBATIM from the surfaced prompt:
+**Consumption write (fire-once)**: retire a refresh prompt by writing the consumption event, in each of these cases:
+
+- A refresh prompt surfaced: write it immediately after confirming resumption (secretary running, mid-flight state surfaced), with the `refresh_ts=` value copied VERBATIM from the prompt.
+- You respawned the secretary, whether or not a prompt appeared: run `python3 "{plugin_root}/hooks/shared/session_journal.py" read-last --session-dir '{session_dir}' --type session_refreshed`. If it prints an event, write the consumption event with that event's `ts` copied VERBATIM; if it prints `null`, there is nothing to write.
+
+When both give the same value, write it once:
 
 ```bash
 python3 "{plugin_root}/hooks/shared/session_journal.py" write \
@@ -50,7 +74,7 @@ JSON
 
 If a journal block fails at a write or its read-back, read the last few lines of `{session_dir}/session-journal.jsonl`: if the expected event is there, the write landed, so do not write it again; otherwise re-run only that write and its read-back, once. Then run, in order, each write that follows it in the block, each with its read-back.
 
-If the prompt said `refresh_ts=UNAVAILABLE`, skip the write (the prompt may re-surface once; its staleness downgrade bounds the repetition). Never write a consumption event when no refresh prompt surfaced.
+If the prompt said `refresh_ts=UNAVAILABLE`, skip the write (the prompt may re-surface once; its staleness downgrade bounds the repetition). In no other case write a refresh consumption event.
 
 **Paused-state consumption write (fire-once)**: the paused prompt carries a `pause_ts=` key the same way, but it is triggered differently and the difference is the point. Write it as soon as the paused prompt has SURFACED and you have put the choice to the user — before their answer, and whichever way they answer. Substitute the `pause_ts=` value copied VERBATIM from the surfaced prompt:
 

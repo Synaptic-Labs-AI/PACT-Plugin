@@ -93,6 +93,7 @@ from shared.constants import (
     COMPACT_SUMMARY_ARCHIVE_PREFIX,
     COMPACT_SUMMARY_NAME,
     COMPACT_SUMMARY_ORPHAN_NAME,
+    NO_TEAMMATE_RUNS,
     get_compact_summary_path,
 )
 from shared.pact_context import (
@@ -236,6 +237,15 @@ _UNKNOWN_FRAME_CONTEXT = (
     "PACT cannot dispatch specialist agents in this session, so PACT "
     "workflows that spawn specialists will not work here."
 )
+
+
+def _unknown_frame_context(source: str | None) -> str:
+    """The additionalContext for a frame with no PACT role. A clear gets no
+    sentence about earlier teammates: they can still run."""
+    if source in ("resume", "fork"):
+        return f"{_UNKNOWN_FRAME_CONTEXT} {NO_TEAMMATE_RUNS}"
+    return _UNKNOWN_FRAME_CONTEXT
+
 
 # SessionStart sources that start a new launch, so they carry the one-per-launch
 # notices. A fork (`--resume <id> --fork-session`) is a new process with a new
@@ -698,11 +708,9 @@ def _saved_context(session_id: str, project_dir: str) -> dict:
 # live (the field rides ordinary transcript lines from the sixth onward).
 # EXCEPTION: "remote_projects" was seen only in that env var, in one cloud
 # session; no transcript has confirmed that it carries the same value.
-# The #1662 env ruling was re-opened for CLAUDE_CODE_REMOTE ONLY (#1666;
-# docs/architecture/session-start-lead-address.md §4): it is read solely
-# through pact_context.is_cloud_session(), for the cloud team-name resolver
-# default and the lead address. It is NOT a harness-stamp input, and
-# CLAUDE_CODE_ENTRYPOINT stays excluded.
+# The #1662 env ruling was re-opened for CLAUDE_CODE_REMOTE ONLY (#1666): it is
+# read solely through pact_context.is_cloud_session(). It is NOT a
+# harness-stamp input, and CLAUDE_CODE_ENTRYPOINT stays excluded.
 _NON_TTY_ENTRYPOINTS = frozenset({"remote", "remote_projects", "claude-desktop"})
 
 # Bounded scan depth for _read_transcript_entrypoint. The entrypoint field is
@@ -828,7 +836,7 @@ def _build_safety_net_context(
     - "teammate": the "YOUR PACT ROLE: teammate." marker and a minimal
       TaskList directive. A teammate MUST NOT be handed the orchestrator-only
       bootstrap directive.
-    - "unknown": _UNKNOWN_FRAME_CONTEXT, the same text the early branch in
+    - "unknown": _unknown_frame_context, the same text the early branch in
       main() emits. It claims no role, so it carries no marker and no
       bootstrap directive.
     - "lead": the "YOUR PACT ROLE: orchestrator." marker and the
@@ -855,7 +863,8 @@ def _build_safety_net_context(
                     above.
         source: The SessionStart source captured before the exception, or None.
                 On "compact" the orchestrator prelude carries the teammate
-                clause, as the normal compact directive does.
+                clause, as the normal compact directive does; on "resume" and
+                "fork" the "unknown" text says that no earlier teammate runs.
 
     Returns:
         Minimal additionalContext string suitable for the except-block
@@ -873,7 +882,7 @@ def _build_safety_net_context(
             'Check TaskList for tasks assigned to you.'
         )
     if frame_role == "unknown":
-        return _UNKNOWN_FRAME_CONTEXT
+        return _unknown_frame_context(source)
     prelude = (
         'YOUR PACT ROLE: orchestrator.\n\n'
         + (f'{COMPACTION_TEAMMATE_CLAUSE}\n\n' if source == "compact" else '')
@@ -984,7 +993,7 @@ def _unknown_frame_output(source: str) -> dict:
     output: dict[str, object] = {
         "hookSpecificOutput": {
             "hookEventName": "SessionStart",
-            "additionalContext": _UNKNOWN_FRAME_CONTEXT,
+            "additionalContext": _unknown_frame_context(source),
         }
     }
     if system_messages:
@@ -2072,8 +2081,7 @@ def main():
         # recorded for this session (saved, from any earlier fire) survives;
         # the transcript can only SET non_tty where nothing was recorded.
         # Env-var input is excluded by design (see _NON_TTY_ENTRYPOINTS; the
-        # CLAUDE_CODE_REMOTE read below feeds only the team default and the
-        # lead address, never this stamp).
+        # CLAUDE_CODE_REMOTE read never feeds this stamp).
         transcript_entrypoint = (
             "" if session_id_was_missing
             else _read_transcript_entrypoint(input_data.get("transcript_path"))
@@ -2235,6 +2243,8 @@ def main():
                 _start_fields = {}
                 if prev_session_dir and not _same_dir(prev_session_dir, session_dir):
                     _start_fields["prev_session_dir"] = prev_session_dir
+                if saved.get("team_name"):
+                    _start_fields["saved_team"] = saved["team_name"]
                 # Non-gating entrypoint diagnostic (post-mortem launcher
                 # attribution; the OPTIONAL journal schema type-checks a
                 # PRESENT non-empty str, so the field is OMITTED when the
@@ -2407,12 +2417,10 @@ def main():
                 # session_refreshed event means /PACT:refresh stopped the
                 # teammates before this compact — a SendMessage to a stopped
                 # teammate's name silently RESUMES its stale pre-refresh
-                # transcript, so the "Re-engage secretary" instruction must
-                # be suppressed until bootstrap respawns it. The FULL refresh
+                # transcript, so the message to the secretary must be
+                # suppressed until bootstrap respawns it. The FULL refresh
                 # prompt comes only from check_resume_state at step 8; this
-                # signal adjusts wording. When False, every byte below is
-                # identical to the non-refresh-aware text (fail-safe default
-                # — a non-lead or errored read keeps today's wording).
+                # signal adjusts wording. An errored read counts as no refresh.
                 refresh_pending = frame_is_lead and has_unspent_refresh(session_dir)
                 if refresh_pending:
                     _secretary_clause = (
@@ -2422,9 +2430,19 @@ def main():
                         "to respawn the secretary first."
                     )
                 else:
+                    _bootstrap_file = (
+                        f'`{plugin_root}/commands/bootstrap.md`' if plugin_root
+                        else "the PACT plugin's `commands/bootstrap.md`"
+                    )
+                    # Step 2 alone decides between reuse and respawn. The hook
+                    # does not read the journal for it: two readers can differ.
                     _secretary_clause = (
-                        "Re-engage secretary: SendMessage(to='secretary', "
-                        "message='Post-compaction: deliver session briefing with current state.')."
+                        f"If work goes on, first read {_bootstrap_file}, run the journal "
+                        "check of Step 2 and do what it decides, before any message to the "
+                        "secretary. Only when it decides to reuse the secretary, re-engage "
+                        "it: SendMessage(to='secretary', "
+                        "message='Post-compaction: deliver session briefing with current state.'). "
+                        "Any other teammate that was stopped must be spawned again before you message it."
                     )
                 # The compact-summary path is single-use: the secretary ARCHIVES
                 # it after processing, so a lead that reads even slightly later
@@ -2542,8 +2560,10 @@ def main():
                     f'State recovery: '
                     f'(1) TaskList for current tasks, '
                     f'(2) read the task files of in-progress tasks (TaskGet does not surface metadata). '
-                    f"Re-engage secretary: SendMessage(to='secretary', "
-                    f"message='Context cleared: deliver fresh briefing with current project state.')."
+                    f"When /PACT:bootstrap reused the secretary instead of spawning it, "
+                    f"re-engage it: SendMessage(to='secretary', "
+                    f"message='Context cleared: deliver fresh briefing with current project state.'). "
+                    f"Any other teammate that was stopped must be spawned again before you message it."
                 ))
             elif source in ("resume", "fork"):
                 # A fork continues its parent's conversation under a NEW session

@@ -338,6 +338,7 @@ try:
         read_task_json,
         resolve_task_dir,
         task_dir_for,
+        task_store_name,
     )
     from shared.teachback_schema import (
         TEACHBACK_RECOMMENDED_BAND_MIN,
@@ -985,10 +986,9 @@ def _emit_dispatch_site(
         if not is_owner_bearing_write(tool_input):
             return ""
         owner = tool_input.get("owner", "")
-        member_team = pact_context.get_team_name() or team_name
-        if not spawned and not is_pact_specialist_owner(
-            owner, member_team, cloud_roster_leg=True
-        ):
+        # Roles come from the membership team; the task and marker from the store.
+        member_team = pact_context.membership_team(team_name)
+        if not spawned and not is_pact_specialist_owner(owner, member_team):
             return ""
         # (5) NOT a teachback Task-A gate (by subject).
         subject = task.get("subject") or "" if isinstance(task, dict) else ""
@@ -2324,13 +2324,13 @@ def evaluate_lifecycle(
     if isinstance(incoming_metadata, dict) and incoming_metadata.get("gate_writeback") is True:
         return []
 
-    # Resolve team_name once at function scope. Both branches need it:
+    # Resolve both team names once at function scope. team_name is the STORE
+    # team: the TaskUpdate disk-fallback read uses it for the team-scoped task
+    # path. member_team is the MEMBERSHIP team, which holds the roles and names:
     # TaskCreate's work_addblockedby_missing rule consumes it via
-    # is_teachback_exempt; TaskUpdate's self-completion carve-out consumes
-    # it via is_self_complete_exempt; and the TaskUpdate disk-fallback read
-    # uses it for the team-scoped task path. Empty string on failure
-    # (fail-closed downstream: both predicates return False on empty
-    # team_name).
+    # is_teachback_exempt, and TaskUpdate's self-completion rule via
+    # resolve_actor and is_self_complete_exempt. Empty string on failure
+    # (fail-closed downstream: both predicates return False on an empty team).
     # #1020 migration: the name comes from the resolver seam (the live store's
     # dir name), not the raw persisted context value — the raw read addressed
     # tasks/session-<id8>/ while the store lived under the full session UUID
@@ -2339,6 +2339,7 @@ def evaluate_lifecycle(
     # key by construction (the teammate twin resolves the same way).
     resolved_task_dir = resolve_task_dir()
     team_name = resolved_task_dir.name if resolved_task_dir else ""
+    member_team = pact_context.membership_team(team_name)
 
     # ②a #906 auditor-verdict overwrite-protection (codified mirror).
     # ONE hook, TWO structural branches keyed on is_lead (no new matcher):
@@ -2433,7 +2434,7 @@ def evaluate_lifecycle(
         # Cached short-circuit: `_teachback_exempt` is computed at most
         # once per TaskCreate and reused by R4 below. Both rules share
         # the same disk-touching predicate; the cache amortizes the
-        # `is_teachback_exempt(owner, team_name)` cost across rules.
+        # `is_teachback_exempt(owner, member_team)` cost across rules.
         # `None` sentinel means "not yet computed"; `False/True` is the
         # cached result. The lazy fill preserves the cheap-first clause
         # ordering (no eager disk read when cheap predicates fail).
@@ -2442,7 +2443,7 @@ def evaluate_lifecycle(
         def _exempt() -> bool:
             nonlocal _teachback_exempt
             if _teachback_exempt is None:
-                _teachback_exempt = is_teachback_exempt(owner, team_name)
+                _teachback_exempt = is_teachback_exempt(owner, member_team)
             return _teachback_exempt
 
         if (
@@ -2934,7 +2935,7 @@ def evaluate_lifecycle(
         # here and the rule is silent. tmux is untested in this repo (#878).
         # A TaskCompleted-based check (harness teammate_name) is the
         # follow-up.
-        actor = resolve_actor(input_data, team_name)
+        actor = resolve_actor(input_data, member_team)
         if decision is not None:
             decision["actor"] = {
                 **actor.journal_view(),
@@ -2942,7 +2943,7 @@ def evaluate_lifecycle(
                 "owner_match": bool(owner and owner == actor.name),
             }
         exempt = is_self_complete_exempt(
-            task, team_name,
+            task, member_team,
             actor_agent_type=actor.agent_type, actor_name=actor.name,
         )
         # owner="" written in THIS call (one TaskUpdate clearing the owner
@@ -3600,7 +3601,7 @@ def _extend_launch_records_on_claim(input_data: dict) -> None:
         team_name, _name = frame_team_and_name(input_data)
         if not team_name:
             return
-        task = read_task_json(str(task_id), team_name)
+        task = read_task_json(str(task_id), task_store_name(team_name))
         owner = task.get("owner") if isinstance(task, dict) else None
         if not isinstance(owner, str) or not owner:
             return
