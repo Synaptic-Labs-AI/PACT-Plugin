@@ -1359,12 +1359,12 @@ class TestHarvestRuleProse:
     def test_orphan_recovery_sets_the_block_inputs_for_the_prior_session(self):
         """Orphan Recovery runs the Step 3 block with the prior session as
         THIS section, reads that session's whole journal, and prefixes the
-        unprefixed tokens it records with the prior team."""
+        unprefixed tokens it records with the prior store."""
         orphan = SKILL_TEXT.split("## Orphaned Handoff Recovery", 1)[1]
         assert "RUN THE STEP 3 BLOCK WITH THE PRIOR SESSION AS THIS SECTION" in orphan
         assert "`task_list_dir` is `{config_dir}/tasks/{prior store}`" in orphan
         assert "`read_events_from(session_dir)` with no type" in orphan
-        assert "Prefix each recorded token that carries no `/` with `{prior team}/`" in orphan
+        assert "Prefix each recorded token that carries no `/` with `{prior store}/`" in orphan
         assert "read_events_from(session_dir, 'agent_handoff')" not in SKILL_TEXT
         assert "re-derives its processed set" not in SKILL_TEXT
 
@@ -1458,7 +1458,7 @@ class TestHarvestRuleProse:
         )
         assert "recorded_tokens.append(token)" in SKILL_TEXT
         assert "**append** the recorded tokens" in SKILL_TEXT
-        assert "Prefix each recorded token that carries no `/` with `{prior team}/`" in SKILL_TEXT
+        assert "Prefix each recorded token that carries no `/` with `{prior store}/`" in SKILL_TEXT
         assert "WRITE THIS TEAM'S IDS ONLY" not in SKILL_TEXT
         assert "{comma-separated IDs}" not in SKILL_TEXT
 

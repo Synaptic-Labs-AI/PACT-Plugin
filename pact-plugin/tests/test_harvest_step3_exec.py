@@ -220,7 +220,17 @@ def test_an_old_format_event_is_compared_with_the_listed_stores_only(naming, lis
     assert ((_MIDDLE, "5") in run.reads) == listed
 
 
-# 1f -- mutant: the recovery keeps only one form of a token of the session
+def _ledger(run, store):
+    """The ledger tokens a recovery of `store` adds, by step 4 of the skill."""
+    return {t if "/" in t else f"{store}/{t}" for t in run.recorded}
+
+
+def _known(ledger, store):
+    """The `processed_tokens` of a recovery of `store`, by step 3 of the skill."""
+    return {t.removeprefix(f"{store}/") for t in ledger}
+
+
+# 1f -- mutant: the recovery records this store's tokens under the team's name
 @pytest.mark.parametrize("first, later", [(_SID, _SID), ("session-8a1f0c2e", _SID)],
                          ids=["id-folder", "both-folders-then-none"])
 def test_a_recovery_of_a_session_with_both_names_takes_each_handoff_once(first, later):
@@ -229,9 +239,22 @@ def test_a_recovery_of_a_session_with_both_names_takes_each_handoff_once(first, 
                ev("5", team, handoff=_handoff("a")), ev("5", _SID, handoff=_handoff("b"))]
     run = Run(journal, {}, this=first, realign=())
     assert sorted(h["produced"] for _, h, _ in run.processed) == ["a", "b"]
-    recorded = {t if "/" in t else f"{team}/{t}" for t in run.recorded}
-    known = recorded | {t.split("/", 1)[1] for t in recorded}
+    known = _known(_ledger(run, first), later)
     assert Run(journal, {}, this=later, realign=(), processed=known).processed == []
+
+
+# 1g -- mutant: the recovery takes the prefix off every name's tokens
+def test_a_recovered_task_of_another_store_does_not_hide_this_stores_same_numbered_task():
+    """Task 5 of each store has the same HANDOFF; an earlier recovery could not
+    read this store, so the ledger holds only the other store's task."""
+    ledger = _ledger(Run([ev("5", FROM)], {FROM: {"5": task()}}), THIS)
+    assert ledger == {f"{FROM}/5#{key(H)}"}
+    stores = {THIS: {"5": task(owner="other", sib="T")}, FROM: {"5": task()}}
+    census = {THIS: ["5"], FROM: ["5"]}
+    run = Run([ev("5", FROM)], stores, census=census, processed=_known(ledger, THIS))
+    assert [(s, m["sib"]) for s, _, m in run.processed] == [(None, "T")]
+    ledger |= _ledger(run, THIS)
+    assert Run([ev("5", FROM)], stores, census=census, processed=_known(ledger, THIS)).processed == []
 
 
 # 2 -- mutant: the from section reads THIS team's store

@@ -1078,8 +1078,7 @@ def test_a_failed_pin_shows_where_the_text_parts(text, shown):
      "team}, the prior session's team name, unless {config_dir}/tasks/ has no folder of that "
      "name and either has one named for that session's id or an event of that journal gives "
      "that id as its team: then it is that session id, the name of that session's folder. "
-     "Only this folder takes the session id: in ledger tokens {prior team} stays the team "
-     "name; journal is"),
+     "journal is"),
     ("skills/pact-handoff-harvest/SKILL.md",
      "The task files under {config_dir}/tasks/{prior store}/ carry a quiescent completed task"),
     ("skills/pact-handoff-harvest/SKILL.md",
@@ -1118,9 +1117,12 @@ def test_a_failed_pin_shows_where_the_text_parts(text, shown):
     ("protocols/pact-state-recovery.md",
      "so that the harvest covers the session's other names."),
     ("skills/pact-handoff-harvest/SKILL.md",
-     "processed_tokens is every token in your section that starts with {prior team}/ or with "
-     "another name of that session (Step 1 source 4), both as it is and with that prefix "
-     "removed."),
+     "processed_tokens is every token in your section that starts with {prior store}/, with "
+     "that prefix removed, and every token that starts with another name of that session (Step 1 "
+     "source 4), as it is."),
+    ("skills/pact-handoff-harvest/SKILL.md",
+     "Prefix each recorded token that carries no / with {prior store}/, keep a token that "
+     "already carries a {from}/ prefix as it is,"),
     # The secretary is stopped last, and its stop is recorded just before it.
     ("commands/pause.md",
      "Shut down each active teammate **by name**, staggered 1 teammate per turn, the "
