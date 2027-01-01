@@ -40,7 +40,7 @@ Take the first case that applies:
 
 1. A team config exists without a `secretary` entry in its `members[]`: respawn. A missing config does not count.
 2. The command prints a `pact-secretary` line: reuse, also when a refreshed-workstream prompt says to respawn.
-3. It prints any other line, or the SessionStart context carries a refreshed-workstream prompt: respawn.
+3. It prints any other line, or the SessionStart context carries a refreshed-workstream prompt or the sentence "No teammate of the earlier session is still running.": respawn.
 4. It prints nothing or an error: reuse a secretary that owns an `in_progress` task; if there is none, respawn.
 
 Never message the secretary to find out whether it still runs.

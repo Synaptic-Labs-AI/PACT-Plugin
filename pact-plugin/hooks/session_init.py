@@ -237,6 +237,21 @@ _UNKNOWN_FRAME_CONTEXT = (
     "workflows that spawn specialists will not work here."
 )
 
+# Follows the context on a start that continues an earlier session, whose
+# teammates ended with its process. A lead that is recognised only at its first
+# prompt has no other record of that start, and the journal check of the
+# bootstrap command quotes this sentence. A clear gets none: its teammates can
+# still run.
+_NO_TEAMMATE_RUNS = "No teammate of the earlier session is still running."
+
+
+def _unknown_frame_context(source: str | None) -> str:
+    """The additionalContext for a frame with no PACT role."""
+    if source in ("resume", "fork"):
+        return f"{_UNKNOWN_FRAME_CONTEXT} {_NO_TEAMMATE_RUNS}"
+    return _UNKNOWN_FRAME_CONTEXT
+
+
 # SessionStart sources that start a new launch, so they carry the one-per-launch
 # notices. A fork (`--resume <id> --fork-session`) is a new process with a new
 # session id. compact and clear can repeat within one launch.
@@ -826,7 +841,7 @@ def _build_safety_net_context(
     - "teammate": the "YOUR PACT ROLE: teammate." marker and a minimal
       TaskList directive. A teammate MUST NOT be handed the orchestrator-only
       bootstrap directive.
-    - "unknown": _UNKNOWN_FRAME_CONTEXT, the same text the early branch in
+    - "unknown": _unknown_frame_context, the same text the early branch in
       main() emits. It claims no role, so it carries no marker and no
       bootstrap directive.
     - "lead": the "YOUR PACT ROLE: orchestrator." marker and the
@@ -853,7 +868,8 @@ def _build_safety_net_context(
                     above.
         source: The SessionStart source captured before the exception, or None.
                 On "compact" the orchestrator prelude carries the teammate
-                clause, as the normal compact directive does.
+                clause, as the normal compact directive does; on "resume" and
+                "fork" the "unknown" text says that no earlier teammate runs.
 
     Returns:
         Minimal additionalContext string suitable for the except-block
@@ -871,7 +887,7 @@ def _build_safety_net_context(
             'Check TaskList for tasks assigned to you.'
         )
     if frame_role == "unknown":
-        return _UNKNOWN_FRAME_CONTEXT
+        return _unknown_frame_context(source)
     prelude = (
         'YOUR PACT ROLE: orchestrator.\n\n'
         + (f'{COMPACTION_TEAMMATE_CLAUSE}\n\n' if source == "compact" else '')
@@ -982,7 +998,7 @@ def _unknown_frame_output(source: str) -> dict:
     output: dict[str, object] = {
         "hookSpecificOutput": {
             "hookEventName": "SessionStart",
-            "additionalContext": _UNKNOWN_FRAME_CONTEXT,
+            "additionalContext": _unknown_frame_context(source),
         }
     }
     if system_messages:

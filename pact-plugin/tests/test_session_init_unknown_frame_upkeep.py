@@ -27,7 +27,7 @@ from unittest.mock import patch
 import pytest
 
 import session_init  # noqa: E402
-from session_init import _UNKNOWN_FRAME_CONTEXT, _UNKNOWN_ROLE_NOTICE  # noqa: E402
+from session_init import _UNKNOWN_FRAME_CONTEXT, _UNKNOWN_ROLE_NOTICE, _unknown_frame_context  # noqa: E402
 from shared import pact_context  # noqa: E402
 from shared.merge_guard_common import ORPHAN_TOKEN_MAX_AGE_SECONDS, TOKEN_PREFIX  # noqa: E402
 from shared.paths import get_claude_config_dir  # noqa: E402
@@ -191,7 +191,7 @@ class TestUnknownFrameOutputIsExactInAPactProject:
         )
         assert output["hookSpecificOutput"] == {
             "hookEventName": "SessionStart",
-            "additionalContext": _UNKNOWN_FRAME_CONTEXT,
+            "additionalContext": _unknown_frame_context(source),
         }
         assert output.get("systemMessage") == _UNKNOWN_ROLE_NOTICE
         assert (plain / ".claude" / "CLAUDE.md").read_text() == claude_md, (

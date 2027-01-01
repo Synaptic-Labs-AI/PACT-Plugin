@@ -186,12 +186,12 @@ class TestLeadKeepsOrchestratorBlockAndUnknownGetsNeither:
         """A plain frame has no PACT role: it gets exactly the unknown-frame
         context, no orchestrator block, no peer body, and no call to the
         peer-context builder."""
-        from session_init import _UNKNOWN_FRAME_CONTEXT
+        from session_init import _unknown_frame_context
 
         additional, mock_gpc = _run_main_capture(
             _stdin_for(plain_frame()), monkeypatch, tmp_path
         )
-        assert additional == _UNKNOWN_FRAME_CONTEXT
+        assert additional == _unknown_frame_context("resume")
         assert _ORCH_MARKER not in additional
         assert _PEER_SENTINEL not in additional
         assert not mock_gpc.called

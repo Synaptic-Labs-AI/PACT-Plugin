@@ -103,7 +103,7 @@ def _stdin_payload(
     return json.dumps(payload)
 
 
-def _assert_unknown_frame_body(additional: str) -> None:
+def _assert_unknown_frame_body(additional: str, source: str | None = None) -> None:
     """Assert that ``additional`` is the body an UNKNOWN frame receives.
 
     Paired with each lead-frame arm in the same class: the lead fixture repair
@@ -113,12 +113,13 @@ def _assert_unknown_frame_body(additional: str) -> None:
 
     An unknown frame has no PACT role (plain `claude`, `claude -p`, an eval
     run), so it receives exactly _UNKNOWN_FRAME_CONTEXT: the notice, and no
-    orchestrator ladder or other PACT directive. EXACT EQUALITY is the pin: any
-    emission added later that reaches an unknown frame fails it.
+    orchestrator ladder or other PACT directive. On a resume it also hears that
+    no earlier teammate runs. EXACT EQUALITY is the pin: any emission added
+    later that reaches an unknown frame fails it.
     """
-    from session_init import _UNKNOWN_FRAME_CONTEXT
+    from session_init import _unknown_frame_context
 
-    assert additional == _UNKNOWN_FRAME_CONTEXT, (
+    assert additional == _unknown_frame_context(source), (
         "an unknown frame must receive exactly _UNKNOWN_FRAME_CONTEXT. got: "
         f"{additional[:200]!r}"
     )
@@ -4432,7 +4433,7 @@ class TestSourceAwareness:
             agent_type=None,
         )
 
-        _assert_unknown_frame_body(additional)
+        _assert_unknown_frame_body(additional, source)
         assert "provided by the platform for this session" not in additional
 
     def test_startup_no_team_creates_team(self, monkeypatch, tmp_path):
@@ -5368,7 +5369,7 @@ class TestTeamReuseStringResumedSession:
             agent_type=None,
         )
 
-        _assert_unknown_frame_body(additional)
+        _assert_unknown_frame_body(additional, "resume")
         assert "provided by the platform for this session" not in additional
 
     def test_does_not_contain_old_conditional_directive(self, monkeypatch, tmp_path):

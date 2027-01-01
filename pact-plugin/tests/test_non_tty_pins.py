@@ -1462,7 +1462,8 @@ _SECRETARY_RESPAWN = (
     "team config exists without a secretary entry in its members[]: respawn. A missing "
     "config does not count. 2. The command prints a pact-secretary line: reuse, also when a "
     "refreshed-workstream prompt says to respawn. 3. It prints any other line, or the "
-    "SessionStart context carries a refreshed-workstream prompt: respawn. 4. It prints "
+    "SessionStart context carries a refreshed-workstream prompt or the sentence \"No teammate "
+    "of the earlier session is still running.\": respawn. 4. It prints "
     "nothing or an error: reuse a secretary that owns an in_progress task; if there is "
     "none, respawn. Never message the secretary to find out whether it still runs. To "
     "respawn, first stop the old secretary by name with TaskStop; not found or not running "
@@ -1596,6 +1597,29 @@ def test_the_resume_check_reads_what_the_hooks_write(tmp_path, monkeypatch, has_
     told = {(e["decision"], started in e["reason"]) for e in world.events(LEAD_SID)
             if e["type"] == "dispatch_decision" and e.get("rule") == "long_inline_mission"}
     assert told == {("DENY", False), ("WARN", True), ("ALLOW", False)}
+
+
+@pytest.mark.parametrize("source, ended", [("resume", True), ("fork", True), ("clear", False)])
+def test_a_lead_recorded_at_its_first_prompt_still_learns_that_its_teammates_ended(tmp_path, source, ended):
+    """SessionStart had no agent_type, so the journal has only the prompt's line,
+    which the check ignores: after a clear the secretary can still run."""
+    world = World(tmp_path)
+    (world.session_dir(LEAD_SID) / "pact-session-context.json").unlink()
+    frame = {"session_id": LEAD_SID, "cwd": str(world.project)}
+    shown = world.run({"hook_event_name": "SessionStart", "source": source, **frame},
+                      HOOKS_DIR / "session_init.py")
+    world.run({"hook_event_name": "UserPromptSubmit", "prompt": "go on",
+               "agent_type": roster.LEAD_AGENT_TYPE, **frame}, HOOKS_DIR / "bootstrap_prompt_gate.py")
+    assert [e["source"] for e in world.events(LEAD_SID) if e["type"] == "session_start"] == ["prompt"]
+    text = _read(_PLUGIN_ROOT / "commands/bootstrap.md")
+    command, = re.findall(r"```bash\n\s*(grep .*)\n\s*```", text)
+    printed = subprocess.run(
+        ["bash", "-c", command.replace("{session_dir}", str(world.session_dir(LEAD_SID)))],
+        capture_output=True, text=True)
+    assert printed.stdout == ""
+    sentence, = re.findall(r'or the sentence "([^"]+)": respawn\.', text)
+    context = json.loads(shown.stdout)["hookSpecificOutput"]["additionalContext"]
+    assert (sentence in context) is ended
 
 
 def test_the_documented_subagent_stop_keys_match_the_fixture():
